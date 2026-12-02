@@ -158,6 +158,8 @@ Web4 does not prescribe the content of a society's policy. It requires the chose
 
 See [web4-society-authority-law.md](web4-standard/core-spec/web4-society-authority-law.md).
 
+For a comparison with AWS's agent-policy service, see [Web4 and AWS Greenlight](docs/position/WEB4_AND_AWS_GREENLIGHT_2026-12-01.md), including verification boundaries, provider independence and possible interoperability.
+
 ## Standards interoperability
 
 Web4 is designed to compose with, not replace, existing identity/credential standards. Work in the repository includes `did:web4`, SD-JWT-VC and OpenID4VCI/VP paths, with broader DID/EUDI wallet interoperability still building.
