@@ -20,7 +20,7 @@ Key words MUST, MUST NOT, SHOULD, SHOULD NOT, and MAY in this document are to be
 
 ### 1.1 Base-mandatory
 
-Roles that MUST be filled for any Web4 society to function at all. A society without any of these is not operational — it cannot mint ATP, cannot record events, cannot make decisions, cannot have members.
+Roles that MUST be filled for any Web4 society to function at all. A society without any of these is not operational — it cannot mint ATP, cannot record events, cannot make decisions, cannot admit members.
 
 Other societies establish and maintain trust in a society by auditing that its base-mandatory roles are filled, are operating, and are producing the expected outputs (ledger writes from Archivist, ATP movements from Treasurer, policy decisions from Policy-Entity, etc.).
 
@@ -33,7 +33,7 @@ Roles that become mandatory based on the society's **outward-facing role** in th
 - Society acts as **Court / Arbitration-Service** → MUST have Mediator + Auditor
 - Society acts as **Federation-Member** → MUST have Diplomat role
 - Society acts as **Standards-Body** → MUST have Auditor + Validator
-- Society acts as **Cooperative** → MUST have Membership-Authority + Governance-Council
+- Society acts as **Cooperative** → MUST have Governance-Council (its Membership role, §2.10, is base-mandatory for every society)
 - Society acts as **Custodian-of-Records** → MUST have Archivist with redundancy + Auditor
 
 See §3 for the full illustrative table of context-mandatory mappings.
@@ -48,7 +48,9 @@ Roles a society MAY define when its needs warrant, but that are not required for
 
 ## 2. Base-Mandatory Roles
 
-Every Web4-compliant society MUST have these eight roles filled. A single entity MAY fill multiple roles in a small society (e.g., a solo founder fills all eight — Sovereign + Law Oracle + Policy-Entity + Treasurer + Administrator + Archivist + Citizen + Maintainer — simultaneously). The roles must exist; how many entities fill them is per-society scale.
+Every Web4-compliant society MUST have these nine roles filled. A single entity MAY fill multiple roles in a small society (e.g., a solo founder fills all nine — Sovereign + Law Oracle + Policy-Entity + Treasurer + Administrator + Archivist + Citizen + Maintainer + Membership — simultaneously). The roles must exist; how many entities fill them is per-society scale.
+
+§2.9 is not a role: it states the Maintainer's general form for any entity. Membership is defined in §2.10, after it, so that existing references to §2.9 keep their meaning.
 
 ### 2.1 Sovereign
 
@@ -59,7 +61,7 @@ Every Web4-compliant society MUST have these eight roles filled. A single entity
 **Authority scope**:
 - Ratifies charter amendments per the charter's own amendment mechanism
 - Holds ultimate identity-recovery authority if no Recovery-Authority is defined
-- Speaks for the society in extraordinary inter-society circumstances (war, dissolution, secession)
+- Speaks for the society in extraordinary inter-society circumstances (war, dissolution, secession). Ordinary relations with other societies — accepting, refusing and revoking relationships — belong to Membership (§2.10)
 
 **Example filling entities**: Human, AI, Organization, Society (a founding society of a federation), Federation (when sovereignty is itself collective)
 
@@ -128,13 +130,13 @@ Every Web4-compliant society MUST have these eight roles filled. A single entity
 
 ### 2.5 Administrator
 
-**Function**: Operational execution. Ensures the day-to-day mechanics work — citizen administration, R6/R7 dispatch routing, infrastructure liveness, scheduled jobs.
+**Function**: Operational execution. Ensures the day-to-day mechanics work — citizen administration after admission, R6/R7 dispatch routing, infrastructure liveness, scheduled jobs.
 
 **Corporate analogue**: COO / Chief Operations Officer
 
 **Authority scope**:
 - Routes incoming R6/R7 requests to appropriate Policy-Entity / executor
-- Manages citizen lifecycle events (admit, suspend, reinstate, exit) under Law Oracle constraints
+- Manages citizen lifecycle events after admission (suspend, reinstate, exit) under Law Oracle constraints. Admission itself, and revocation of membership, belong to Membership (§2.10)
 - Operates infrastructure (or supervises it) — ledger writes commit, monitor daemons fire, alerts deliver
 - Coordinates scheduled tasks (audit cadence, charter review periods, etc.)
 
@@ -166,7 +168,7 @@ Every Web4-compliant society MUST have these eight roles filled. A single entity
 
 ### 2.7 Citizen
 
-**Function**: Basic membership role. At least one Citizen must exist for the society to have members; the Citizen role is the foundation upon which all other roles are built (a Treasurer is a Citizen first, then additionally a Treasurer).
+**Function**: Base standing. Citizen is the standing every member holds; at least one Citizen must exist for the society to have members. The Citizen role is the foundation upon which all other roles are built (a Treasurer is a Citizen first, then additionally a Treasurer). Citizen is the standing a member *holds*; Membership (§2.10) is the role that *grants* it.
 
 **Corporate analogue**: Member / Employee / Participant (depending on society type)
 
@@ -221,6 +223,32 @@ Three properties follow, and they are what make the role safe to run unattended:
 
 **Subsidiarity is mechanical here, and it is the AUTHORITY gate that makes it so — not the MRH graph.** A repair outside the Maintainer's granted authority is refused by the same gate that refuses any other unauthorized act, and a finding whose subject lies outside the entity's jurisdiction is not the entity's to repair at all. In both cases the Maintainer's only recourse is to record the finding and escalate it to the role that holds the wider scope. An entity therefore cannot be maintained *into* a wider authority than it was granted, however urgent the repair — and a continuously running Maintainer cannot become an ambient superuser by discovering things.
 
+### 2.10 Membership
+
+**Function**: The society's front door. Admits members, governs the society's ordinary relations with other societies and their members, and decides what the society shows to those outside it. Where Citizen is the standing a member holds, Membership is the role that grants it, and that grants, refuses and revokes the society's relationships with outside parties.
+
+**Corporate analogue**: Admissions / membership office together with the front desk and partner relations — the function that decides who comes in, who the organization deals with, and which of its people and functions an outside party can reach
+
+**Why base-mandatory**: Every society that has members has admitted them, and every society that interacts with others has decided whom it deals with. When no role owns that decision, it is made implicitly: by whoever controls the infrastructure, by a default left in configuration, or by the Sovereign acting outside its charter function. None of those is auditable as a decision. Making Membership base-mandatory makes the front door a role with a scope, a record and an accountable holder, in every society, from genesis.
+
+**Authority scope**:
+- MUST decide admission requests (accept, refuse, or escalate) under the society's law, weighing the evidence the law names — invitation, sponsorship, and any identity evidence the applicant presents
+- MUST decide requests from other societies or outside entities to establish a relationship with the society (accept, refuse, revoke), within the scope the society's law allows for such relationships
+- MAY propose what the society exposes to parties outside it (which roles or members may be reached, and for what). What is exposed is set by the society's law; the Membership role proposes, it does not unilaterally widen exposure
+- MUST record each decision with the role and its current filler, so that the record shows which role decided and who held it
+- A refusal SHOULD disclose nothing beyond the refusal itself
+- MUST NOT amend the charter, sign the society's law, or speak for the society in extraordinary inter-society circumstances — those remain with the Sovereign
+- Revocation of a membership or relationship MUST be available to the Membership role at any time under the society's law, and MUST be recorded as an event
+
+**Filling at genesis**: Because a society can receive admission and relationship requests from its first moment, Membership MUST be filled at genesis. Where the charter names no other filler, the Sovereign's entity fills it, and MAY hand it on through the ordinary role-LCT pairing procedure. A society MUST NOT be left with requests addressed to an unfilled front door.
+
+**Example filling entities**: Human, AI, Service, Society (a membership-services society), Hybrid; for a small society, the same entity that fills its other roles
+
+**Notes**:
+- Membership replaces the optional Membership-Authority of earlier drafts. Admission was previously split between Administrator ("citizen lifecycle") and an optional role; it now has one base-mandatory owner, and Administrator executes lifecycle events after admission
+- A Diplomat / Federation-Representative (§4.2) represents the society in negotiations and federation formation; Membership decides the society's side of individual relationships. A small society's Membership often fills both
+- The role's decisions are inputs to the society's reputation in inter-society contexts: a society whose admission and relationship decisions are recorded and consistent with its law can be audited as such (§6)
+
 ## 3. Context-Mandatory Roles
 
 These become mandatory based on the society's outward-facing role. Each row gives an illustrative outward role + the inward roles it typically forces. Specific mappings are society-sovereign; this table is informative.
@@ -231,7 +259,7 @@ These become mandatory based on the society's outward-facing role. Each row give
 | **Notary / Witness-Service** | Witness | The service IS attestation; can't provide it without the role |
 | **Court / Arbitration-Service** | Mediator, Auditor | Decisions must be impartially mediated + auditable |
 | **Standards-Body** | Auditor, Validator | Standards conformance requires verification |
-| **Cooperative** (member-owned, member-governed) | Membership-Authority, Governance-Council | Member control mechanism must exist |
+| **Cooperative** (member-owned, member-governed) | Governance-Council (Membership is base-mandatory, §2.10) | Member control mechanism must exist |
 | **Custodian-of-Records** | Archivist (with redundancy), Auditor | Records must survive single-point failure + be auditable |
 | **Federation-Member** (participates in higher-order society) | Diplomat | Inter-society representation required |
 | **Public-Service-Provider** | Auditor, Validator | Public accountability requires verification + audit |
@@ -305,11 +333,9 @@ The following are commonly defined when needed. The list is illustrative, not ex
 
 **Example filling entities**: Human, AI, Organization, Society
 
-#### Membership-Authority
+#### Membership-Authority (promoted)
 
-**Function**: Controls admission of new citizens. Distinct from Sovereign when citizenship is open or large-scale (Sovereign doesn't gate every join).
-
-**Example filling entities**: Human, AI, Service, Society
+Promoted to the base-mandatory **Membership** role (§2.10). A society that named a Membership-Authority in its charter fills §2.10 with the same entity.
 
 #### Governance-Council
 
@@ -370,7 +396,7 @@ For Web4 specifically, this enables:
 
 | Society scale | Role-filling pattern |
 |---|---|
-| Solo founder | One entity (human) fills all 8 base-mandatory roles (Policy-Entity decisions may be AI-assisted) |
+| Solo founder | One entity (human) fills all 9 base-mandatory roles (Policy-Entity decisions may be AI-assisted) |
 | Small team (~5-20 members) | Each role typically one entity; some entities wear multiple hats |
 | Medium organization (~50-500) | Each role is one team / sub-organization |
 | Large enterprise (~1000+) | Each role is a sub-society; the society itself is a federation of role-societies |
@@ -379,13 +405,15 @@ For Web4 specifically, this enables:
 ### 5.1 Multi-Hat Pattern (small societies)
 
 A single human entity in a solo society can hold:
-- Citizen role (base membership)
+- Citizen role (base standing)
 - Sovereign role (charter authority)
 - Law Oracle role (law publishing; possibly minimal — one foundational law per charter)
 - Treasurer role (ATP ops)
 - Administrator role (execution)
 - Archivist role (ledger writes)
 - Policy-Entity role (per-action decisions; possibly with AI-assist)
+- Maintainer role (examination and repair of standing state)
+- Membership role (admission and outside relationships)
 
 This is structurally valid. The role-LCT pairing makes each hat-wearing explicit so accountability for actions remains traceable to the specific role even when one entity wears many.
 
@@ -404,7 +432,7 @@ Other societies audit the role structure to establish and maintain trust. The au
 1. **Are all base-mandatory roles filled?** — A society missing any base-mandatory role is non-operational.
 2. **Are the right context-mandatory roles filled for the society's claimed outward role?** — A self-described Banker without Auditor + Recovery-Authority is making claims it can't structurally back.
 3. **Are role-LCT pairings current and witnessed?** (per `LCT-linked-context-token.md` witnessing requirements) — Stale pairings (filling entity left but role-LCT still binds to them) are an audit failure.
-4. **Are roles' actions consistent with their authority scope?** — A Treasurer making policy decisions, or a Policy-Entity making charter amendments, indicates role-confusion.
+4. **Are roles' actions consistent with their authority scope?** — A Treasurer making policy decisions, a Policy-Entity making charter amendments, or admissions decided by anyone but the Membership role, indicates role-confusion.
 5. **For societies with optional roles defined**: do the role's operations match the charter's description of the role's authority?
 
 T3 trust scores for the society as a whole (in inter-society contexts) are derived in part from this audit.
