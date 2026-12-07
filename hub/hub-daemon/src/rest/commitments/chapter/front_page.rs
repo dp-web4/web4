@@ -1074,6 +1074,47 @@ pub(crate) async fn chapter_front_page(s: &RestState) -> Option<axum::response::
     Some((StatusCode::OK, [(axum::http::header::CACHE_CONTROL, "no-cache")], axum::response::Html(html)).into_response())
 }
 
+/// `/about-this-hub` when this hub runs a chapter: what the tool is, in plain words, for a
+/// chapter member who followed the front page's footer (issue 1021). `None` means it doesn't,
+/// and the hub's protocol page answers instead. That page stays reachable for technical readers
+/// at `/about-this-hub/technical`, linked from here.
+pub(crate) async fn chapter_about_page(s: &RestState) -> Option<axum::response::Response> {
+    use axum::response::IntoResponse;
+    let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
+    state.chapter.inbox()?;
+    let file = read_page_file(&s.paths.root);
+    let page = match current_page(&state, file.as_ref()) { InForce::Live(p, _) => Some(p), _ => None };
+    let html = render_about(&s.hub_name, page.as_ref());
+    Some((StatusCode::OK, [(axum::http::header::CACHE_CONTROL, "no-cache")], axum::response::Html(html)).into_response())
+}
+
+/// The chapter's "About this site", rendered. Pure. No protocol words: a chapter member joins by
+/// a co-lead's link and never installs anything, so nothing here asks them to. The ways in are
+/// the chapter's own, from its published page, falling back to the chapter page.
+pub(crate) fn render_about(hub_name: &str, page: Option<&PageContent>) -> String {
+    let empty = PageContent::default();
+    let p = page.unwrap_or(&empty);
+    let luma = luma_link(p);
+    let contact = contact_of(p);
+    let mut h = page_top(hub_name);
+    h.push_str(&format!("<main class=\"wrap\"><div class=\"sections\">\
+        <section class=\"flyer tl\" aria-labelledby=\"ab\"><h1 id=\"ab\">About this site</h1>\
+        <p>This is {}'s own tool. The co-leads use it to keep this page, the chapter's teams and \
+        who is on them, and who backs up whom, so nothing depends on one person.</p>\
+        <p>It keeps a record of who did what. Every change to the page or the teams is written \
+        down with who made it and when, so anyone running the chapter can see how things got \
+        the way they are.</p>\
+        <p><b>Who runs it:</b> the chapter's co-leads. Members don't need an account or an app. \
+        When there's something for you to do, a co-lead sends you a link.</p></section>",
+        esc(hub_name)));
+    h.push_str(&get_involved(p, luma));
+    h.push_str(&contact_sheet(&contact));
+    h.push_str("<p class=\"sub\">For technical readers: <a href=\"/about-this-hub/technical\">how this hub \
+        works</a>.</p></div></main>");
+    h.push_str(&page_foot("Kept by the chapter's co-leads.", luma, &p.links));
+    front_document(hub_name, &format!("About {hub_name}'s site"), &h)
+}
+
 // The design: "Pole Flyer". A utility pole on a Portland corner, covered in two-ink
 // screen-printed flyers (AIC orange and fir teal). Spec: the Portland chapter's design handoff;
 // stylesheet and the four bridge prints in `front_assets/`. No script, no request beyond the
@@ -1542,6 +1583,28 @@ fn render_being_updated(hub_name: &str, committees: &[(String, String)]) -> Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue 1021: a chapter member who clicks "About this hub" reads plain words, not the
+    /// protocol page, and is never told to install anything.
+    #[test]
+    fn the_chapter_about_page_speaks_plainly_and_points_technical_readers_on() {
+        for page in [None, sample_page(SAMPLE_FOR)] {
+            let h = render_about("AI Collective Portland", page.as_ref());
+            assert!(h.contains("About this site"), "{h}");
+            assert!(h.contains("Who runs it"), "{h}");
+            assert!(h.contains("Get involved"), "{h}");
+            assert!(h.contains("href=\"/about-this-hub/technical\""), "{h}");
+            for protocol in ["Hestia", "hestia", "connect-hub", "this-host", "Society", "charter", " norms", "Web4"] {
+                assert!(!h.contains(protocol), "plain page says {protocol:?}: {h}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_chapter_about_page_escapes_the_hub_name() {
+        let h = render_about("<script>x</script>", None);
+        assert!(!h.contains("<script>x"), "{h}");
+    }
     use crate::rest::channel_e2e_tests::fresh_rest_state;
 
     async fn contact(s: &RestState, name: &str) -> PartyRef {
