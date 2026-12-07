@@ -23,7 +23,7 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::chapter_page::{is_digest, AgentOutcome, PagePart, PageVia, NOTHING_PUBLISHED, PAGE_AGENT, PAGE_MAINTAINER};
@@ -42,6 +42,12 @@ pub const COMMITTEE_PREFIX: &str = "committee:";
 /// `group` values on `CommitmentOpened`.
 pub const EVENT_GROUP_PREFIX: &str = "event:";
 pub const REQUEST_GROUP_PREFIX: &str = "request:";
+/// A committee plan's milestones: commitments whose `group` is `plan:<committee_id>:<period>`.
+pub const PLAN_GROUP_PREFIX: &str = "plan:";
+pub const MAX_GOAL_LEN: usize = 280;
+pub const MAX_NEED_LEN: usize = 200;
+/// Open needs a committee may have at once. A list longer than this stops being read.
+pub const MAX_OPEN_NEEDS: usize = 12;
 
 pub fn committee_role(committee_id: &str) -> String {
     format!("{COMMITTEE_PREFIX}{committee_id}")
@@ -53,6 +59,36 @@ pub fn committee_of_role(leads_role: &str) -> Option<&str> {
 
 pub fn event_group(event_id: &str) -> String {
     format!("{EVENT_GROUP_PREFIX}{event_id}")
+}
+
+pub fn plan_group(committee_id: &str, period: &str) -> String {
+    format!("{PLAN_GROUP_PREFIX}{committee_id}:{period}")
+}
+
+/// The committee and period a milestone's group names.
+pub fn plan_of_group(group: &str) -> Option<(&str, &str)> {
+    group.strip_prefix(PLAN_GROUP_PREFIX)?.rsplit_once(':')
+}
+
+/// A period reads as a year and a quarter: "2027-Q1".
+pub fn valid_period(period: &str) -> bool {
+    let b = period.as_bytes();
+    b.len() == 7 && b[..4].iter().all(u8::is_ascii_digit) && &b[4..6] == b"-Q" && (b'1'..=b'4').contains(&b[6])
+}
+
+/// The quarter a date falls in, as a period.
+pub fn period_of(date: chrono::NaiveDate) -> String {
+    use chrono::Datelike;
+    format!("{}-Q{}", date.year(), (date.month0() / 3) + 1)
+}
+
+/// The period after this one.
+pub fn next_period(period: &str) -> Option<String> {
+    if !valid_period(period) {
+        return None;
+    }
+    let (year, q) = (period[..4].parse::<i32>().ok()?, period[6..].parse::<u32>().ok()?);
+    Some(if q == 4 { format!("{}-Q1", year + 1) } else { format!("{year}-Q{}", q + 1) })
 }
 
 pub fn request_group(request_id: &str) -> String {
@@ -101,6 +137,62 @@ impl Committee {
             [a, b, ..] => Some((a.clone(), b.clone())),
             _ => None,
         }
+    }
+}
+
+/// A committee's plan for one quarter.
+#[derive(Clone, Debug, Serialize)]
+pub struct Plan {
+    pub committee_id: String,
+    pub period: String,
+    pub goal: String,
+    pub by: String,
+    pub via: AckVia,
+    pub set_at: DateTime<Utc>,
+    pub index: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NeedOutcome {
+    Filled,
+    Withdrawn,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Offer {
+    pub by: String,
+    pub via: AckVia,
+    pub at: DateTime<Utc>,
+    pub index: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct NeedClosed {
+    pub outcome: NeedOutcome,
+    pub by: String,
+    pub at: DateTime<Utc>,
+    pub index: u64,
+}
+
+/// Something a committee asked for.
+#[derive(Clone, Debug, Serialize)]
+pub struct Need {
+    pub need_id: String,
+    pub committee_id: String,
+    pub text: String,
+    pub public: bool,
+    pub by: String,
+    pub via: AckVia,
+    pub posted_at: DateTime<Utc>,
+    pub index: u64,
+    pub offers: Vec<Offer>,
+    pub closed: Option<NeedClosed>,
+}
+
+impl Need {
+    pub fn is_open(&self) -> bool {
+        self.closed.is_none()
     }
 }
 
@@ -251,6 +343,10 @@ pub struct Chapter {
     pub proposals: BTreeMap<String, Proposal>,
     /// Every ask to the chapter's own assistant, answered or not, by request id.
     pub asks: BTreeMap<String, AgentAsk>,
+    /// Committee plans, keyed `<committee_id>:<period>` (the plan's group without its prefix).
+    pub plans: BTreeMap<String, Plan>,
+    /// Every need ever posted, open or closed, by id.
+    pub needs: BTreeMap<String, Need>,
 }
 
 impl Chapter {
@@ -263,6 +359,19 @@ impl Chapter {
     }
 
     /// The request a commitment currently carries, if any.
+    /// A committee's plan for a period, if it has set one.
+    pub fn plan(&self, committee_id: &str, period: &str) -> Option<&Plan> {
+        self.plans.get(&format!("{committee_id}:{period}"))
+    }
+
+    /// A committee's open needs, oldest first.
+    pub fn open_needs<'a>(&'a self, committee_id: &'a str) -> impl Iterator<Item = &'a Need> + 'a {
+        let mut v: Vec<&Need> = self.needs.values()
+            .filter(move |n| n.committee_id == committee_id && n.is_open()).collect();
+        v.sort_by_key(|n| n.index);
+        v.into_iter()
+    }
+
     pub fn request_of_commitment(&self, commitment_id: &str) -> Option<&Request> {
         self.requests.values().find(|r| r.commitment_id == commitment_id)
     }
@@ -536,6 +645,51 @@ pub fn check(chapter: &Chapter, event: &HubEvent) -> Result<(), Refusal> {
                 Some(_) => Ok(()),
             }
         }
+        HubEvent::CommitteePlanSet { committee_id, period, goal, by, .. } => {
+            live_committee(chapter, committee_id)?;
+            if !valid_period(period) {
+                return Err(Refusal::Invalid("a plan is for a quarter, written like 2027-Q1".into()));
+            }
+            if by.is_empty() {
+                return Err(Refusal::Invalid("a plan names the lead who set it".into()));
+            }
+            plain(goal, MAX_GOAL_LEN, "the goal")
+        }
+        HubEvent::CommitteeNeedPosted { need_id, committee_id, text, by, .. } => {
+            live_committee(chapter, committee_id)?;
+            if need_id.is_empty() || by.is_empty() {
+                return Err(Refusal::Invalid("a need has an id and names the lead who posted it".into()));
+            }
+            if chapter.needs.contains_key(need_id) {
+                return Err(Refusal::Conflict(format!("need {need_id} already exists")));
+            }
+            if chapter.open_needs(committee_id).count() >= MAX_OPEN_NEEDS {
+                return Err(Refusal::Conflict(format!(
+                    "a committee has at most {MAX_OPEN_NEEDS} open needs: close one first")));
+            }
+            plain(text, MAX_NEED_LEN, "the need")
+        }
+        HubEvent::CommitteeNeedOffered { need_id, by, .. } => {
+            if by.is_empty() {
+                return Err(Refusal::Invalid("an offer names who offered".into()));
+            }
+            match chapter.needs.get(need_id) {
+                None => Err(Refusal::Unknown(format!("no need {need_id}"))),
+                Some(n) if !n.is_open() => Err(Refusal::Conflict("that need is closed".into())),
+                Some(n) if n.offers.iter().any(|o| o.by == *by) => Err(Refusal::Conflict("you already offered".into())),
+                Some(_) => Ok(()),
+            }
+        }
+        HubEvent::CommitteeNeedClosed { need_id, by, .. } => {
+            if by.is_empty() {
+                return Err(Refusal::Invalid("closing a need names the lead who closed it".into()));
+            }
+            match chapter.needs.get(need_id) {
+                None => Err(Refusal::Unknown(format!("no need {need_id}"))),
+                Some(n) if !n.is_open() => Err(Refusal::Conflict("that need is already closed".into())),
+                Some(_) => Ok(()),
+            }
+        }
         HubEvent::CommitteeSet { committee_id, name, purpose, leads, members, inbox, retired, .. } => {
             plain(name, MAX_COMMITTEE_NAME_LEN, "the committee name")?;
             if purpose.chars().count() > MAX_PURPOSE_LEN || purpose.chars().any(char::is_control) {
@@ -614,6 +768,41 @@ pub fn fold(chapter: &mut Chapter, event: &HubEvent, ts: DateTime<Utc>, index: u
         return;
     }
     match event {
+        HubEvent::CommitteePlanSet { committee_id, period, goal, by, via, .. } => {
+            chapter.plans.insert(format!("{committee_id}:{period}"), Plan {
+                committee_id: committee_id.clone(),
+                period: period.clone(),
+                goal: goal.trim().to_string(),
+                by: by.clone(),
+                via: *via,
+                set_at: ts,
+                index,
+            });
+        }
+        HubEvent::CommitteeNeedPosted { need_id, committee_id, text, public, by, via, .. } => {
+            chapter.needs.insert(need_id.clone(), Need {
+                need_id: need_id.clone(),
+                committee_id: committee_id.clone(),
+                text: text.trim().to_string(),
+                public: *public,
+                by: by.clone(),
+                via: *via,
+                posted_at: ts,
+                index,
+                offers: Vec::new(),
+                closed: None,
+            });
+        }
+        HubEvent::CommitteeNeedOffered { need_id, by, via, .. } => {
+            if let Some(n) = chapter.needs.get_mut(need_id) {
+                n.offers.push(Offer { by: by.clone(), via: *via, at: ts, index });
+            }
+        }
+        HubEvent::CommitteeNeedClosed { need_id, outcome, by, .. } => {
+            if let Some(n) = chapter.needs.get_mut(need_id) {
+                n.closed = Some(NeedClosed { outcome: *outcome, by: by.clone(), at: ts, index });
+            }
+        }
         HubEvent::CommitteeSet { committee_id, name, purpose, leads, members, inbox, retired, .. } => {
             chapter.committees.insert(committee_id.clone(), Committee {
                 committee_id: committee_id.clone(),
@@ -801,6 +990,26 @@ pub fn rebind(chapter: &mut Chapter, party_id: &str, member: &str) {
             a.by = member.to_string();
         }
     }
+    for p in chapter.plans.values_mut() {
+        if p.by == party_id {
+            p.by = member.to_string();
+        }
+    }
+    for n in chapter.needs.values_mut() {
+        if n.by == party_id {
+            n.by = member.to_string();
+        }
+        for o in n.offers.iter_mut() {
+            if o.by == party_id {
+                o.by = member.to_string();
+            }
+        }
+        if let Some(c) = n.closed.as_mut() {
+            if c.by == party_id {
+                c.by = member.to_string();
+            }
+        }
+    }
 }
 
 /// A fresh id for a committee, event or request.
@@ -912,4 +1121,85 @@ mod tests {
         assert!(ch.committees["a"].is_lead("member-n"));
         assert!(!ch.committees["a"].is_lead("n"));
     }
+    fn party(id: &str) -> PartyRef {
+        PartyRef { party_id: id.into(), kind: crate::commitments::PartyKind::Contact }
+    }
+
+    fn with_committee() -> Chapter {
+        let mut c = Chapter::default();
+        fold(&mut c, &HubEvent::CommitteeSet { committee_id: "k1".into(), name: "Events".into(), purpose: String::new(),
+            leads: vec![party("lead")], members: vec![party("mem")], inbox: false, retired: false,
+            set_by: Uuid::nil() }, Utc::now(), 1);
+        c
+    }
+
+    #[test]
+    fn a_plan_is_one_goal_per_committee_per_quarter() {
+        let mut c = with_committee();
+        let set = |period: &str, goal: &str| HubEvent::CommitteePlanSet { committee_id: "k1".into(), period: period.into(),
+            goal: goal.into(), by: "lead".into(), via: AckVia::Link, link_digest: None };
+        assert!(check(&c, &set("2027-Q1", "Run four demo nights")).is_ok());
+        for bad in ["2027", "2027-Q5", "2027-q1", "27-Q1", "2027-Q1 "] {
+            assert!(check(&c, &set(bad, "x")).is_err(), "{bad:?} is not a quarter");
+        }
+        assert!(check(&c, &set("2027-Q1", "  ")).is_err());
+        assert!(check(&c, &set("2027-Q1", &"x".repeat(MAX_GOAL_LEN + 1))).is_err());
+        assert!(check(&c, &HubEvent::CommitteePlanSet { committee_id: "nope".into(), period: "2027-Q1".into(),
+            goal: "x".into(), by: "lead".into(), via: AckVia::Link, link_digest: None }).is_err());
+        fold(&mut c, &set("2027-Q1", "Run four demo nights"), Utc::now(), 2);
+        fold(&mut c, &set("2027-Q2", "Find a home venue"), Utc::now(), 3);
+        fold(&mut c, &set("2027-Q1", " Run six demo nights "), Utc::now(), 4);
+        assert_eq!(c.plans.len(), 2);
+        assert_eq!(c.plan("k1", "2027-Q1").map(|p| p.goal.as_str()), Some("Run six demo nights"));
+        // The projection serializes: its keys are strings.
+        assert!(serde_json::to_string(&c).is_ok());
+    }
+
+    #[test]
+    fn periods_read_and_step() {
+        let d = |y, m, day| chrono::NaiveDate::from_ymd_opt(y, m, day).unwrap();
+        assert_eq!(period_of(d(2027, 1, 1)), "2027-Q1");
+        assert_eq!(period_of(d(2027, 3, 31)), "2027-Q1");
+        assert_eq!(period_of(d(2027, 4, 1)), "2027-Q2");
+        assert_eq!(period_of(d(2026, 12, 7)), "2026-Q4");
+        assert_eq!(next_period("2026-Q4").as_deref(), Some("2027-Q1"));
+        assert_eq!(next_period("2027-Q1").as_deref(), Some("2027-Q2"));
+        assert_eq!(next_period("soon"), None);
+        assert_eq!(plan_of_group(&plan_group("k1", "2027-Q1")), Some(("k1", "2027-Q1")));
+        assert_eq!(plan_of_group("event:e1"), None);
+    }
+
+    #[test]
+    fn a_need_is_posted_offered_on_once_each_and_closed_once() {
+        let mut c = with_committee();
+        let post = |id: &str, text: &str| HubEvent::CommitteeNeedPosted { need_id: id.into(), committee_id: "k1".into(),
+            text: text.into(), public: true, by: "lead".into(), via: AckVia::Link, link_digest: None };
+        let offer = |id: &str, by: &str| HubEvent::CommitteeNeedOffered { need_id: id.into(), by: by.into(),
+            via: AckVia::Link, link_digest: None };
+        let close = |id: &str| HubEvent::CommitteeNeedClosed { need_id: id.into(), outcome: NeedOutcome::Filled,
+            by: "lead".into(), via: AckVia::Link, link_digest: None };
+        assert!(check(&c, &post("n1", "")).is_err());
+        assert!(check(&c, &post("n1", &"x".repeat(MAX_NEED_LEN + 1))).is_err());
+        assert!(check(&c, &offer("n1", "mem")).is_err(), "no such need yet");
+        fold(&mut c, &post("n1", "A venue for 60 in February"), Utc::now(), 2);
+        assert!(check(&c, &post("n1", "again")).is_err(), "an id is used once");
+        fold(&mut c, &offer("n1", "mem"), Utc::now(), 3);
+        assert!(check(&c, &offer("n1", "mem")).is_err(), "one offer per person");
+        fold(&mut c, &offer("n1", "other"), Utc::now(), 4);
+        assert_eq!(c.needs["n1"].offers.len(), 2);
+        assert_eq!(c.open_needs("k1").count(), 1);
+        fold(&mut c, &close("n1"), Utc::now(), 5);
+        assert!(check(&c, &close("n1")).is_err());
+        assert!(check(&c, &offer("n1", "third")).is_err(), "a closed need takes no offers");
+        assert_eq!(c.open_needs("k1").count(), 0);
+        // A committee can't pile up open needs.
+        for i in 0..MAX_OPEN_NEEDS {
+            fold(&mut c, &post(&format!("m{i}"), "something"), Utc::now(), 10 + i as u64);
+        }
+        assert!(check(&c, &post("one-more", "something")).is_err());
+        // A contact who joins keeps what they posted and offered.
+        rebind(&mut c, "mem", "member-id");
+        assert_eq!(c.needs["n1"].offers[0].by, "member-id");
+    }
+
 }

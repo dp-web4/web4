@@ -1660,6 +1660,10 @@ impl HubState {
             | HubEvent::ChapterEventClosed { .. }
             | HubEvent::RequestReceived { .. }
             | HubEvent::RequestPassed { .. }
+            | HubEvent::CommitteePlanSet { .. }
+            | HubEvent::CommitteeNeedPosted { .. }
+            | HubEvent::CommitteeNeedOffered { .. }
+            | HubEvent::CommitteeNeedClosed { .. }
             | HubEvent::ChapterMaintainerAppointed { .. }
             | HubEvent::ChapterMaintainerRevoked { .. }
             | HubEvent::ChapterPageSet { .. }

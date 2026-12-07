@@ -3518,7 +3518,13 @@ mod tests {
             "/g/:token",
             "/h/:token/agent/ask",
             "/h/:token/committees/add",
+            // Committee plans and needs (PRD_CHAPTER_LEADS_ASKS §4.2): lead forms, driven end-to-end
+            // through set_plan / add_milestone / post_need / close_need by rest/commitments/chapter/plans.rs.
+            "/h/:token/k/:committee_id/milestone",
+            "/h/:token/k/:committee_id/need",
+            "/h/:token/k/:committee_id/plan",
             "/h/:token/maintainers/add",
+            "/h/:token/needs/:need_id/close",
             "/h/:token/people/add",
             "/h/:token/people/set",
             "/h/:token/plan",

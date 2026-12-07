@@ -2625,6 +2625,14 @@ pub fn router(state: RestState) -> Router {
         .route("/h/:token/committees/add", post(commitments::home_committee_add))
         .route("/h/:token/invite", post(commitments::home_invite_all))
         .route("/h/:token/leave", get(commitments::leave_page).post(commitments::leave_act))
+        // Committee plans, milestones and needs (PRD_CHAPTER_LEADS_ASKS §4.2), and the core team's view.
+        .route("/h/:token/team", get(commitments::team_page))
+        .route("/h/:token/k/:committee_id", get(commitments::committee_page))
+        .route("/h/:token/k/:committee_id/plan", post(commitments::home_plan_set))
+        .route("/h/:token/k/:committee_id/milestone", post(commitments::home_milestone_add))
+        .route("/h/:token/k/:committee_id/need", post(commitments::home_need_post))
+        .route("/h/:token/needs/:need_id/offer", post(commitments::home_need_offer))
+        .route("/h/:token/needs/:need_id/close", post(commitments::home_need_close))
         // The front page (PRD_CHAPTER_FRONT_PAGE): a lead's controls, and the page maintainer's link.
         .route("/h/:token/maintainers/add", post(commitments::home_maintainer_add))
         .route("/h/:token/maintainers/:maintainer_id/stop", post(commitments::home_maintainer_stop))

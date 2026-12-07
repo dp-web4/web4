@@ -29,7 +29,7 @@ pub(crate) enum Viewer {
 }
 
 impl Viewer {
-    fn party(&self) -> Option<&str> {
+    pub(crate) fn party(&self) -> Option<&str> {
         match self {
             Viewer::Visitor => None,
             Viewer::Person { party_id } => Some(party_id),
@@ -459,6 +459,8 @@ pub(crate) enum JobKind {
     Request,
     /// A to-do a lead added.
     Todo,
+    /// A dated commitment in a committee's plan.
+    Milestone,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -486,6 +488,7 @@ fn job_kind(c: &Commitment) -> JobKind {
     match c.group.as_deref() {
         Some(g) if g.starts_with(ch::EVENT_GROUP_PREFIX) => JobKind::EventItem,
         Some(g) if g.starts_with(ch::REQUEST_GROUP_PREFIX) => JobKind::Request,
+        Some(g) if g.starts_with(ch::PLAN_GROUP_PREFIX) => JobKind::Milestone,
         _ => JobKind::Todo,
     }
 }
@@ -613,6 +616,13 @@ pub(crate) struct CommitteeView {
     pub id: String,
     pub name: String,
     pub purpose: String,
+    /// The quarter the goal is for, like "2027-Q1": the current one.
+    pub period: String,
+    /// The committee's goal for this quarter, if it has set one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub goal: Option<String>,
+    /// What the committee is asking for. A visitor sees the public ones.
+    pub needs: Vec<NeedView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub people: Option<CommitteePeople>,
 }
@@ -627,9 +637,13 @@ pub(crate) struct CommitteePeople {
     pub open_jobs: usize,
     /// Open jobs past their date.
     pub late: Vec<JobView>,
+    /// The plan's open milestones, soonest first.
+    pub milestones: Vec<JobView>,
+    /// The caller leads this committee (or the chapter) and may change its plan and needs.
+    pub can_edit: bool,
 }
 
-fn committee_view(state: &HubState, book: &ContactBook, k: &Committee, viewer: &Viewer, now: DateTime<Utc>) -> CommitteeView {
+pub(crate) fn committee_view(state: &HubState, book: &ContactBook, k: &Committee, viewer: &Viewer, now: DateTime<Utc>) -> CommitteeView {
     let people = viewer.party().map(|me| {
         let jobs = jobs_view(state, book, me, &JobsQuery { committee: Some(k.committee_id.clone()), ..Default::default() }, now);
         CommitteePeople {
@@ -639,9 +653,18 @@ fn committee_view(state: &HubState, book: &ContactBook, k: &Committee, viewer: &
                 .filter(|p| !is_lead_of(state, k, &p.party_id)).map(|p| person(state, book, &p)).collect(),
             open_jobs: jobs.len(),
             late: jobs.into_iter().filter(|j| j.item.late).collect(),
+            milestones: open_milestones(state, &k.committee_id).into_iter().map(|c| job_view(state, book, c, me, now)).collect(),
+            can_edit: is_lead_of(state, k, me) || is_chapter_lead(state, me),
         }
     });
-    CommitteeView { id: k.committee_id.clone(), name: k.name.clone(), purpose: k.purpose.clone(), people }
+    let period = current_period(now);
+    CommitteeView {
+        id: k.committee_id.clone(), name: k.name.clone(), purpose: k.purpose.clone(),
+        goal: plan_view(state, &k.committee_id, &period).map(|p| p.goal),
+        period,
+        needs: needs_view(state, book, k, viewer),
+        people,
+    }
 }
 
 /// Live committees by name. A visitor doesn't see the committee that answers the chapter's
@@ -886,7 +909,7 @@ fn openapi() -> serde_json::Value {
     let item_required = ["job_id", "title", "owner", "backup", "state", "late", "handed_on", "mine"];
     let mut job_props = item_props.clone();
     for (k, v) in [
-        ("kind", json!({ "type": "string", "enum": ["event_item", "request", "todo"] })),
+        ("kind", json!({ "type": "string", "enum": ["event_item", "request", "todo", "milestone"] })),
         ("event", obj(&["id", "title"], json!({ "id": s(), "title": s() }))),
         ("committee", r("CommitteeRef")), ("opened_at", t()),
         ("needs_me", json!({ "type": "boolean", "description": "Waiting on the caller right now." })),
@@ -944,12 +967,22 @@ fn openapi() -> serde_json::Value {
                     "show_committees": b(), "committees": list("Committee"), "updated_at": t(),
                     "updated_by": { "type": "string", "enum": ["co_lead", "assistant", "host"] },
                 })),
-                "Committee": obj(&["id", "name", "purpose"], json!({
+                "Committee": obj(&["id", "name", "purpose", "period", "needs"], json!({
                     "id": s(), "name": s(), "purpose": s(),
-                    "people": obj(&["answers_email", "leads", "members", "open_jobs", "late"], json!({
+                    "period": { "type": "string", "description": "The quarter the goal is for, like 2027-Q1." },
+                    "goal": { "type": "string", "description": "The committee's goal for this quarter, if set." },
+                    "needs": list("Need"),
+                    "people": obj(&["answers_email", "leads", "members", "open_jobs", "late", "milestones", "can_edit"], json!({
                         "answers_email": b(), "leads": list("Person"), "members": list("Person"),
-                        "open_jobs": n(), "late": list("Job"),
+                        "open_jobs": n(), "late": list("Job"), "milestones": list("Job"),
+                        "can_edit": { "type": "boolean", "description": "The caller may change this committee's plan and needs." },
                     })),
+                })),
+                "Need": obj(&["need_id", "text", "public", "posted_at", "offered", "can_close"], json!({
+                    "need_id": s(), "text": s(), "public": b(), "posted_at": t(),
+                    "offered": { "type": "boolean", "description": "The caller has offered to help." },
+                    "offers": { "type": "array", "items": r("Person"), "description": "Who offered. Only the committee's leads are told." },
+                    "can_close": b(),
                 })),
                 "EventSummary": obj(&event_summary_required, event_summary_props),
                 "Event": obj(&event_required, event_props),
@@ -1367,6 +1400,8 @@ mod tests {
         check("Chapter", &get_json(app_chapter(State(s.clone()), me.clone()).await).await);
         let committees = get_json(app_committees(State(s.clone()), me.clone()).await).await;
         check("Committee", &committees[0]);
+        let none = axum::http::HeaderMap::new();
+        check("Committee", &get_json(app_committees(State(s.clone()), none).await).await[0]);
         check("PersonRow", &get_json(app_people(State(s.clone()), me).await).await[0]);
     }
 }
