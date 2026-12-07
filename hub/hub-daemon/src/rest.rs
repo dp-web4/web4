@@ -2609,6 +2609,9 @@ pub fn router(state: RestState) -> Router {
         .route("/h/:token/todo", post(commitments::home_todo))
         .route("/h/:token/e/:event_id", get(commitments::event_page))
         .route("/h/:token/e/:event_id/close", post(commitments::home_close_event))
+        // The client contract (PRD_CHAPTER_LEADS_ASKS §4.6): plain app data for any front end. Each
+        // answer is the same view the hub's own page renders.
+        .route("/app/v1/events/:event_id", get(commitments::app_event))
         .route("/h/:token/people/add", post(commitments::home_people_add))
         .route("/h/:token/people/set", post(commitments::home_people_set))
         .route("/h/:token/committees/add", post(commitments::home_committee_add))

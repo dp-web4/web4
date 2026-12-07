@@ -155,7 +155,8 @@ Extend `/h/:token/e/:id`, and its data endpoint, so one screen answers "where do
 
   | State | Meaning |
   |---|---|
-  | done | resolved |
+  | done | finished |
+  | closed, missed | ended without being done: withdrawn, or its date passed with nobody on it |
   | on track | with the owner, target date not yet passed |
   | with the backup | the owner's window ended in silence |
   | with the leads | the backup's 48 hours ended in silence |
@@ -264,6 +265,7 @@ This is what any front end builds against. The hub's own pages move onto it too,
 - **Writes take an `Idempotency-Key`.** A repeat with the same key returns the first answer and records nothing new.
 - **Every write runs the same check as the button that does it today:** the law request, then the role re-check under `COMMITMENT_LOCK`, then the record. The app route and the link route call one function.
 - **Auth is a bearer token** from §4.7, or none. The API never reads a cookie, so a page on another origin can't ride a person's browser session.
+  - A person's chapter link token is also accepted as the bearer, and is weighed as what it is: a link (§3.2). That is how the contract works before the sign-in tool exists, and how a link-only person's client keeps working after.
 - **CORS** is answered only for a registered client's origins, and never with credentials allowed.
 - **Clients are registered on the operator plane:** a name, redirect addresses and origins. `client_registered` and `client_revoked` are recorded acts. Revoking a client ends its sessions.
 - **A typed client** (TypeScript) is generated from the OpenAPI description and published with the hub.

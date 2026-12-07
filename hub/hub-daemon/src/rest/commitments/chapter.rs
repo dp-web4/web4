@@ -26,6 +26,8 @@ use hub_lib::commitments::Basis;
 mod front_page;
 mod front_text;
 pub(crate) use front_page::*;
+mod app;
+pub(crate) use app::*;
 
 const HOME_LABEL: &[u8] = b"web4-hub chapter home v1\n";
 const HOME_TTL_DAYS: i64 = 45;
@@ -599,7 +601,10 @@ pub(crate) async fn home_page(State(s): State<RestState>, Path(token): Path<Stri
     link_page_response(StatusCode::OK, &s.hub_name, &html)
 }
 
-/// `GET /h/:token/e/:event_id` — an event's checklist and its record.
+/// `GET /h/:token/e/:event_id`: where an event stands, and its record.
+///
+/// The page renders [`event_view`], the same view `GET /app/v1/events/:event_id` returns
+/// (`PRD_CHAPTER_LEADS_ASKS.md` §4.1), so the page and the contract cannot disagree.
 pub(crate) async fn event_page(
     State(s): State<RestState>, Path((token, event_id)): Path<(String, String)>,
 ) -> axum::response::Response {
@@ -610,56 +615,72 @@ pub(crate) async fn event_page(
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
     let book = load_book(&s).unwrap_or_default();
     let me = state.invites.canonical_id(&claim.party_id);
-    let Some(e) = state.chapter.events.get(&event_id).filter(|_| knows(&state, &me)) else {
+    let now = Utc::now();
+    let viewer = if knows(&state, &me) { Viewer::Person { party_id: me.clone() } } else { Viewer::Visitor };
+    let Some(v) = event_view(&state, &book, &event_id, &viewer, now) else {
         return link_page_response(StatusCode::NOT_FOUND, "Not found", "<h1>That event isn't here</h1>");
     };
-    let now = Utc::now();
-    let n = |p: &PartyRef| name_of(&state, &book, &canonical(&state, p));
     let mut html = format!("<p><a href=\"/h/{}\">← Your chapter page</a></p><h1>{}</h1><p>{} · {}</p>\
         <p>Owner {}, backup {}.</p>",
-        esc(&claim.token), esc(&e.title), esc(&local_time(e.starts_at)), esc(&committee_name(&state, &e.committee_id)),
-        esc(&n(&e.owner)), esc(&n(&e.backup)));
-    let items = items_of_event(&state, &e.event_id);
-    html.push_str("<section><h2>Checklist</h2><ul>");
-    for c in &items {
-        let named = c.owner.party_id == me || c.backup.party_id == me
-            || lead_parties(&state, c).iter().any(|p| p.party_id == me);
-        if named && c.is_open() {
-            html.push_str(&job_row(&state, &book, &claim.key, &me, c, now));
-        } else {
-            html.push_str(&format!("<li>{} <span class=\"muted\">{}</span></li>",
-                esc(&c.title), esc(&job_status(&state, &book, c))));
-        }
+        esc(&claim.token), esc(&v.title), esc(&v.starts_local), esc(&v.committee.name),
+        esc(&v.owner.name), esc(&v.backup.name));
+    html.push_str(&format!("<p class=\"standing\">{}</p>", esc(&event_standing(&v))));
+    html.push_str("<section><h2>Checklist</h2><ul class=\"items\">");
+    for i in &v.items {
+        html.push_str(&event_item_row(&claim.key, &me, i, now));
     }
     html.push_str("</ul></section>");
-
-    // The record: every job's story, merged in ledger order, plus the event's own lines.
-    let mut record: Vec<(u64, String)> = vec![(e.index, format!("{} planned it.",
-        first_name(&name_by_id(&state, &book, &e.planned_by))))];
-    for c in &items {
-        let short = c.title.rsplit(": ").next().unwrap_or(&c.title).to_string();
-        for (i, _, line) in job_story(&state, &book, c) {
-            record.push((i, format!("{short}: {line}")));
-        }
-    }
-    if let Some(cl) = &e.closed {
-        record.push((cl.index, format!("{} closed the event on {}.", first_name(&name_by_id(&state, &book, &cl.by)),
-            local_day(cl.at))));
-    }
-    record.sort_by_key(|r| r.0);
     html.push_str("<section><h2>What happened</h2><ol class=\"record\">");
-    for (_, line) in &record {
+    for line in &v.record {
         html.push_str(&format!("<li>{}</li>", esc(line)));
     }
     html.push_str("</ol></section>");
-
-    let may_close = e.closed.is_none() && (e.owner.party_id == me || e.backup.party_id == me
-        || state.chapter.committees.get(&e.committee_id).is_some_and(|k| is_lead_of(&state, k, &me)));
-    if may_close {
+    if v.can_close {
         html.push_str(&format!("<form method=\"post\" action=\"/h/{}/e/{}/close\"><button>The event is over: \
-            close it and send the recap</button></form>", esc(&claim.token), esc(&e.event_id)));
+            close it and send the recap</button></form>", esc(&claim.token), esc(&v.event_id)));
     }
-    link_page_response(StatusCode::OK, &e.title, &html)
+    link_page_response(StatusCode::OK, &v.title, &html)
+}
+
+/// One line on the whole event: "2 late · 3 on track · 1 done".
+fn event_standing(v: &EventView) -> String {
+    if v.counts.total == 0 {
+        return "Nothing on the checklist.".to_string();
+    }
+    let mut parts: Vec<String> = Vec::new();
+    if v.counts.late > 0 {
+        parts.push(format!("{} late", v.counts.late));
+    }
+    if v.counts.on_track > 0 {
+        parts.push(format!("{} on track", v.counts.on_track));
+    }
+    if v.counts.done > 0 {
+        parts.push(format!("{} done", v.counts.done));
+    }
+    if parts.is_empty() { "Nothing open.".to_string() } else { parts.join(" · ") }
+}
+
+/// One checklist item: what it is, who has it, who backs it up, by when, and where it stands.
+/// The title is a link to the job only for someone named on it, while it is open.
+fn event_item_row(key: &[u8; 32], me: &str, i: &ItemView, now: DateTime<Utc>) -> String {
+    let open = !matches!(i.state, ItemState::Done | ItemState::Closed | ItemState::Missed);
+    let title = if i.mine && open {
+        let link = mint_link(key, &i.job_id, me, now + chrono::Duration::days(LINK_TTL_DAYS));
+        format!("<a href=\"/c/{}\">{}</a>", esc(&link), esc(&i.title))
+    } else {
+        esc(&i.title)
+    };
+    let mut who = format!("{}, backup {}", esc(&i.owner.name), esc(&i.backup.name));
+    if i.handed_on {
+        who.push_str(" (handed on)");
+    }
+    let by = i.target_day.as_deref().filter(|_| open).map(|d| format!(" · by {}", esc(d))).unwrap_or_default();
+    let (class, words) = if i.late {
+        ("tag late", format!("late: {}", i.state.words()))
+    } else {
+        ("tag", i.state.words().to_string())
+    };
+    format!("<li>{title} <span class=\"{class}\">{}</span><br><span class=\"muted\">{who}{by}</span></li>", esc(&words))
 }
 
 fn form_page(status: StatusCode, title: &str, token: &str, msg: &str) -> axum::response::Response {
