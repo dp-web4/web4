@@ -1074,6 +1074,43 @@ pub(crate) async fn chapter_front_page(s: &RestState) -> Option<axum::response::
     Some((StatusCode::OK, [(axum::http::header::CACHE_CONTROL, "no-cache")], axum::response::Html(html)).into_response())
 }
 
+/// `/about-this-hub` on a chapter hub: how the chapter's tool is run, in the chapter's words
+/// (web4#1021). The footer of the front page links here, so the people who follow it are
+/// members and visitors, not protocol readers: no "society", "law", "ledger" or install
+/// step on this page. The technical description stays one link away, at
+/// `/about-this-hub/technical`. `None` when this hub runs no chapter.
+pub(crate) async fn chapter_about_page(s: &RestState) -> Option<axum::response::Response> {
+    use axum::response::IntoResponse;
+    let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
+    state.chapter.inbox()?;
+    let html = render_about(&s.hub_name);
+    Some((StatusCode::OK, [(axum::http::header::CACHE_CONTROL, "no-cache")], axum::response::Html(html)).into_response())
+}
+
+pub(crate) fn render_about(hub_name: &str) -> String {
+    let mut h = page_top(hub_name);
+    h.push_str(&format!("<main class=\"wrap\"><div class=\"lead\"><section class=\"flyer poster tl\" aria-labelledby=\"h\">\
+        <h1 id=\"h\">How this is run</h1>\
+        <p class=\"why\"><mark>{name} runs itself with a small tool of its own.</mark></p>\
+        <ul>\
+        <li>Every request to the chapter, and every step of every event, has an owner and a backup.</li>\
+        <li>If something goes quiet, it goes to the backup, then to the chapter leads.</li>\
+        <li>Everyone on the team can see who is doing what.</li>\
+        <li>It keeps a record of who took what and what was decided, so nothing depends on one person's inbox.</li>\
+        </ul>\
+        <p>Nobody installs anything or creates an account. Team members get a personal link by email, \
+        and the chapter's email and Slack stay as they are.</p>\
+        <p>The chapter's co-leads decide who is on the team and what the front page says. \
+        The tool is open source and hosted for the chapter at no cost.</p>\
+        <p><a href=\"/\">Back to the front page</a></p>\
+        </section></div></main>",
+        name = esc(hub_name)));
+    h.push_str("<footer class=\"wrap foot\"><span>Kept by the chapter's co-leads.</span>\
+        <a href=\"/about-this-hub/technical\">For technical readers</a>\
+        <a href=\"https://github.com/dp-web4/web4/tree/main/hub\" rel=\"noopener\">Source code</a></footer>");
+    front_document(hub_name, &format!("How {hub_name} is run"), &h)
+}
+
 // The design: "Pole Flyer". A utility pole on a Portland corner, covered in two-ink
 // screen-printed flyers (AIC orange and fir teal). Spec: the Portland chapter's design handoff;
 // stylesheet and the four bridge prints in `front_assets/`. No script, no request beyond the
@@ -1588,6 +1625,44 @@ mod tests {
         }
         // The inbox committee is how the chapter works, not a team to join.
         assert!(!body.contains("Chapter leads"));
+    }
+
+    #[tokio::test]
+    async fn a_chapters_about_page_speaks_plainly_and_names_nobody() {
+        let (_dir, s, _nat, _yem, _aug) = chapter(None).await;
+        let resp = chapter_about_page(&s).await.expect("a chapter hub serves its about page");
+        let body = String::from_utf8(axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
+        assert!(body.contains("How this is run"), "{body}");
+        assert!(body.contains("an owner and a backup"));
+        assert!(body.contains("href=\"/about-this-hub/technical\""), "the technical page stays one link away");
+        // web4#1021: the words a chapter member is not asked to learn, and the install step.
+        // Checked against what a reader SEES: the stylesheet and the tags (the source link's
+        // URL names the repository) are not read.
+        let visible = {
+            let no_style = match (body.find("<style>"), body.find("</style>")) {
+                (Some(a), Some(b)) if b > a => format!("{}{}", &body[..a], &body[b..]),
+                _ => body.clone(),
+            };
+            let (mut out, mut in_tag) = (String::new(), false);
+            for ch in no_style.chars() {
+                match ch { '<' => in_tag = true, '>' => { in_tag = false; out.push(' '); } c if !in_tag => out.push(c), _ => {} }
+            }
+            out.to_lowercase()
+        };
+        assert!(visible.contains("how this is run"), "{visible}");
+        for word in ["web4", "society", "ledger", "hestia", "citizenship", "this-host", "sha256", "law"] {
+            assert!(!visible.split(|c: char| !c.is_alphanumeric() && c != '-').any(|w| w == word),
+                "the chapter's about page says {word:?}: {visible}");
+        }
+        for name in ["Natalie", "Yemaya", "Augustina", "example.org"] {
+            assert!(!body.contains(name), "the about page shows {name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_hub_without_a_chapter_has_no_chapter_about_page() {
+        let (_dir, s) = fresh_rest_state(None).await;
+        assert!(chapter_about_page(&s).await.is_none());
     }
 
     #[tokio::test]

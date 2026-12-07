@@ -158,7 +158,8 @@ fn html_escape(s: &str) -> String {
 pub fn router(state: RestState) -> Router {
     Router::new()
         .route("/", get(front_page))
-        .route("/about-this-hub", get(landing_page))
+        .route("/about-this-hub", get(about_page))
+        .route("/about-this-hub/technical", get(landing_page))
         .route("/record", get(public_record_page))
         .route("/admin/roles", get(roles))
         .route("/admin/law", get(law))
@@ -302,6 +303,26 @@ async fn front_page(State(s): State<RestState>) -> axum::response::Response {
     landing_page(State(s)).await.into_response()
 }
 
+/// The address a reader passes to `hestia connect-hub`: `HUB_PUBLIC_BASE_URL` when the operator
+/// set it (every public hub does), else a description, never a literal `<this-host>` (web4#1021).
+fn connect_url() -> String {
+    match std::env::var("HUB_PUBLIC_BASE_URL") {
+        Ok(b) if !b.trim().trim_end_matches('/').is_empty() => b.trim().trim_end_matches('/').to_string(),
+        _ => "<this hub's address>".to_string(),
+    }
+}
+
+/// `/about-this-hub`: on a chapter hub, how the chapter's tool is run in plain words (its
+/// front page links here, so its readers are members and visitors); elsewhere, and always at
+/// `/about-this-hub/technical`, the hub's own technical page (web4#1021).
+async fn about_page(State(s): State<RestState>) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    if let Some(page) = crate::rest::commitments::chapter_about_page(&s).await {
+        return page;
+    }
+    landing_page(State(s)).await.into_response()
+}
+
 async fn landing_page(State(s): State<RestState>) -> Result<Html<String>, AdminError> {
     // B1: the page is a REFERENCE UI over the public projection, not a second description of
     // the chapter. Every fact below comes from `chapter_profile`, the same value
@@ -383,7 +404,7 @@ async fn landing_page(State(s): State<RestState>) -> Result<Html<String>, AdminE
 <ol>
   <li><strong>Install Hestia</strong>, the local app that holds your identity and speaks to this hub.<br>
       <a class="button" href="https://github.com/dp-web4/hestia/releases">Download Hestia</a></li>
-  <li><strong>Request citizenship</strong>: <code>hestia connect-hub https://&lt;this-host&gt;</code></li>
+  <li><strong>Request citizenship</strong>: <code>hestia connect-hub {connect_url}</code></li>
 </ol>
 
 <h3>Machine-readable</h3>
@@ -396,6 +417,7 @@ async fn landing_page(State(s): State<RestState>) -> Result<Html<String>, AdminE
 <p class="muted">Operators: the dashboard is on the loopback operator plane (<code>/admin</code>).</p>
 </div>"#,
         hub_id = html_escape(&c.hub_id),
+        connect_url = html_escape(&connect_url()),
         status = status,
         charter_line = charter_line,
         law_line = law_line,
