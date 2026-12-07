@@ -158,7 +158,8 @@ fn html_escape(s: &str) -> String {
 pub fn router(state: RestState) -> Router {
     Router::new()
         .route("/", get(front_page))
-        .route("/about-this-hub", get(landing_page))
+        .route("/about-this-hub", get(about_page))
+        .route("/about-this-hub/technical", get(landing_page))
         .route("/record", get(public_record_page))
         .route("/admin/roles", get(roles))
         .route("/admin/law", get(law))
@@ -294,15 +295,25 @@ async fn public_record_page(State(s): State<RestState>) -> Result<Html<String>, 
 
 /// `/`: a chapter's own front page when this hub runs one (PRD_CHAPTER_FRONT_PAGE), else the
 /// hub's page. The hub's page stays at `/about-this-hub`, linked from the front page's footer.
-async fn front_page(State(s): State<RestState>) -> axum::response::Response {
+async fn front_page(State(s): State<RestState>, headers: axum::http::HeaderMap) -> axum::response::Response {
     use axum::response::IntoResponse;
     if let Some(page) = crate::rest::commitments::chapter_front_page(&s).await {
         return page;
     }
-    landing_page(State(s)).await.into_response()
+    landing_page(State(s), headers).await.into_response()
 }
 
-async fn landing_page(State(s): State<RestState>) -> Result<Html<String>, AdminError> {
+/// `/about-this-hub`: on a chapter hub, what the tool is in plain words, for a chapter member
+/// who arrived from the front page's footer (issue 1021). Every other hub, and the technical
+/// reader on a chapter hub (`/about-this-hub/technical`), gets the protocol page below.
+async fn about_page(State(s): State<RestState>, headers: axum::http::HeaderMap) -> axum::response::Response {
+    if let Some(page) = crate::rest::commitments::chapter_about_page(&s).await {
+        return page;
+    }
+    landing_page(State(s), headers).await.into_response()
+}
+
+async fn landing_page(State(s): State<RestState>, headers: axum::http::HeaderMap) -> Result<Html<String>, AdminError> {
     // B1: the page is a REFERENCE UI over the public projection, not a second description of
     // the chapter. Every fact below comes from `chapter_profile`, the same value
     // `GET /v1/hubs/:id/chapter` serializes — so HTML and JSON cannot disagree about
@@ -383,7 +394,7 @@ async fn landing_page(State(s): State<RestState>) -> Result<Html<String>, AdminE
 <ol>
   <li><strong>Install Hestia</strong>, the local app that holds your identity and speaks to this hub.<br>
       <a class="button" href="https://github.com/dp-web4/hestia/releases">Download Hestia</a></li>
-  <li><strong>Request citizenship</strong>: <code>hestia connect-hub https://&lt;this-host&gt;</code></li>
+  <li><strong>Request citizenship</strong>: <code>hestia connect-hub {origin}</code></li>
 </ol>
 
 <h3>Machine-readable</h3>
@@ -396,6 +407,10 @@ async fn landing_page(State(s): State<RestState>) -> Result<Html<String>, AdminE
 <p class="muted">Operators: the dashboard is on the loopback operator plane (<code>/admin</code>).</p>
 </div>"#,
         hub_id = html_escape(&c.hub_id),
+        // The real address, not a `<this-host>` placeholder. `public_origin` prefers the
+        // configured HUB_PUBLIC_BASE_URL; the Host fallback is reflected only to the reader
+        // who sent it, and escaped.
+        origin = html_escape(&crate::rest::public_origin(&headers)),
         status = status,
         charter_line = charter_line,
         law_line = law_line,
@@ -2143,6 +2158,19 @@ mod tests {
     /// Re-inlining the rendering cannot make these guards vacuous.
     async fn render(h: Result<Html<String>, AdminError>) -> String {
         h.map(|Html(s)| s).unwrap_or_else(|e| panic!("handler failed: {} {}", e.0, e.1))
+    }
+
+    /// Issue 1021: the join line names this hub's address, never a literal `<this-host>`.
+    /// Asserted without pinning which address: another test sets HUB_PUBLIC_BASE_URL, which
+    /// `public_origin` rightly prefers over Host.
+    #[tokio::test]
+    async fn the_about_page_renders_the_real_host_not_a_placeholder() {
+        let (_tmp, s) = fresh_rest_state(None).await;
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(axum::http::header::HOST, "hub.example.org".parse().unwrap());
+        let html = render(landing_page(State(s), headers).await).await;
+        assert!(!html.contains("this-host"), "{html}");
+        assert!(html.contains("hestia connect-hub http"), "{html}");
     }
 
     /// The Seats + Threshold rows of a public page, exactly as rendered.

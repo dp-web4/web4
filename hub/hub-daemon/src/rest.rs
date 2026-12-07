@@ -3876,7 +3876,7 @@ const VCI_VCT: &str = "Web4Membership";
 /// proxy) it is authoritative and the request `Host` is NOT trusted. Unset →
 /// derive `http://{Host}` (dev only — `Host` is attacker-controlled, so issuer
 /// identity must not be minted from it in production).
-fn public_origin(headers: &axum::http::HeaderMap) -> String {
+pub(crate) fn public_origin(headers: &axum::http::HeaderMap) -> String {
     if let Ok(base) = std::env::var("HUB_PUBLIC_BASE_URL") {
         let base = base.trim().trim_end_matches('/');
         if !base.is_empty() {
