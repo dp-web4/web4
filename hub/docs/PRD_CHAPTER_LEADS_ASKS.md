@@ -1,6 +1,6 @@
 # PRD: What the chapter leads asked for (F0c)
 
-**Status:** draft r1, 2026-12-07, nomad-claude for dp. Nothing here is built yet.
+**Status:** draft r2, 2026-12-07, nomad-claude for dp. Nothing here is built yet. r2 adds the plan agreed with the volunteer and dp's design principles (§4).
 **Parent:** [PRD_CHAPTER_PRODUCT.md](PRD_CHAPTER_PRODUCT.md) (F0b). Its rules still hold: nobody does extra work, you hear from it only when something is slipping, no protocol words on a volunteer's page.
 **Siblings:** [PRD_CHAPTER_FRONT_PAGE.md](PRD_CHAPTER_FRONT_PAGE.md) (the public face), [PRD_CHAPTER_PAGE_AGENT.md](PRD_CHAPTER_PAGE_AGENT.md) (the chapter's assistant).
 **Source:** dp's walkthrough of the live hub with the AI Collective Portland chapter leads, 2026-12-07. The transcript is kept privately. What follows is their asks in plain terms, without quoting them.
@@ -110,16 +110,49 @@ A lead who wants their agent to post a need, plan a milestone or chase a late it
 
 This is the hub-side mirror of §4: the chapter's other site may offer its own MCP servers, and an agent should be able to hold a role in both.
 
-## 4. Joining it with the chapter's other site
+## 4. One product: the volunteer's site on top, our governance underneath
 
-A chapter volunteer has prototyped a chapter website. Its strengths are a polished public site, event management, member accounts, and AI-drafted social posts behind a review queue. The leads want one tool, not two. The split this PRD assumes, pending agreement with that volunteer:
+A chapter volunteer has prototyped a chapter website. Its strengths are a polished public site, event management, member accounts, and AI-drafted social posts behind a review queue. The leads want one tool, not two.
 
-- **One home for each fact.** Events, the roster and member preferences live in one system, and the other reads them. Which system holds which fact is decided with the volunteer, not here. Until then, the hub keeps its own.
-- **The hub does accountability:** owners and backups, the silence ladder, the committee plans and needs, and the record of who did what. Whatever system holds events, each event's work becomes hub commitments.
-- **The connection is a governed client, not a shared database.** If the other site offers an API or MCP server, the hub reaches it under a scoped role, and that site's own review rules still apply to anything it publishes. Each side keeps its own rules, and each act is recorded on both.
-- **One sign-in story for a volunteer.** A person shouldn't need two accounts. Until the systems are joined, hub links stay the way to act on hub work, and the leads are told which tool does what.
+**Agreed 2026-12-07 (dp and the volunteer):**
+- we fork his site;
+- we put our governance underneath it;
+- we simplify the UI toward the look the leads chose (§3.5).
 
-This section is a direction, not a spec. It becomes one after dp and the volunteer agree on the split.
+The hub's own chapter pages (F0b) are then the reference for the behaviour, not the surface volunteers keep using.
+
+### 4.1 Design principles (dp, 2026-12-07)
+
+1. **Governance plumbing is separate from what the world sees.** The hub holds roles, law, commitments and the record. Websites, UIs and channels are clients of it. A client can be replaced, restyled or forked without touching the plumbing. Several clients can sit on one society (the public site, a lead's dashboard, an agent over MCP), and each acts under the role it holds.
+2. **The role sets the MRH of each person's view.** A person sees what their roles make relevant to them, and nothing else by default. Within that, they narrow further by setting (saved filters, which committees and event types) or by interaction (expand, collapse, follow a link). That's the same rule as tiered disclosure ([PRD_CHAPTER_DELIVERY.md](PRD_CHAPTER_DELIVERY.md) §4.5), applied to the whole UI.
+3. **Every governance workflow is shown on a timeline.** Role-specific Gantt charts cover events, actions, deadlines and owners, including admin work (welcomes, roster changes, law amendments, renewals). A bar is a commitment, and its colour is its state on the silence ladder. The data is the hub's commitments and acts, so the chart can't drift from what the record says.
+4. **The view is fractal.** One zoom control moves through scales:
+   - one event's timeline and details;
+   - the chapter's events, by type;
+   - the region's chapters;
+   - the whole collective.
+   
+   Each level is the same view over a wider society. The MRH set by role still applies at every scale: zooming out shows more, never more than the role may see.
+5. **Role views zoom the same way.** People can:
+   - see their own calendar, and the calendars of others where their role allows (a lead sees their committee's, the core team sees owners on open work);
+   - set reminders for themselves;
+   - send a note to a person or a role.
+   
+   A reminder is a commitment to yourself. A note is a recorded message, not a job.
+
+### 4.2 The split
+
+- **The plumbing (hub):** societies at each scale (chapter, region, collective), roles and law, commitments with owners and backups, the silence ladder, committee plans and needs, notes and reminders, and the record. It's exposed through the REST API and the role-scoped MCP door (§3.6). Nothing a client shows is stored only in the client.
+- **The client (the forked site):** pages, theming, event authoring, member sign-up and preferences, social drafts and their review queue, and the timeline and zoom UI. It acts through the hub under the signed-in person's role. Its own role table maps onto hub roles rather than standing beside them.
+- **One sign-in.** The site's member accounts become the way people act. Each account is bound to the person's hub identity, and hub links remain for people who never sign in (F0b's "nobody does extra work").
+- **Fractal hubs.** A chapter hub is a child of a region hub, which is a child of the collective's. Law and themes inherit downward (delivery PRD P4). The zoom-out views read up that chain, within the viewer's MRH.
+
+### 4.3 Open for the fork plan
+
+- License and attribution for the fork; the volunteer's role in it.
+- Which of the site's tables move under the hub (events, roster, preferences) and which stay as client state (themes, drafts).
+- Hosting: the site's container stack beside the hub, or the hub serving the simplified pages directly.
+- A separate PRD for the timeline and zoom view (§4.1 items 3 to 5). It's large enough to need one.
 
 ## 5. Not in this slice
 
@@ -136,7 +169,7 @@ This section is a direction, not a spec. It becomes one after dp and the volunte
 5. **§3.4 recaps and broadcast.**
 6. **§3.6 the MCP door.** It can start earlier, read-only, if a lead wants to hand their agent the chapter before the write tools exist.
 
-§4 runs alongside, as soon as the volunteer is available.
+§4 changes where §3 lands. Each item is built as hub plumbing first (records, roles, API and MCP tools) and shown in the forked site. The hub's own pages get only what's needed to test it.
 
 ## 7. Pass
 
