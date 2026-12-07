@@ -4537,7 +4537,7 @@ struct ChannelInner {
 /// arms (the classification guard test walks this list; adding a dispatch arm
 /// without registering it here fails the test, so a new tool cannot silently
 /// skip freshness classification). (#474)
-const CHANNEL_TOOLS: [&str; 25] = [
+const CHANNEL_TOOLS: [&str; 27] = [
     "constellation_challenge",
     "find_members",
     "find_skill",
@@ -4545,6 +4545,8 @@ const CHANNEL_TOOLS: [&str; 25] = [
     "lct_mrh",
     "list_members",
     "member_of",
+    "membership_list_joins",
+    "membership_resolve_join",
     "notifications",
     "notifications_enable_receipts",
     "notifications_fetch",
@@ -4571,13 +4573,14 @@ const CHANNEL_TOOLS: [&str; 25] = [
 /// added to `dispatch_channel` without touching the list silently inherited
 /// read tolerance — fail-open for new writes. Allowlisting the reads makes
 /// the default fail-closed: an unclassified new tool REQUIRES freshness.
-const CHANNEL_READ_TOOLS: [&str; 12] = [
+const CHANNEL_READ_TOOLS: [&str; 13] = [
     "find_members",
     "find_skill",
     "lct_mrh",
     "list_intros",
     "list_members",
     "member_of",
+    "membership_list_joins",
     "notifications",
     "notifications_fetch",
     "presence",
@@ -5324,6 +5327,55 @@ async fn dispatch_channel(
                 "applied": applied,
                 "class": class,
             }))
+        }
+        // ---- the Membership role's admission desk (society-roles.md §2.10) ----
+        //
+        // Escalated joins are decided by whoever currently fills Membership; the
+        // loopback operator plane (`/admin/api/joins`) stays as the Sovereign's
+        // override. Both tools passed `gate_read` above like every channel tool;
+        // the role check comes next and BEFORE any lookup, so a non-holder learns
+        // nothing about the queue — not even whether a request id exists.
+        "membership_list_joins" => {
+            if !holds_membership(s, caller_lct_id).await? {
+                return Err(membership_role_refusal("membership_list_joins"));
+            }
+            let mut joins: Vec<hub_lib::state::JoinRequest> = state.pending_joins.values()
+                .filter(|j| j.status == hub_lib::state::JoinStatus::Pending)
+                .cloned()
+                .collect();
+            joins.sort_by(|a, b| b.requested_at.cmp(&a.requested_at));
+            let pending = joins.len();
+            Ok(serde_json::json!({ "pending": pending, "total": pending, "joins": joins }))
+        }
+        "membership_resolve_join" => {
+            if !holds_membership(s, caller_lct_id).await? {
+                return Err(membership_role_refusal("membership_resolve_join"));
+            }
+            let request_id = inner.args.get("request_id").and_then(|v| v.as_str())
+                .and_then(|v| Uuid::parse_str(v).ok())
+                .ok_or_else(|| ApiError::bad_request(
+                    "membership_resolve_join requires 'request_id' (uuid)".to_string()))?;
+            let approve = inner.args.get("approve").and_then(|v| v.as_bool())
+                .ok_or_else(|| ApiError::bad_request(
+                    "membership_resolve_join requires 'approve' (bool)".to_string()))?;
+            let reason = inner.args.get("reason").and_then(|v| v.as_str()).map(String::from);
+            // §2.10: the record names the role and its current filler — the caller.
+            if approve {
+                let (entry_index, entry_hash) = approve_join_as(
+                    s, request_id, caller_lct_id, RESOLVED_AS_MEMBERSHIP, reason).await?;
+                Ok(serde_json::json!({
+                    "approved": true, "request_id": request_id,
+                    "entry_index": entry_index, "entry_hash": entry_hash,
+                    "resolved_as": RESOLVED_AS_MEMBERSHIP,
+                }))
+            } else {
+                let entry_index = deny_join_as(
+                    s, request_id, caller_lct_id, RESOLVED_AS_MEMBERSHIP, reason).await?;
+                Ok(serde_json::json!({
+                    "denied": true, "request_id": request_id,
+                    "entry_index": entry_index, "resolved_as": RESOLVED_AS_MEMBERSHIP,
+                }))
+            }
         }
         "list_members" => {
             let all: Vec<hub_lib::state::MemberView> = state.members.values()
@@ -6593,6 +6645,7 @@ async fn request_citizenship(
                     invite_party_id: None,
                     invite_digest: None,
                 }).await?;
+                notify_membership_holder(s, request_id).await;
                 return Ok(serde_json::json!({
                     "admitted": false,
                     "status": "pending_review",
@@ -6891,10 +6944,94 @@ async fn admission_reset(s: &RestState, lct: Uuid, reset_by: Uuid, reason: Optio
     }).await
 }
 
+/// Notice kind queued to the Membership holder when a join is escalated.
+const JOIN_PENDING_KIND: &str = "notify:join_pending";
+
+/// Refusal for a caller who does not hold the Membership role. It names the
+/// role and says nothing about the queue — not whether it is empty, nor whether
+/// a given request exists (§2.10: a refusal discloses nothing beyond itself).
+fn membership_role_refusal(tool: &str) -> ApiError {
+    ApiError {
+        status: StatusCode::FORBIDDEN,
+        message: format!("{tool} is for the holder of this society's Membership role"),
+    }
+}
+
+/// Does `caller` currently hold the society's Membership role (§2.10)? Read
+/// from the society's role assignments — the same map `hub assign-role` and
+/// `/tools/assign_role` write — so reassigning Membership moves admission with
+/// it. An unreadable society fails closed (500, no queue content).
+async fn holds_membership(s: &RestState, caller: Uuid) -> Result<bool, ApiError> {
+    let society = s.society().await.map_err(ApiError::internal)?;
+    Ok(society.has_role_authority(caller, &web4_core::role::SocietyRole::Membership))
+}
+
+/// Best-effort: tell the current Membership filler that a join is waiting, so
+/// hub-watch wakes them. Rides the same sealed-mailbox path a `referenced_act`
+/// to a Citizen uses ([`queue_sealed_notice`]); no extra ledger write, because
+/// the `MemberJoinRequested` it points at is the witnessed act. The notice
+/// carries the request id only — never the applicant's key.
+///
+/// Never fails the join: the request is already witnessed and queued when this
+/// runs, and every failure here is logged and swallowed. A Sovereign filler with
+/// no pinned channel key (the genesis default — the operator, who reads the
+/// queue on the admin plane) has no mailbox to wake, and is skipped silently.
+async fn notify_membership_holder(s: &RestState, request_id: Uuid) {
+    let holder = match s.society().await {
+        Ok(society) => society
+            .get_role(&web4_core::role::SocietyRole::Membership)
+            .map(|r| r.filling_entity_lct_id),
+        Err(e) => {
+            tracing::warn!("join {request_id} queued; Membership holder not notified (society unreadable: {e})");
+            return;
+        }
+    };
+    let Some(holder) = holder else {
+        tracing::warn!("join {request_id} queued; Membership is unfilled, so no holder was notified");
+        return;
+    };
+    if holder == s.sovereign_lct_id {
+        let pinned = {
+            let ledger = s.ledger.lock().await;
+            s.projected(&ledger).member_pubkeys.contains_key(&holder)
+        };
+        if !pinned {
+            tracing::debug!("join {request_id} queued; Membership is the Sovereign operator (no mailbox)");
+            return;
+        }
+    }
+    let pointer = format!("join/{request_id}");
+    let body = serde_json::json!({
+        "kind": JOIN_PENDING_KIND,
+        "pointer_uri": pointer,
+        "request_id": request_id,
+        "text": format!("join request pending: {request_id}"),
+    })
+    .to_string();
+    if !queue_sealed_notice(s, holder, s.hub_id, JOIN_PENDING_KIND, &pointer, body.as_bytes()).await {
+        tracing::warn!("join {request_id} queued; its notice to the Membership holder {holder} was not delivered");
+    }
+}
+
+/// `MemberJoinResolved::resolved_as` for a decision by the holder of the
+/// society's Membership role over the channel (`society-roles.md` §2.10).
+const RESOLVED_AS_MEMBERSHIP: &str = "membership";
+/// `MemberJoinResolved::resolved_as` for a decision on the loopback operator
+/// plane — the Sovereign's override of the Membership role.
+const RESOLVED_AS_OPERATOR: &str = "operator";
+
 /// Operator approves a pending join request: admit the member live (no restart)
 /// and witness the resolution. The audit trail is request → resolution + the
-/// `MemberAdded`, all signed by the Sovereign.
+/// `MemberAdded`, all signed by the Sovereign. Recorded `resolved_as: "operator"`.
 async fn approve_join(s: &RestState, request_id: Uuid, resolved_by: Uuid) -> Result<(u64, String), ApiError> {
+    approve_join_as(s, request_id, resolved_by, RESOLVED_AS_OPERATOR, None).await
+}
+
+/// Approve a pending join, recording who decided (`resolved_by`) and in which
+/// role (`resolved_as`) — §2.10: each decision names the role and its filler.
+async fn approve_join_as(
+    s: &RestState, request_id: Uuid, resolved_by: Uuid, resolved_as: &str, reason: Option<String>,
+) -> Result<(u64, String), ApiError> {
     let jr = pending_join(s, request_id).await?;
     // Anchor cap: re-priced against the law in force AT APPROVAL, not at request
     // time — the queue is a slower door, not a way around the gate, and the grant
@@ -6923,14 +7060,23 @@ async fn approve_join(s: &RestState, request_id: Uuid, resolved_by: Uuid) -> Res
         request_id,
         approved: true,
         resolved_by,
-        reason: None,
+        reason,
         resolved_at: Utc::now(),
+        resolved_as: Some(resolved_as.to_string()),
     }).await?;
     Ok((index, hash))
 }
 
 /// Operator denies a pending join request: witness the resolution, admit nothing.
+/// Recorded `resolved_as: "operator"`.
 async fn deny_join(s: &RestState, request_id: Uuid, resolved_by: Uuid, reason: Option<String>) -> Result<u64, ApiError> {
+    deny_join_as(s, request_id, resolved_by, RESOLVED_AS_OPERATOR, reason).await
+}
+
+/// Deny a pending join, recording who decided and in which role.
+async fn deny_join_as(
+    s: &RestState, request_id: Uuid, resolved_by: Uuid, resolved_as: &str, reason: Option<String>,
+) -> Result<u64, ApiError> {
     let _jr = pending_join(s, request_id).await?;
     witness_event(s, HubEvent::MemberJoinResolved {
         request_id,
@@ -6938,6 +7084,7 @@ async fn deny_join(s: &RestState, request_id: Uuid, resolved_by: Uuid, reason: O
         resolved_by,
         reason,
         resolved_at: Utc::now(),
+        resolved_as: Some(resolved_as.to_string()),
     }).await
 }
 
@@ -7087,6 +7234,9 @@ async fn admin_list_joins(
 }
 
 /// `POST /admin/api/joins/:request_id/admit` — approve a pending join (live).
+/// The operator override of the Membership role: `resolved_by` is the Sovereign,
+/// `resolved_as` is `"operator"`. The role's holder decides over the channel
+/// (`membership_resolve_join`).
 async fn admin_admit_join(
     State(s): State<RestState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -8724,8 +8874,9 @@ async fn submit_join(
             }).into_response())
         }
         Decision::Escalate => {
-            // Queue for operator review — witnessed, NOT dropped (closes the
-            // V2-16 gap). The operator admits/denies via the admin plane.
+            // Queue for review — witnessed, NOT dropped (closes the V2-16 gap).
+            // The Membership role's holder admits/denies over the channel
+            // (`membership_resolve_join`); the operator plane can override.
             let request_id = Uuid::new_v4();
             witness_event(&s, HubEvent::MemberJoinRequested {
                 request_id,
@@ -8740,12 +8891,13 @@ async fn submit_join(
                 invite_party_id: open_invite.map(|c| c.party_id.clone()),
                 invite_digest: open_invite.map(|c| c.digest.clone()),
             }).await?;
+            notify_membership_holder(&s, request_id).await;
             Ok((
                 StatusCode::ACCEPTED,
                 Json(JoinQueued {
                     request_id,
                     status: "pending_review",
-                    message: format!("join request queued for operator review at {}", s.hub_name),
+                    message: format!("join request queued for review at {}", s.hub_name),
                 }),
             ).into_response())
         }
@@ -15629,6 +15781,299 @@ norms:
         assert!(approve_join(&state, request_id, state.sovereign_lct_id).await.is_err(),
             "an already-resolved request can't be approved");
     }
+
+    // ---- Membership routes admission (society-roles.md §2.10) ----
+    //
+    // Escalated joins go to whoever fills Membership: notified in their mailbox,
+    // decided over the channel, recorded with the filler (`resolved_by`) and the
+    // role (`resolved_as`). The loopback operator plane stays as the override.
+
+    const ESCALATE_JOIN_LAW: &str = r#"
+version: "1.0.0"
+norms:
+  - id: ESCALATE-MEMBER-JOIN
+    selector: r6.request.action
+    operator: "=="
+    value: member_join_request
+    decision: escalate
+    priority: 100
+"#;
+
+    /// Mirror `/tools/assign_role`: rotate the society's Membership filler (the
+    /// map admission is authorised from), then witness the `RoleAssigned`.
+    async fn assign_membership(state: &RestState, to: Uuid) {
+        let mut store = state.open_store().await.unwrap();
+        let mut society = store.read_society().await.unwrap().expect("society state");
+        let role_lct_id = society
+            .assign_role(web4_core::role::SocietyRole::Membership, to, state.sovereign_lct_id)
+            .expect("the Sovereign may assign Membership");
+        store.write_society(&society).await.unwrap();
+        witness_event(state, HubEvent::RoleAssigned {
+            role: web4_core::role::SocietyRole::Membership,
+            role_lct_id,
+            assigned_to: to,
+            assigned_by: state.sovereign_lct_id,
+        }).await.unwrap();
+    }
+
+    /// Two pinned citizens (alice, bob) admitted under an open law, then the law
+    /// amended so every further join escalates.
+    async fn membership_fixture() -> (tempfile::TempDir, RestState, PublicKey, (KeyPair, Uuid), (KeyPair, Uuid)) {
+        let (tmp, state) = fresh_open_admission_state().await;
+        let hub_pub = state.signer.public_key().unwrap();
+        let alice = pin_member(&state, &hub_pub).await;
+        let bob = pin_member(&state, &hub_pub).await;
+        *state.law.write().await = Some(Law::parse_and_validate(ESCALATE_JOIN_LAW).unwrap());
+        (tmp, state, hub_pub, alice, bob)
+    }
+
+    /// An outside applicant asks for citizenship over the channel; the law
+    /// escalates it. Returns (applicant key, applicant lct, request_id).
+    async fn escalate_join(state: &RestState, hub_pub: &PublicKey, name: &str) -> (KeyPair, Uuid, Uuid) {
+        let applicant = KeyPair::generate();
+        let lct = Uuid::new_v4();
+        let pid = Uuid::new_v4();
+        let sealed = seal_req(&applicant, hub_pub, pid, "request_citizenship",
+            serde_json::json!({ "name": name }));
+        let resp = channel_request(State(state.clone()), Path(state.hub_id), Json(ChannelRequest {
+            caller_lct_id: lct, pair_id: pid, sealed,
+            caller_pubkey_hex: Some(applicant.verifying_key().to_hex()),
+        })).await.expect("an escalated join is queued, not an error");
+        let out = open_resp(&applicant, hub_pub, pid, &resp.0.sealed);
+        assert_eq!(out["status"], serde_json::json!("pending_review"));
+        let request_id: Uuid = serde_json::from_value(out["request_id"].clone()).unwrap();
+        (applicant, lct, request_id)
+    }
+
+    /// Call a channel tool as `lct` (a pinned member, or the Sovereign).
+    async fn call_tool(
+        state: &RestState, hub_pub: &PublicKey, kp: &KeyPair, lct: Uuid, tool: &str, args: serde_json::Value,
+    ) -> Result<serde_json::Value, ApiError> {
+        let pid = Uuid::new_v4();
+        let sealed = seal_req(kp, hub_pub, pid, tool, args);
+        let r = channel_request(State(state.clone()), Path(state.hub_id), Json(ChannelRequest {
+            caller_lct_id: lct, pair_id: pid, sealed, caller_pubkey_hex: None,
+        })).await?;
+        Ok(open_resp(kp, hub_pub, pid, &r.0.sealed))
+    }
+
+    fn sovereign_keypair(tmp: &tempfile::TempDir) -> KeyPair {
+        IdentityFile::load(tmp.path().join("sovereign.json")).unwrap().keypair().unwrap()
+    }
+
+    fn last_resolution(state_ledger: &HubLedger, request_id: Uuid) -> (bool, Uuid, Option<String>, Option<String>) {
+        state_ledger.entries().iter().rev().find_map(|e| match &e.event {
+            HubEvent::MemberJoinResolved { request_id: r, approved, resolved_by, reason, resolved_as, .. }
+                if *r == request_id => Some((*approved, *resolved_by, reason.clone(), resolved_as.clone())),
+            _ => None,
+        }).expect("a MemberJoinResolved was witnessed")
+    }
+
+    #[tokio::test]
+    async fn membership_holder_lists_and_approves_a_join() {
+        let (_tmp, state, hub_pub, (alice, alice_lct), _bob) = membership_fixture().await;
+        assign_membership(&state, alice_lct).await;
+        let (_applicant, applicant_lct, request_id) = escalate_join(&state, &hub_pub, "Applicant A").await;
+
+        let list = call_tool(&state, &hub_pub, &alice, alice_lct, "membership_list_joins",
+            serde_json::json!({})).await.expect("the holder may list");
+        assert_eq!(list["pending"], serde_json::json!(1));
+        assert_eq!(list["joins"][0]["request_id"], serde_json::json!(request_id));
+
+        let out = call_tool(&state, &hub_pub, &alice, alice_lct, "membership_resolve_join",
+            serde_json::json!({ "request_id": request_id, "approve": true })).await
+            .expect("the holder may approve");
+        assert_eq!(out["approved"], serde_json::json!(true));
+        assert_eq!(out["resolved_as"], serde_json::json!("membership"));
+
+        let ledger = state.ledger.lock().await;
+        let projected = HubState::project(&ledger);
+        assert!(projected.members.contains_key(&applicant_lct), "the applicant is admitted");
+        let jr = &projected.pending_joins[&request_id];
+        assert_eq!(jr.status, hub_lib::state::JoinStatus::Approved);
+        assert_eq!(jr.resolved_by, Some(alice_lct));
+        assert_eq!(jr.resolved_as.as_deref(), Some("membership"));
+        let (approved, by, _reason, as_role) = last_resolution(&ledger, request_id);
+        assert!(approved);
+        assert_eq!(by, alice_lct, "§2.10: the record names the role's current filler");
+        assert_eq!(as_role.as_deref(), Some("membership"), "§2.10: and the role it decided in");
+
+        drop(ledger);
+        let after = call_tool(&state, &hub_pub, &alice, alice_lct, "membership_list_joins",
+            serde_json::json!({})).await.unwrap();
+        assert_eq!(after["pending"], serde_json::json!(0), "resolved joins leave the pending list");
+    }
+
+    #[tokio::test]
+    async fn membership_holder_denies_with_a_reason_and_nobody_is_admitted() {
+        let (_tmp, state, hub_pub, (alice, alice_lct), _bob) = membership_fixture().await;
+        assign_membership(&state, alice_lct).await;
+        let (_applicant, applicant_lct, request_id) = escalate_join(&state, &hub_pub, "Applicant D").await;
+
+        let out = call_tool(&state, &hub_pub, &alice, alice_lct, "membership_resolve_join",
+            serde_json::json!({ "request_id": request_id, "approve": false, "reason": "not this time" }))
+            .await.expect("the holder may deny");
+        assert_eq!(out["denied"], serde_json::json!(true));
+
+        let ledger = state.ledger.lock().await;
+        let projected = HubState::project(&ledger);
+        assert!(!projected.members.contains_key(&applicant_lct), "a denied applicant is not admitted");
+        let jr = &projected.pending_joins[&request_id];
+        assert_eq!(jr.status, hub_lib::state::JoinStatus::Denied);
+        assert_eq!(jr.reason.as_deref(), Some("not this time"));
+        let (approved, by, reason, as_role) = last_resolution(&ledger, request_id);
+        assert!(!approved);
+        assert_eq!(by, alice_lct);
+        assert_eq!(reason.as_deref(), Some("not this time"));
+        assert_eq!(as_role.as_deref(), Some("membership"));
+        assert!(!ledger.entries().iter().any(|e| matches!(&e.event,
+            HubEvent::MemberAdded { member_lct_id, .. } if *member_lct_id == applicant_lct)),
+            "no MemberAdded for a denied applicant");
+    }
+
+    #[tokio::test]
+    async fn a_citizen_without_membership_is_refused_and_learns_nothing_about_the_queue() {
+        let (_tmp, state, hub_pub, (_alice, alice_lct), (bob, bob_lct)) = membership_fixture().await;
+        assign_membership(&state, alice_lct).await;
+        let (applicant, _lct, request_id) = escalate_join(&state, &hub_pub, "Secret Applicant").await;
+        let applicant_hex = applicant.verifying_key().to_hex();
+
+        let leaks = |msg: &str| msg.contains(&request_id.to_string())
+            || msg.contains("Secret Applicant") || msg.contains(&applicant_hex)
+            || msg.to_lowercase().contains("pending") || msg.contains("no join request");
+
+        let list = call_tool(&state, &hub_pub, &bob, bob_lct, "membership_list_joins",
+            serde_json::json!({})).await.expect_err("a non-holder may not list");
+        assert_eq!(list.status, StatusCode::FORBIDDEN);
+        assert!(list.message.contains("Membership role"), "the refusal names the role: {}", list.message);
+        assert!(!leaks(&list.message), "the refusal leaked queue content: {}", list.message);
+
+        // A real id and an invented one are refused identically: no existence oracle.
+        let real = call_tool(&state, &hub_pub, &bob, bob_lct, "membership_resolve_join",
+            serde_json::json!({ "request_id": request_id, "approve": true })).await
+            .expect_err("a non-holder may not resolve");
+        let bogus = call_tool(&state, &hub_pub, &bob, bob_lct, "membership_resolve_join",
+            serde_json::json!({ "request_id": Uuid::new_v4(), "approve": true })).await
+            .expect_err("a non-holder may not resolve");
+        assert_eq!(real.status, StatusCode::FORBIDDEN);
+        assert_eq!((real.status, &real.message), (bogus.status, &bogus.message));
+        assert!(!leaks(&real.message), "the refusal leaked queue content: {}", real.message);
+
+        let projected = { let l = state.ledger.lock().await; HubState::project(&l) };
+        assert_eq!(projected.pending_joins[&request_id].status, hub_lib::state::JoinStatus::Pending,
+            "a refused call changes nothing");
+    }
+
+    #[tokio::test]
+    async fn reassigning_membership_moves_admission_off_the_sovereign() {
+        let (tmp, state, hub_pub, (alice, alice_lct), _bob) = membership_fixture().await;
+        let sov = sovereign_keypair(&tmp);
+        let sov_lct = state.sovereign_lct_id;
+        let (_a1, _l1, first) = escalate_join(&state, &hub_pub, "First").await;
+
+        // Genesis: the Sovereign's entity fills Membership, so it holds the desk.
+        let listed = call_tool(&state, &hub_pub, &sov, sov_lct, "membership_list_joins",
+            serde_json::json!({})).await.expect("the genesis holder may list");
+        assert_eq!(listed["pending"], serde_json::json!(1));
+
+        assign_membership(&state, alice_lct).await;
+
+        // The previous holder no longer may use either tool...
+        for (tool, args) in [
+            ("membership_list_joins", serde_json::json!({})),
+            ("membership_resolve_join", serde_json::json!({ "request_id": first, "approve": true })),
+        ] {
+            let err = call_tool(&state, &hub_pub, &sov, sov_lct, tool, args).await
+                .expect_err("the Sovereign no longer holds Membership");
+            assert_eq!(err.status, StatusCode::FORBIDDEN, "{tool}");
+        }
+        // ...and the new holder may.
+        call_tool(&state, &hub_pub, &alice, alice_lct, "membership_resolve_join",
+            serde_json::json!({ "request_id": first, "approve": true })).await
+            .expect("the new holder resolves");
+        let ledger = state.ledger.lock().await;
+        let (_, by, _, as_role) = last_resolution(&ledger, first);
+        assert_eq!((by, as_role.as_deref()), (alice_lct, Some("membership")));
+    }
+
+    #[tokio::test]
+    async fn operator_plane_still_resolves_and_records_resolved_as_operator() {
+        let (_tmp, state, hub_pub, (_alice, alice_lct), _bob) = membership_fixture().await;
+        assign_membership(&state, alice_lct).await;
+        let (_a1, admitted_lct, admit_id) = escalate_join(&state, &hub_pub, "Override In").await;
+        let (_a2, _l2, deny_id) = escalate_join(&state, &hub_pub, "Override Out").await;
+        let loop_addr: SocketAddr = "127.0.0.1:5555".parse().unwrap();
+
+        let admitted = admin_admit_join(State(state.clone()), ConnectInfo(loop_addr), Path(admit_id)).await
+            .expect("the operator overrides even with Membership held by someone else");
+        assert_eq!(admitted.0["approved"], serde_json::json!(true));
+        let denied = admin_deny_join(State(state.clone()), ConnectInfo(loop_addr), Path(deny_id),
+            Json(ReasonBody { reason: Some("operator says no".into()) })).await.unwrap();
+        assert_eq!(denied.0["denied"], serde_json::json!(true));
+
+        let ledger = state.ledger.lock().await;
+        assert!(HubState::project(&ledger).members.contains_key(&admitted_lct));
+        for id in [admit_id, deny_id] {
+            let (_, by, _, as_role) = last_resolution(&ledger, id);
+            assert_eq!(by, state.sovereign_lct_id, "operator authority is unchanged");
+            assert_eq!(as_role.as_deref(), Some("operator"));
+        }
+    }
+
+    #[tokio::test]
+    async fn escalation_notifies_the_membership_holder_without_the_applicant_key() {
+        let (_tmp, state, hub_pub, (alice, alice_lct), _bob) = membership_fixture().await;
+
+        // Genesis holder is the Sovereign operator with no pinned channel key:
+        // nothing to wake, skipped silently, and the join is still queued.
+        let (_a0, _l0, quiet) = escalate_join(&state, &hub_pub, "Before Handoff").await;
+        assert!(state.mailbox_legacy_drain(state.sovereign_lct_id).await.unwrap().is_empty());
+
+        assign_membership(&state, alice_lct).await;
+        // Both escalation sites: the sealed channel, and plaintext /members/join.
+        let (applicant, _lct, via_channel) = escalate_join(&state, &hub_pub, "Notify Me").await;
+        let plain_kp = KeyPair::generate();
+        let plain = post_join(&state, &plain_kp, Uuid::new_v4(), None).await;
+        assert_eq!(plain.status(), StatusCode::ACCEPTED, "the plaintext join escalates too");
+
+        let notices = state.mailbox_legacy_drain(alice_lct).await.unwrap();
+        assert_eq!(notices.len(), 2, "one notice per escalation since the handoff");
+        let projected = { let l = state.ledger.lock().await; HubState::project(&l) };
+        let pending: Vec<Uuid> = projected.pending_joins.values()
+            .filter(|j| j.status == hub_lib::state::JoinStatus::Pending)
+            .map(|j| j.request_id).collect();
+        assert_eq!(pending.len(), 3, "{quiet} and both new joins are queued");
+        for n in &notices {
+            assert_eq!(n.kind, "notify:join_pending");
+            assert_eq!(n.from, state.hub_id, "hub-originated");
+            let id: Uuid = n.pointer_uri.strip_prefix("join/").unwrap().parse().unwrap();
+            assert!(pending.contains(&id) && id != quiet, "the pointer names an escalated join");
+            let body = pair_channel::open(&alice, &hub_pub, n.pair_id,
+                &Sealed::from_base64(&n.sealed).unwrap()).expect("sealed to the holder");
+            let body = String::from_utf8(body).unwrap();
+            assert!(body.contains(&format!("join request pending: {id}")), "{body}");
+            for key in [applicant.verifying_key().to_hex(), plain_kp.verifying_key().to_hex()] {
+                assert!(!body.contains(&key) && !n.pointer_uri.contains(&key),
+                    "the notice must not carry an applicant's pubkey: {body}");
+            }
+        }
+        assert!(notices.iter().any(|n| n.pointer_uri == format!("join/{via_channel}")));
+    }
+
+    #[tokio::test]
+    async fn a_failed_notice_does_not_drop_the_join() {
+        let (_tmp, state, hub_pub, _alice, _bob) = membership_fixture().await;
+        // Membership filled by an LCT with no pinned key: the notice cannot be
+        // sealed, so `queue_sealed_notice` refuses it.
+        let unreachable = Uuid::new_v4();
+        assign_membership(&state, unreachable).await;
+        let (_a, _l, request_id) = escalate_join(&state, &hub_pub, "Still Queued").await;
+        let projected = { let l = state.ledger.lock().await; HubState::project(&l) };
+        assert_eq!(projected.pending_joins[&request_id].status, hub_lib::state::JoinStatus::Pending,
+            "notification is best-effort; the witnessed request stands");
+        assert!(state.mailbox_legacy_drain(unreachable).await.unwrap().is_empty());
+    }
+
 
     #[tokio::test]
     async fn operator_api_lists_and_admits_behind_the_loopback_guard() {

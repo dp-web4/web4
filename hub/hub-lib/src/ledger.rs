@@ -1426,6 +1426,80 @@ mod tests {
         );
     }
 
+    /// `MemberJoinResolved` gained `resolved_as` (which role decided, §2.10). The
+    /// live chain holds resolutions written before it existed, and every one of
+    /// them must still verify: signatures and `entry_hash` are re-derived from
+    /// the PARSED entry (see `signing_payload`), so a new field that serialized
+    /// as `"resolved_as":null` would silently change the bytes of every old
+    /// resolution and break the chain at the first one.
+    ///
+    /// Independent of today's struct on purpose: the old line is written BY
+    /// HAND in the pre-field wire form, signed and hashed over those literal
+    /// bytes, appended to a real chain, and the chain is reopened and verified.
+    /// It passes only if the new code re-derives exactly the old bytes.
+    #[tokio::test]
+    async fn old_member_join_resolved_rehashes_identically() {
+        let tmp = tempdir().unwrap();
+        let sovereign = fresh_sovereign();
+        let keypair = sovereign.keypair().unwrap();
+        let (store, ledger_path) = fresh_store(&tmp);
+        let mut ledger = HubLedger::open(store).await.unwrap();
+        ledger.write_genesis(
+            sovereign.lct.id, &keypair,
+            "Test".into(), "sha256:0".into(),
+        ).await.unwrap();
+        let prev = ledger.head_hash().to_string();
+        drop(ledger);
+
+        let sov = sovereign.lct.id;
+        let request_id = Uuid::new_v4();
+        let old_line = |signature: &str, entry_hash: &str| format!(
+            "{{\"index\":1,\"timestamp\":\"2026-06-11T00:00:00Z\",\"prev_hash\":\"{prev}\",\
+             \"actor_lct_id\":\"{sov}\",\"event\":{{\"kind\":\"member_join_resolved\",\
+             \"request_id\":\"{request_id}\",\"approved\":false,\"resolved_by\":\"{sov}\",\
+             \"reason\":\"not this time\",\"resolved_at\":\"2026-06-11T00:00:00Z\"}},\
+             \"signature\":\"{signature}\",\"entry_hash\":\"{entry_hash}\"}}"
+        );
+        let sig = keypair.sign(old_line("", "").as_bytes());
+        let sig_hex = hex::encode(sig.bytes);
+        let old_hash = sha256_hex(old_line(&sig_hex, "").as_bytes());
+        let stored = old_line(&sig_hex, &old_hash);
+
+        // Today's code parses it, reads no role, and re-derives the same hash.
+        let parsed: LedgerEntry = serde_json::from_str(&stored).unwrap();
+        let HubEvent::MemberJoinResolved { resolved_as, .. } = &parsed.event else {
+            panic!("parsed as the wrong variant: {:?}", parsed.event)
+        };
+        assert_eq!(*resolved_as, None, "an old resolution carries no role");
+        assert_eq!(compute_entry_hash(&parsed).unwrap(), old_hash,
+            "an old-format MemberJoinResolved must re-hash identically");
+        assert_eq!(signing_payload(&parsed).unwrap(), old_line("", "").into_bytes(),
+            "re-serialization must be byte-identical to the pre-field wire form");
+
+        // And on a real chain: append the hand-written line, reopen, verify.
+        let mut on_disk = std::fs::read_to_string(&ledger_path).unwrap();
+        if !on_disk.ends_with('\n') {
+            on_disk.push('\n');
+        }
+        on_disk.push_str(&stored);
+        on_disk.push('\n');
+        std::fs::write(&ledger_path, &on_disk).unwrap();
+        let reopened = HubLedger::open(reopen_file_backend(&tmp)).await.unwrap();
+        assert_eq!(reopened.len(), 2);
+        let lookup = build_lookup([sovereign.lct.clone()]);
+        reopened.verify_chain(|id| lookup.get(&id).cloned())
+            .expect("a chain holding a pre-resolved_as resolution must still verify");
+
+        // Not vacuous: a NEW resolution names its role, and that changes the bytes.
+        let mut with_role = parsed.clone();
+        if let HubEvent::MemberJoinResolved { resolved_as, .. } = &mut with_role.event {
+            *resolved_as = Some("membership".into());
+        }
+        let new_bytes = String::from_utf8(signing_payload(&with_role).unwrap()).unwrap();
+        assert!(new_bytes.contains("\"resolved_as\":\"membership\""), "{new_bytes}");
+        assert_ne!(compute_entry_hash(&with_role).unwrap(), old_hash);
+    }
+
     // ---- chain-tail watermark (dp's design, 2026-08-08): the sealed floor ----
 
     /// Build a 3-entry chain on the File backend and return (tmp, ledger_path).
