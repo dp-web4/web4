@@ -275,6 +275,9 @@ pub(crate) async fn app_event(
 /// `date` and `starts_at` are set when those words read as one date (and a start time).
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct PublicEvent {
+    /// A name for this entry that stays the same while its title and date do, so a client can
+    /// link to it. It names the entry's words, not a record: change the words and it changes.
+    pub id: String,
     pub title: String,
     pub when: String,
     #[serde(rename = "where")]
@@ -296,7 +299,16 @@ fn public_event(e: &cp::PageEvent, today: chrono::NaiveDate, toward: front_text:
         let w = when?;
         chapter_offset().from_local_datetime(&w.date.and_time(t?)).single().map(|d| d.with_timezone(&Utc))
     };
+    let id = {
+        use sha2::Digest;
+        let mut h = sha2::Sha256::new();
+        h.update(e.title.as_bytes());
+        h.update([0]);
+        h.update(e.when.as_bytes());
+        hex::encode(&h.finalize()[..8])
+    };
     PublicEvent {
+        id,
         title: e.title.clone(), when: e.when.clone(), place: e.place.clone(), note: e.note.clone(),
         link: e.link.clone(),
         date: when.map(|w| w.date),
@@ -344,9 +356,65 @@ pub(crate) struct ChapterView {
     /// An email address or an https link. May be empty.
     pub contact: String,
     pub links: Vec<PublicLink>,
+    /// Whether the chapter wants its committees listed on its front page.
+    pub show_committees: bool,
     pub committees: Vec<CommitteeView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<DateTime<Utc>>,
+    /// Who last changed the page: a co-lead, a co-lead's assistant, or the host. Never whose.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_by: Option<UpdatedBy>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum UpdatedBy {
+    CoLead,
+    Assistant,
+    Host,
+}
+
+impl UpdatedBy {
+    fn of(via: cp::PageVia) -> Self {
+        match via {
+            cp::PageVia::Link => UpdatedBy::CoLead,
+            cp::PageVia::Maintainer => UpdatedBy::Assistant,
+            cp::PageVia::Operator => UpdatedBy::Host,
+        }
+    }
+
+    pub(crate) fn via(self) -> cp::PageVia {
+        match self {
+            UpdatedBy::CoLead => cp::PageVia::Link,
+            UpdatedBy::Assistant => cp::PageVia::Maintainer,
+            UpdatedBy::Host => cp::PageVia::Operator,
+        }
+    }
+}
+
+impl ChapterView {
+    /// The front page's content, as this view carries it. The hub's own front page renders from
+    /// this, so everything its look needs is in the contract, and nothing else is.
+    pub(crate) fn page_content(&self) -> cp::PageContent {
+        let ev = |e: &PublicEvent| cp::PageEvent { title: e.title.clone(), when: e.when.clone(),
+            place: e.place.clone(), note: e.note.clone(), link: e.link.clone() };
+        cp::PageContent {
+            headline: self.headline.clone(),
+            story: self.story.clone(),
+            next: self.upcoming.iter().map(ev).collect(),
+            recent: self.recent.iter().map(ev).collect(),
+            ways_in: self.ways_in.iter().map(|w| cp::PageWay { title: w.title.clone(), text: w.text.clone(), link: w.link.clone() }).collect(),
+            contact: self.contact.clone(),
+            links: self.links.iter().map(|l| cp::PageLink { label: l.label.clone(), url: l.url.clone() }).collect(),
+            show_committees: self.show_committees,
+            members: self.members.clone(),
+        }
+    }
+
+    /// Committee names and purposes, as the front page lists them.
+    pub(crate) fn committee_lines(&self) -> Vec<(String, String)> {
+        self.committees.iter().map(|k| (k.name.clone(), k.purpose.clone())).collect()
+    }
 }
 
 pub(crate) fn chapter_view(
@@ -371,8 +439,10 @@ pub(crate) fn chapter_view(
         ways_in: p.ways_in.into_iter().map(|w| PublicWay { title: w.title, text: w.text, link: w.link }).collect(),
         contact: p.contact,
         links: p.links.into_iter().map(|l| PublicLink { label: l.label, url: l.url }).collect(),
-        committees: if show_committees || viewer.party().is_some() { committees_view(state, book, viewer, now) } else { Vec::new() },
+        show_committees,
+        committees: committees_view(state, book, viewer, now),
         updated_at: page.version().map(|v| v.at),
+        updated_by: page.version().map(|v| UpdatedBy::of(v.via)),
     }
 }
 
@@ -825,8 +895,8 @@ fn openapi() -> serde_json::Value {
     }
     let mut job_required = item_required.to_vec();
     job_required.extend(["kind", "opened_at", "needs_me"]);
-    let public_event = obj(&["title", "when", "where", "note", "link"], json!({
-        "title": s(), "when": { "type": "string", "description": "The chapter's own words." }, "where": s(), "note": s(),
+    let public_event = obj(&["id", "title", "when", "where", "note", "link"], json!({
+        "id": { "type": "string", "description": "Stable while the entry's title and date are." }, "title": s(), "when": { "type": "string", "description": "The chapter's own words." }, "where": s(), "note": s(),
         "link": s(), "date": { "type": "string", "format": "date" }, "starts_at": t(), "ends_at": t(),
     }));
     let event_summary_props = json!({
@@ -863,7 +933,7 @@ fn openapi() -> serde_json::Value {
                 "Item": obj(&item_required, item_props),
                 "Job": obj(&job_required, job_props),
                 "PublicEvent": public_event,
-                "Chapter": obj(&["name", "utc_offset", "page", "headline", "story", "members", "upcoming", "recent", "ways_in", "contact", "links", "committees"], json!({
+                "Chapter": obj(&["name", "utc_offset", "page", "headline", "story", "members", "upcoming", "recent", "ways_in", "contact", "links", "show_committees", "committees"], json!({
                     "name": s(), "utc_offset": s(),
                     "page": { "type": "string", "enum": ["published", "not_published", "being_updated"] },
                     "headline": s(), "story": s(), "members": s(),
@@ -871,7 +941,8 @@ fn openapi() -> serde_json::Value {
                     "ways_in": { "type": "array", "items": obj(&["title", "text", "link"], json!({ "title": s(), "text": s(), "link": s() })) },
                     "contact": s(),
                     "links": { "type": "array", "items": obj(&["label", "url"], json!({ "label": s(), "url": s() })) },
-                    "committees": list("Committee"), "updated_at": t(),
+                    "show_committees": b(), "committees": list("Committee"), "updated_at": t(),
+                    "updated_by": { "type": "string", "enum": ["co_lead", "assistant", "host"] },
                 })),
                 "Committee": obj(&["id", "name", "purpose"], json!({
                     "id": s(), "name": s(), "purpose": s(),
@@ -1129,6 +1200,28 @@ mod tests {
         assert_eq!(chapter["headline"], "Portland builds with AI");
         assert_eq!(chapter["upcoming"][0]["title"], "December social");
         assert!(chapter["upcoming"][0]["starts_at"].is_string(), "a readable date becomes a moment: {chapter}");
+        assert_eq!(chapter["upcoming"][0]["id"].as_str().map(str::len), Some(16));
+        assert_eq!(chapter["updated_by"], "assistant");
+        let doc = openapi();
+        for key in chapter["upcoming"][0].as_object().unwrap().keys() {
+            assert!(doc["components"]["schemas"]["PublicEvent"]["properties"].get(key).is_some(), "undescribed {key}");
+        }
+
+        // The hub's own front page is a client of this same view: rendered from the view, it is
+        // byte for byte the page rendered from the stored content.
+        let state = state_of(&s);
+        let file = read_page_file(&s.paths.root);
+        let page = current_page(&state, file.as_ref());
+        let today = Utc::now().with_timezone(&chapter_offset()).date_naive();
+        let view = chapter_view(&s.hub_name, &state, &load_book(&s).unwrap(), &page, &Viewer::Visitor, today, Utc::now());
+        let stored = page.live().expect("published").clone();
+        assert_eq!(view.page_content(), stored, "the view carries the whole page");
+        let look = || FrontLook { bridge: 0, today };
+        let v = page.version().unwrap();
+        assert_eq!(
+            render_front_page_as(&s.hub_name, Some(&view.page_content()), &view.committee_lines(),
+                view.updated_at.zip(view.updated_by.map(UpdatedBy::via)), false, look()),
+            render_front_page_as(&s.hub_name, Some(&stored), &committee_lines(&state), Some((v.at, v.via)), false, look()));
         let mut seen = chapter.to_string();
         seen.push_str(&pub_committees.to_string());
         seen.push_str(&get_json(app_me(State(s.clone()), none()).await).await.to_string());
