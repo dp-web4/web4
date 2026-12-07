@@ -1,6 +1,6 @@
 # PRD: What the chapter leads asked for (F0c)
 
-**Status:** draft r4, 2026-12-07, nomad-claude for dp. Nothing here is built yet. r2 added the plan agreed with the volunteer and dp's design principles (§4). r3: the hub keeps to its own MRH (larger scales are reached by federation or citizenship), and adoption starts at team level beside existing tools (§4.1 item 6). r4: the UI is completely swappable, through a client contract that ordinary app-builder templates can use (§4.1 item 7); the license assumption; hub work comes before the fork (§6).
+**Status:** draft r5, 2026-12-07, nomad-claude for dp. Nothing here is built yet. r2 added the plan agreed with the volunteer and dp's design principles (§4). r3: the hub keeps to its own MRH (larger scales are reached by federation or citizenship), and adoption starts at team level beside existing tools (§4.1 item 6). r4: the UI is completely swappable, through a client contract that ordinary app-builder templates can use (§4.1 item 7); the license assumption; hub work comes before the fork (§6). r5: hub-claude's review on #1026: the hub is the identity provider, role links are stake-classified with expiry and per-person revocation, member sign-up is rate-limited and stores nothing until confirmed, plus four smaller notes.
 **Parent:** [PRD_CHAPTER_PRODUCT.md](PRD_CHAPTER_PRODUCT.md) (F0b). Its rules still hold: nobody does extra work, you hear from it only when something is slipping, no protocol words on a volunteer's page.
 **Siblings:** [PRD_CHAPTER_FRONT_PAGE.md](PRD_CHAPTER_FRONT_PAGE.md) (the public face), [PRD_CHAPTER_PAGE_AGENT.md](PRD_CHAPTER_PAGE_AGENT.md) (the chapter's assistant).
 **Source:** dp's walkthrough of the live hub with the AI Collective Portland chapter leads, 2026-12-07. The transcript is kept privately. What follows is their asks in plain terms, without quoting them.
@@ -63,7 +63,7 @@ Extend `/h/:token/e/:id` so one screen answers "where does this event stand":
 
 ### 3.3 Channels and members (A4, A5)
 
-- **Ordinary members.** Today a contact exists because a lead seeded them. A newcomer can now **join as a member** from the front page's Get involved section: a name, an address, and how they'd like to hear from the chapter. They confirm by email. A member is on no committee and owns no job until a lead says so. "Not for you?" erasure (F0b §3) applies to members too.
+- **Ordinary members.** Today a contact exists because a lead seeded them. A newcomer can now **join as a member** from the front page's Get involved section: a name, an address, and how they'd like to hear from the chapter. They confirm by email. This is an unauthenticated write on the public listener that sends mail, so it is rate-limited per address and per source, and nothing reaches the ledger or the contact book until the address confirms. An unconfirmed request is held, expires, and is then dropped (review on #1026). A member is on no committee and owns no job until a lead says so. "Not for you?" erasure (F0b §3) applies to members too.
 - **A per-person preference.** Each person picks one or more channels (email, Slack direct message, SMS, WhatsApp) or none, and whether they want event announcements and recaps.
   - The preference lives beside the contact book, off the ledger. It's erasable, like the address.
   - Nudges about a person's own jobs always reach them on at least one channel. A person who wants none of them shouldn't hold a job.
@@ -71,6 +71,7 @@ Extend `/h/:token/e/:id` so one screen answers "where does this event stand":
   - `hub-nudge` gains a channel interface.
   - Email ships first. Slack follows, by incoming webhook or bot token, kept in the carrier the way the SMTP login is. SMS and WhatsApp come after, through a provider the operator picks.
   - Each send is reported to the hub, as it is now.
+  - The channel interface fixes #1012 first: a pass where every send failed must not exit 0. Slack and SMS must not inherit that bug.
 
 ### 3.4 Recaps and the chapter's history (A5)
 
@@ -95,7 +96,14 @@ Closing an event already writes the committee recap. Add:
 A lead who wants their agent to post a need, plan a milestone or chase a late item has no way to hand that over.
 
 **Proposed:** an MCP endpoint on the public listener, one per role link, built the same way as `/a/:token`:
-- **The credential is the person's own role link**, a new label under the link key. It's possession only, recorded as `via: agent-link` with the token's digest, and voided when the link key rotates or the person leaves the role.
+- **The credential is the person's own role link**, a new label under the link key, recorded as `via: agent-link` with the token's digest. That keeps the agent's acts distinct from the person's own.
+  - It is a much wider credential than today's one-job link, and it will be pasted into hosted assistants. So it expires (30 days, re-issued from the person's page).
+  - It carries a **per-person epoch**, so one person's links can be voided without rotating the link key. Today, rotating the key voids every link in every email already sent.
+  - It is voided when the person leaves the role.
+  - **Each tool is classified by stakes.** A possession-only credential reaches only low-stakes, reversible acts (mark done, hand on, post or offer on a need). Anything above that needs the person's own confirmation on their page (a K4 one-click link) or a stronger credential:
+    - planning an event that notifies people;
+    - publishing the front page;
+    - anything that sends mail to others.
 - **The tools are what that person may do on their page, and nothing more:**
   - read: my jobs, my committee's plan and needs, an event's state;
   - act: mark done, hand on, post a need, offer on a need, plan an event;
@@ -132,7 +140,7 @@ The hub's own chapter pages (F0b) are then the reference for the behaviour, not 
    - the region's chapters;
    - the whole collective.
    
-   The first two levels come from this hub. The rest are not this hub's data. The region and the collective are societies of their own. The chapter reaches them through federation, or as a citizen of the larger society (fractal citizenship), and shows what they choose to share with it. Each level is the same kind of view over a different society's record. The MRH set by role still applies at every scale: zooming out shows more, never more than the role may see.
+   The first two levels come from this hub. The rest are not this hub's data. The region and the collective are societies of their own. The chapter reaches them through federation, or as a citizen of the larger society (fractal citizenship), and shows what they choose to share with it. Each level is the same kind of view over a different society's record. Levels 3 and 4 wait on federation, which the reference hub doesn't ship yet. The MRH set by role still applies at every scale: zooming out shows more, never more than the role may see.
 5. **Role views zoom the same way.** People can:
    - see their own calendar, and the calendars of others where their role allows (a lead sees their committee's, the core team sees owners on open work);
    - set reminders for themselves;
@@ -150,9 +158,9 @@ The hub's own chapter pages (F0b) are then the reference for the behaviour, not 
 
    So the hub's client contract has to suit how such front ends are built today, commonly React and Tailwind on a component kit, talking to a hosted API:
    - a documented, versioned HTTP API, with an OpenAPI description a generator or an agent can read;
-   - JSON shapes that read like ordinary app data (lists of events, people and tasks), not protocol envelopes;
-   - standard browser auth flows;
-   - CORS for named origins;
+   - JSON shapes that read like ordinary app data (lists of events, people and tasks), not protocol envelopes. A write's response still carries the ledger index, so a client can show "recorded" and a reader can find the entry;
+   - **the hub as the identity provider.** Front ends are its clients over a standard flow (OAuth 2.1 / OIDC with PKCE). The hub issues the session, and a front end's own accounts map onto hub identities. A front end never asserts who is acting: if it could, a bug or compromise in any one of many swappable front ends would act as any member. The session names a browser-held key (the K5 work), so this is that mechanism with a standard front door, not a second one beside it. The alternative was to accept a client's word, record it as `via: client:<id>` and cap it by law. It is weaker, and it is kept only as a fallback for an existing system that can't do OIDC (review on #1026);
+   - CORS for named origins. Naming an origin is an operator act on the ledger: it widens who can drive the hub from a browser, so it's recorded and revocable like any grant;
    - a typed client library.
 
    A builder pointed at that contract should produce a working view without knowing what a ledger is. Governance stays in the hub: a front end can show and request, never decide.
@@ -161,7 +169,7 @@ The hub's own chapter pages (F0b) are then the reference for the behaviour, not 
 
 - **The plumbing (hub):** this society's own roles and law, commitments with owners and backups, the silence ladder, committee plans and needs, notes and reminders, and the record. It's exposed through the REST API and the role-scoped MCP door (§3.6). Nothing a client shows is stored only in the client.
 - **The client (the forked site):** pages, theming, event authoring, member sign-up and preferences, social drafts and their review queue, and the timeline and zoom UI. It acts through the hub under the signed-in person's role. Its own role table maps onto hub roles rather than standing beside them.
-- **One sign-in.** The site's member accounts become the way people act. Each account is bound to the person's hub identity, and hub links remain for people who never sign in (F0b's "nobody does extra work").
+- **One sign-in, issued by the hub.** People sign in to the site through the hub (§4.1 item 7). The site's accounts become views of hub identities, not a second authority. Hub links remain for people who never sign in (F0b's "nobody does extra work").
 - **The hub keeps to its own MRH.** A chapter hub holds the chapter and nothing above it. A region or the collective is reached through federation (peer societies sharing what they choose) or fractal citizenship (the chapter as a citizen of a larger society, under that society's law). Law and themes a chapter accepts from a society it belongs to come through that citizenship (delivery PRD P4), not through a shared store. A zoom-out view asks those societies; it never copies them into the chapter.
 
 ### 4.3 Open for the fork plan
