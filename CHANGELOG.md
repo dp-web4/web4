@@ -25,7 +25,7 @@ The Web4 package family currently consists of:
   (`SocietyRole.MEMBERSHIP`, `BASE_MANDATORY_ROLES`), the conformance vectors
   (`society-roles.json` 0.3.0: soc-001/role-001 → 9, new mvs-004), the WASM binding source
   (`new WasmSocietyRole("membership")`, `name()` arm, `baseMandatory()` → 9; the committed `pkg/`
-  is **not** rebuilt in this change) and the hub.
+  is rebuilt with wasm-bindgen 0.2.126 + wasm-opt -O, cargo under cargo-serial) and the hub.
 
 ### hub
 
