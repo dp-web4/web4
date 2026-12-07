@@ -99,7 +99,7 @@ The law's answer:
 
 - **People.** Committees appear by name and purpose only. The committee that answers the chapter's email is omitted, because it's how the chapter works, not a team to join.
 - **Internal work:** jobs, owners, inbound email.
-- **Protocol words.** "How this page is run" in the footer links to `/about-this-hub`, which is the old hub landing page, for the curious.
+- **Protocol words.** "About this hub" in the footer links to `/about-this-hub`, a plain-words page about the hub itself (#1021). The old technical landing page moved to `/about-this-hub/technical`, linked from there, for the curious.
 
 The brief adds the rules a renderer can't enforce:
 - no person's name unless a co-lead says they agreed;
