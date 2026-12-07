@@ -1050,7 +1050,7 @@ pub(crate) async fn home_proposal_view(
 // The public front page: `/`
 // ---------------------------------------------------------------------------------------------
 
-fn committee_lines(state: &HubState) -> Vec<(String, String)> {
+pub(super) fn committee_lines(state: &HubState) -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = state.chapter.live_committees()
         .filter(|k| !k.inbox)
         .map(|k| (k.name.clone(), k.purpose.clone())).collect();
@@ -1065,11 +1065,17 @@ pub(crate) async fn chapter_front_page(s: &RestState) -> Option<axum::response::
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
     state.chapter.inbox()?;
     let file = read_page_file(&s.paths.root);
-    let html = match current_page(&state, file.as_ref()) {
-        InForce::Live(p, v) => render_front_page(&s.hub_name, Some(&p), &committee_lines(&state), Some((v.at, v.via)), false),
-        InForce::Nothing => render_unpublished(&s.hub_name, &committee_lines(&state), FrontLook::now()),
+    // The front page is a client of the contract: it renders what `GET /app/v1/chapter` gives a
+    // visitor (PRD_CHAPTER_LEADS_ASKS §3.1), so any other front end can show the same chapter.
+    let look = FrontLook::now();
+    let view = chapter_view(&s.hub_name, &state, &ContactBook::default(), &current_page(&state, file.as_ref()),
+        &Viewer::Visitor, look.today, Utc::now());
+    let html = match view.page {
+        PageState::Published => render_front_page_as(&s.hub_name, Some(&view.page_content()), &view.committee_lines(),
+            view.updated_at.zip(view.updated_by.map(UpdatedBy::via)), false, look),
+        PageState::NotPublished => render_unpublished(&s.hub_name, &view.committee_lines(), look),
         // Not the placeholders: those tell co-leads nothing was ever published, which isn't so.
-        InForce::Damaged(_) => render_being_updated(&s.hub_name, &committee_lines(&state)),
+        PageState::BeingUpdated => render_being_updated(&s.hub_name, &view.committee_lines()),
     };
     Some((StatusCode::OK, [(axum::http::header::CACHE_CONTROL, "no-cache")], axum::response::Html(html)).into_response())
 }
