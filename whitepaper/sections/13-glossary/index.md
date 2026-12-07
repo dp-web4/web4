@@ -32,7 +32,7 @@ Compact definitions for every term this paper relies on. The standard's [GLOSSAR
 
 **Role (as entity).** A capacity — "Data Analyst," "Citizen," "Witness" — holding its own LCT, permission boundaries, and performance history, independent of whoever currently performs it. Agents pair with roles; both records update.
 
-**Base-mandatory roles.** The eight roles every Web4 society must have filled — Sovereign, Law Oracle, Policy-Entity, Treasurer, Administrator, Archivist, Citizen, Maintainer — with one entity free to hold several. The **Maintainer** examines its entity's own standing state on a declared cadence and records each finding with a clearing condition; its MRH bounds what it examines, its entity's law bounds what it may repair. Any entity with an MRH may define one.
+**Base-mandatory roles.** The nine roles every Web4 society must have filled — Sovereign, Law Oracle, Policy-Entity, Treasurer, Administrator, Archivist, Citizen, Maintainer, Membership — with one entity free to hold several. **Citizen** is the standing every member holds; **Membership** is the role that grants it — the society's front door for admission and for its relationships with outside parties, filled at genesis. The **Maintainer** examines its entity's own standing state on a declared cadence and records each finding with a clearing condition; its MRH bounds what it examines, its entity's law bounds what it may repair. Any entity with an MRH may define one.
 
 **Witnessing.** The corroboration fabric: entities observing and signing records of other entities' acts, making presence and history tamper-evident through accumulated independent observation rather than central authority.
 
