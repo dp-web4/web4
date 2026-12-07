@@ -1049,6 +1049,8 @@ const LINK_PAGE_CSS: &str = "body{font:17px/1.5 system-ui,sans-serif;max-width:3
     h1{font-size:1.5rem;line-height:1.25}h2{font-size:1.15rem;margin-top:1.6rem;border-bottom:1px solid #ddd}\
     h3{font-size:1rem;margin:1rem 0 .2rem}ul{padding-left:1.1rem}li{margin:.35rem 0}ul.compact li{margin:.1rem 0}\
     .tag{font-size:.75rem;background:#eef4ff;border:1px solid #c9d8f5;border-radius:1rem;padding:0 .5rem;font-weight:normal}\
+    .tag.late{background:#fdecea;border-color:#f1b0a8;color:#a12a1c}.standing{font-weight:600}\
+    ul.items{list-style:none;padding-left:0}ul.items li{margin:.7rem 0}\
     .stack label{display:block;margin:.6rem 0}.stack input,.stack select{display:block;width:100%;font:inherit;\
     padding:.5rem;border:1px solid #aaa;border-radius:.4rem;box-sizing:border-box}\
     label.check{display:block;margin:.3rem 0}.stack label.check input{display:inline;width:auto;margin-right:.4rem}\
