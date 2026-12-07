@@ -42,7 +42,7 @@ NS = {  # hub-law.ttl uses the slash form; SAL §7.2 examples use '#'. we follow
     "xsd": "http://www.w3.org/2001/XMLSchema#",
     "rb": "urn:web4:rulebook:",
 }
-BASE_ROLES = ["sovereign", "law-oracle", "policy-entity", "treasurer", "administrator", "archivist", "citizen", "maintainer"]
+BASE_ROLES = ["sovereign", "law-oracle", "policy-entity", "treasurer", "administrator", "archivist", "citizen", "maintainer", "membership"]
 HUB_DECISIONS = {"allow", "warn", "deny", "escalate"}
 HUB_OPERATORS = {"<=", ">=", "==", "!=", "<", ">", "in", "not_in", "matches"}
 SEVERITY = {"allow": 0, "warn": 1, "deny": 2}

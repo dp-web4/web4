@@ -9,6 +9,32 @@ The Web4 package family currently consists of:
 - **`web4-trust`** (Python wheel) / **`web4-trust-core`** (Rust crate + npm WASM bindings) — trust tensors and the trust ledger. `pip install web4-trust` / `cargo add web4-trust-core` / `npm install web4-trust-core`.
 - **`web4-policy`** (Rust crate, `cargo add web4-policy`, first published 2026-10-15) and the hub crates **`web4-hub-lib`**, **`web4-hub-plugin`**, **`web4-hub-daemon`** (binary `hub`) — hub first publish pending (see below).
 
+## Unreleased
+
+### web4-core (next release after 0.4.0)
+
+- **BREAKING (public vocabulary): `SocietyRole::Membership` — base-mandatory roles go from 8 to 9**
+  (`society-roles.md` §2.10). New wire value `"membership"`; `is_base_mandatory()` and
+  `base_mandatory()` include it (9 roles, spec order, Membership last). Membership is the
+  society's front door: admission, outside relationships, and what the society exposes. A society
+  missing only its Membership now fails `validate_minimum_viable()` and `go_operational()`.
+  `Society::bootstrap` already fills every base role with the founder, so Membership is filled at
+  genesis as §2.10 requires. Citizen's description is now "Base standing" (it was "Base membership
+  role"), and Administrator's is lifecycle *after* admission. Exhaustive matches on `SocietyRole` in
+  downstream code need a new arm. Paired in the same landing unit with the Python SDK
+  (`SocietyRole.MEMBERSHIP`, `BASE_MANDATORY_ROLES`), the conformance vectors
+  (`society-roles.json` 0.3.0: soc-001/role-001 → 9, new mvs-004), the WASM binding source
+  (`new WasmSocietyRole("membership")`, `name()` arm, `baseMandatory()` → 9; the committed `pkg/`
+  is **not** rebuilt in this change) and the hub.
+
+### hub
+
+- **`hub init` fills Membership at genesis.** `FOUNDER_ROLES_AT_GENESIS` is now Sovereign + Citizen +
+  Membership, all with the Sovereign LCT (`Charter::found` names no other filler); the other six base
+  roles still start unfilled. `unfilled_base_roles()` reports Membership for a hub whose society
+  predates this change; `hub assign-role <dir> membership <lct>` fills it (the CLI `parse_role`,
+  admin role form + JS canonical-name list, and law `KNOWN_ROLES` all accept `membership`).
+
 ## web4-core 0.4.0, web4-trust-core / web4-trust 0.3.0, web4-policy 0.1.0, hub 0.1.0-alpha.0 — partly published
 
 **Published to crates.io 2026-10-15** from `main` at `ca02ee2c`: `web4-core` 0.4.0, `web4-trust-core` 0.3.0,

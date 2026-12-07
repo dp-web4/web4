@@ -4,16 +4,16 @@
 // This software is covered by US Patents 11,477,027 and 12,278,913,
 // and pending application 19/178,619. See PATENTS.md for details.
 
-//! Society Roles — the 8 base-mandatory roles per `society-roles.md`.
+//! Society Roles — the 9 base-mandatory roles per `society-roles.md`.
 //!
-//! Every Web4 society MUST fill these eight roles. A role:
+//! Every Web4 society MUST fill these nine roles. A role:
 //! - Has its own LCT (authority binds to role, not filling entity)
 //! - Can be filled by a single entity, a sub-society, or a federation
 //! - Carries its own T3/V3 trust metrics (performance of the role)
 //! - Can be rotated without breaking accountability chains
 //!
 //! The role taxonomy is:
-//! - **Base-mandatory** (8): Must exist in every society
+//! - **Base-mandatory** (9): Must exist in every society
 //! - **Context-mandatory**: Required when certain conditions hold
 //!   (e.g., Witness is mandatory when outward roles exist)
 //! - **Optional**: Societies may define additional roles
@@ -26,12 +26,12 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-/// The 8 base-mandatory roles that every Web4 society must fill.
+/// The 9 base-mandatory roles that every Web4 society must fill.
 /// Plus context-mandatory and optional roles.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SocietyRole {
-    // ── Base-mandatory (8) ────────────────────────────────────────
+    // ── Base-mandatory (9) ────────────────────────────────────────
 
     /// Final authority for charter amendment, identity recovery,
     /// and extraordinary inter-society decisions.
@@ -50,7 +50,8 @@ pub enum SocietyRole {
     /// ATP/ADP movements. Conservation invariant: sum(ATP) + sum(ADP) = const.
     Treasurer,
 
-    /// Operational execution: citizen lifecycle management, R6/R7 dispatch
+    /// Operational execution: citizen lifecycle after admission (suspend,
+    /// reinstate, exit — admission itself belongs to Membership), R6/R7 dispatch
     /// routing, infrastructure liveness, day-to-day society operations.
     Administrator,
 
@@ -58,8 +59,9 @@ pub enum SocietyRole {
     /// policy enforcement, historical queries. The society's memory.
     Archivist,
 
-    /// Base membership role. Every entity holds Citizen first; additional
-    /// roles layer on top. Citizen is the genesis role — immutable once granted.
+    /// Base standing. Every entity holds Citizen first; additional roles
+    /// layer on top. Citizen is the standing a member holds; Membership is the
+    /// role that grants it. Citizen is the genesis role — immutable once granted.
     Citizen,
 
     /// Periodic examination of the entity's own standing state, and repair of
@@ -69,6 +71,14 @@ pub enum SocietyRole {
     /// law and delegated scope bound what it may read or repair — the role
     /// confers attention, not authority (§2.9).
     Maintainer,
+
+    /// The society's front door: admission, outside relationships, and what
+    /// the society exposes (`society-roles.md` §2.10). Decides admission and
+    /// relationship requests (accept, refuse, revoke) under the society's law
+    /// and proposes — does not unilaterally widen — what is exposed outside.
+    /// Filled at genesis by the Sovereign's entity unless the charter names
+    /// another, so requests never reach an unfilled front door.
+    Membership,
 
     // ── Context-mandatory ─────────────────────────────────────────
 
@@ -87,7 +97,7 @@ pub enum SocietyRole {
 }
 
 impl SocietyRole {
-    /// Returns true if this is one of the 8 base-mandatory roles.
+    /// Returns true if this is one of the 9 base-mandatory roles.
     pub fn is_base_mandatory(&self) -> bool {
         matches!(
             self,
@@ -99,10 +109,11 @@ impl SocietyRole {
                 | SocietyRole::Archivist
                 | SocietyRole::Citizen
                 | SocietyRole::Maintainer
+                | SocietyRole::Membership
         )
     }
 
-    /// All 8 base-mandatory roles.
+    /// All 9 base-mandatory roles, in spec order (`society-roles.md` §2.1–§2.8, §2.10).
     pub fn base_mandatory() -> Vec<SocietyRole> {
         vec![
             SocietyRole::Sovereign,
@@ -113,6 +124,7 @@ impl SocietyRole {
             SocietyRole::Archivist,
             SocietyRole::Citizen,
             SocietyRole::Maintainer,
+            SocietyRole::Membership,
         ]
     }
 
@@ -123,10 +135,11 @@ impl SocietyRole {
             SocietyRole::LawOracle => "Publishes and interprets machine-readable laws",
             SocietyRole::PolicyEntity => "Evaluates action requests against law, returns signed decisions",
             SocietyRole::Treasurer => "Operates treasury, mints ATP, enforces conservation",
-            SocietyRole::Administrator => "Citizen lifecycle, dispatch routing, operations",
+            SocietyRole::Administrator => "Citizen lifecycle after admission, dispatch routing, operations",
             SocietyRole::Archivist => "Ledger integrity, chain maintenance, historical queries",
-            SocietyRole::Citizen => "Base membership role — genesis role, immutable once granted",
+            SocietyRole::Citizen => "Base standing — genesis role, immutable once granted",
             SocietyRole::Maintainer => "Periodic examination and repair of the entity's standing state",
+            SocietyRole::Membership => "The society's front door: admission, outside relationships, and what the society exposes (society-roles.md §2.10)",
             SocietyRole::Witness => "Independent attestation of other roles' actions",
             SocietyRole::Auditor => "T3/V3 validation and trust auditing",
             SocietyRole::Custom(name) => Box::leak(format!("Custom role: {name}").into_boxed_str()),
@@ -403,11 +416,12 @@ mod tests {
     #[test]
     fn test_base_mandatory_roles() {
         let roles = SocietyRole::base_mandatory();
-        assert_eq!(roles.len(), 8);
+        assert_eq!(roles.len(), 9);
         for role in &roles {
             assert!(role.is_base_mandatory());
         }
         assert!(SocietyRole::Maintainer.is_base_mandatory());
+        assert!(SocietyRole::Membership.is_base_mandatory());
         assert!(!SocietyRole::Witness.is_base_mandatory());
         assert!(!SocietyRole::Auditor.is_base_mandatory());
         assert!(!SocietyRole::Custom("foo".into()).is_base_mandatory());
@@ -415,8 +429,8 @@ mod tests {
 
     /// Exact-set, exact-order, exact-wire check. This is the cross-language
     /// parity anchor: the Python SDK (`web4/role.py`) and the conformance
-    /// vectors (`testing/conformance/society-roles.json`) assert the same eight
-    /// wire values in the same order (`society-roles.md` §2.1–§2.8).
+    /// vectors (`testing/conformance/society-roles.json`) assert the same nine
+    /// wire values in the same order (`society-roles.md` §2.1–§2.8, §2.10).
     #[test]
     fn test_base_mandatory_exact_wire_values() {
         let wire: Vec<String> = SocietyRole::base_mandatory()
@@ -434,10 +448,15 @@ mod tests {
                 "archivist",
                 "citizen",
                 "maintainer",
+                "membership",
             ]
         );
         let back: SocietyRole = serde_json::from_str("\"maintainer\"").unwrap();
         assert_eq!(back, SocietyRole::Maintainer);
+        let back: SocietyRole = serde_json::from_str("\"membership\"").unwrap();
+        assert_eq!(back, SocietyRole::Membership);
+        assert!(SocietyRole::Membership.description().contains("front door"));
+        assert!(SocietyRole::Citizen.description().starts_with("Base standing"));
     }
 
     /// Rust side of conformance vector role-001: the shared JSON is read at

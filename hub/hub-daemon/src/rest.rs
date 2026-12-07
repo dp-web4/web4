@@ -8758,7 +8758,7 @@ async fn submit_join(
 ///
 /// Sprint 3 (V2-7 §2 broadening): the role is now derived from the
 /// signer. Sovereign envelopes get role="sovereign"; member envelopes
-/// get role="citizen" (the base membership role per Web4 spec). Chapter
+/// get role="citizen" (base standing per Web4 spec). Chapter
 /// law can therefore write different norms for each — e.g., allow
 /// citizens to declare_skill but deny them from add_member (which
 /// is already enforced upstream in submit_event's per-action check;

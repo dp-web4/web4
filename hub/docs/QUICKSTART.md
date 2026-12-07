@@ -158,7 +158,7 @@ hub init "Your Chapter Name" --sovereign-lct ./sovereign.json --storage sqlite
 This creates a `your-chapter-name/` directory (slug derived from the name). With the file backend you get:
 
 - `charter.json` — your chapter's founding charter (auto-generated; see [`HUB-LAW.md`](HUB-LAW.md) to amend later)
-- `society.json` — society state (V2-1: founder fills Sovereign + Citizen; other roles assigned later per hub law — see [`ROLES.md`](ROLES.md))
+- `society.json` — society state (V2-1: founder fills Sovereign + Citizen + Membership; other roles assigned later per hub law — see [`ROLES.md`](ROLES.md))
 - `ledger.jsonl` — the witnessed event log (Genesis entry already written)
 - `config.toml` — daemon config (MCP port, Sovereign LCT path)
 

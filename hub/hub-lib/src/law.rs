@@ -48,6 +48,10 @@ pub const KNOWN_ROLES: &[&str] = &[
     // authority is whatever the hub's law explicitly grants it (§2.9), so law
     // files must be able to name it in role-typed fields.
     "maintainer",
+    // Base-mandatory per `society-roles.md` §2.10: the society's front door.
+    // Admission and relationship decisions are made under the hub's law, so
+    // law files must be able to name Membership as approver / escalation target.
+    "membership",
     "applicant",
 ];
 
