@@ -239,11 +239,11 @@ This is what any front end builds against. The hub's own pages move onto it too,
 
 | Read | Returns |
 |---|---|
-| `GET /app/v1/chapter` | Name, front page content, listed events, public needs, recaps |
+| `GET /app/v1/chapter` | Name, front page content (with its upcoming and recent events, dated when the words read as a date), committees; later, listed events, public needs and recaps |
 | `GET /app/v1/me` | Who the hub takes me to be, my roles, my evidence class, what needs me |
 | `GET /app/v1/committees`, `/committees/:id` | Purpose, goal; for chapter people: leads, members, plan, needs, late list |
 | `GET /app/v1/events`, `/events/:id` | Events; for chapter people: every item with owner, backup, date and state |
-| `GET /app/v1/jobs?mine=1\|committee=\|event=\|from=\|to=` | Jobs with dates, people and state: the timeline's data |
+| `GET /app/v1/jobs?mine=1\|committee=\|event=\|all=1\|from=\|to=` | Jobs with dates, people and state: the timeline's data. Open jobs unless `all=1`. Chapter people only. |
 | `GET /app/v1/people` | Chapter people only: the roster F0b §5 already discloses |
 | `GET /app/v1/proposals` | What is waiting for me to confirm, and what I proposed |
 | `GET /app/v1/prefs` | My channels and interests |

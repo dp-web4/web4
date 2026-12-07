@@ -16,6 +16,8 @@
 //! sign-in tool's sessions (§4.7) arrive later and are read at this same place.
 
 use super::*;
+use axum::extract::Query;
+use hub_lib::chapter_page as cp;
 use serde::Serialize;
 
 /// Who is asking, as far as the hub can tell.
@@ -265,6 +267,636 @@ pub(crate) async fn app_event(
         .ok_or_else(|| ApiError::not_found("that event isn't here"))
 }
 
+// ---------------------------------------------------------------------------------------------
+// The public chapter: what a visitor reads. No person is named anywhere in it.
+// ---------------------------------------------------------------------------------------------
+
+/// One event as the front page tells it. `when` and `where` are the chapter's own words;
+/// `date` and `starts_at` are set when those words read as one date (and a start time).
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct PublicEvent {
+    pub title: String,
+    pub when: String,
+    #[serde(rename = "where")]
+    pub place: String,
+    pub note: String,
+    pub link: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub date: Option<chrono::NaiveDate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub starts_at: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ends_at: Option<DateTime<Utc>>,
+}
+
+fn public_event(e: &cp::PageEvent, today: chrono::NaiveDate, toward: front_text::Toward) -> PublicEvent {
+    let when = front_text::parse_when(&e.when, today, toward);
+    let at = |t: Option<chrono::NaiveTime>| {
+        use chrono::TimeZone;
+        let w = when?;
+        chapter_offset().from_local_datetime(&w.date.and_time(t?)).single().map(|d| d.with_timezone(&Utc))
+    };
+    PublicEvent {
+        title: e.title.clone(), when: e.when.clone(), place: e.place.clone(), note: e.note.clone(),
+        link: e.link.clone(),
+        date: when.map(|w| w.date),
+        starts_at: at(when.and_then(|w| w.start)),
+        ends_at: at(when.and_then(|w| w.end)),
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct PublicWay {
+    pub title: String,
+    pub text: String,
+    pub link: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct PublicLink {
+    pub label: String,
+    pub url: String,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PageState {
+    Published,
+    NotPublished,
+    /// The published words can't be read right now. Show "being updated", never placeholders.
+    BeingUpdated,
+}
+
+/// What anyone may read about the chapter (§4.6 `GET /app/v1/chapter`).
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct ChapterView {
+    pub name: String,
+    /// The hub's time offset from UTC, as "+00:00": the zone every local date here is in.
+    pub utc_offset: String,
+    pub page: PageState,
+    pub headline: String,
+    pub story: String,
+    /// How many people are in this chapter, as the chapter says it ("2,500+"). May be empty.
+    pub members: String,
+    pub upcoming: Vec<PublicEvent>,
+    pub recent: Vec<PublicEvent>,
+    pub ways_in: Vec<PublicWay>,
+    /// An email address or an https link. May be empty.
+    pub contact: String,
+    pub links: Vec<PublicLink>,
+    pub committees: Vec<CommitteeView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
+pub(crate) fn chapter_view(
+    hub_name: &str, state: &HubState, book: &ContactBook, page: &InForce<cp::PageContent>, viewer: &Viewer,
+    today: chrono::NaiveDate, now: DateTime<Utc>,
+) -> ChapterView {
+    let p = page.live().cloned().unwrap_or_default();
+    let show_committees = page.live().map_or(true, |p| p.show_committees);
+    ChapterView {
+        name: hub_name.to_string(),
+        utc_offset: chapter_offset().to_string(),
+        page: match page {
+            InForce::Live(..) => PageState::Published,
+            InForce::Nothing => PageState::NotPublished,
+            InForce::Damaged(_) => PageState::BeingUpdated,
+        },
+        headline: p.headline,
+        story: p.story,
+        members: p.members,
+        upcoming: p.next.iter().map(|e| public_event(e, today, front_text::Toward::Ahead)).collect(),
+        recent: p.recent.iter().map(|e| public_event(e, today, front_text::Toward::Behind)).collect(),
+        ways_in: p.ways_in.into_iter().map(|w| PublicWay { title: w.title, text: w.text, link: w.link }).collect(),
+        contact: p.contact,
+        links: p.links.into_iter().map(|l| PublicLink { label: l.label, url: l.url }).collect(),
+        committees: if show_committees || viewer.party().is_some() { committees_view(state, book, viewer, now) } else { Vec::new() },
+        updated_at: page.version().map(|v| v.at),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Jobs
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum JobKind {
+    /// A step on an event's checklist.
+    EventItem,
+    /// An email to the chapter that someone has to answer.
+    Request,
+    /// A to-do a lead added.
+    Todo,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct EventRef {
+    pub id: String,
+    pub title: String,
+}
+
+/// A job, wherever it is listed: an item's fields, plus what it belongs to.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct JobView {
+    #[serde(flatten)]
+    pub item: ItemView,
+    pub kind: JobKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event: Option<EventRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub committee: Option<CommitteeRef>,
+    pub opened_at: DateTime<Utc>,
+    /// The job is waiting on the viewer right now.
+    pub needs_me: bool,
+}
+
+fn job_kind(c: &Commitment) -> JobKind {
+    match c.group.as_deref() {
+        Some(g) if g.starts_with(ch::EVENT_GROUP_PREFIX) => JobKind::EventItem,
+        Some(g) if g.starts_with(ch::REQUEST_GROUP_PREFIX) => JobKind::Request,
+        _ => JobKind::Todo,
+    }
+}
+
+fn job_view(state: &HubState, book: &ContactBook, c: &Commitment, me: &str, now: DateTime<Utc>) -> JobView {
+    let kind = job_kind(c);
+    let mut item = item_view(state, book, c, Some(me), now);
+    // An email's first window is how long its owner has to pick it up, not a date it aims for.
+    if kind == JobKind::Request {
+        item.target_at = None;
+        item.target_day = None;
+        item.late = false;
+    }
+    if kind != JobKind::EventItem {
+        item.title = c.title.clone();
+    }
+    let event = c.group.as_deref().and_then(|g| g.strip_prefix(ch::EVENT_GROUP_PREFIX))
+        .and_then(|id| state.chapter.events.get(id))
+        .map(|e| EventRef { id: e.event_id.clone(), title: e.title.clone() });
+    let committee = ch::committee_of_role(&c.leads_role)
+        .map(|id| CommitteeRef { id: id.to_string(), name: committee_name(state, id) });
+    JobView { item, kind, event, committee, opened_at: c.opened_at, needs_me: c.is_open() && needs(state, c, me, now) }
+}
+
+/// What `GET /app/v1/jobs` may be narrowed by. Every field is optional; with none, the answer is
+/// every open job in the chapter.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct JobsQuery {
+    /// `1`: only jobs the viewer owns, backs up, or leads.
+    pub mine: Option<String>,
+    pub committee: Option<String>,
+    pub event: Option<String>,
+    /// `1`: finished jobs too.
+    pub all: Option<String>,
+    /// Only jobs whose date (or, with none, whose opening) is on or after this moment.
+    pub from: Option<DateTime<Utc>>,
+    /// …and before this one.
+    pub to: Option<DateTime<Utc>>,
+}
+
+fn flag(v: &Option<String>) -> bool {
+    matches!(v.as_deref(), Some("1" | "true" | "yes"))
+}
+
+pub(crate) fn jobs_view(state: &HubState, book: &ContactBook, me: &str, q: &JobsQuery, now: DateTime<Utc>) -> Vec<JobView> {
+    let role = q.committee.as_deref().map(ch::committee_role);
+    let group = q.event.as_deref().map(ch::event_group);
+    let mut jobs: Vec<JobView> = state.commitments.values()
+        .filter(|c| flag(&q.all) || c.is_open())
+        .filter(|c| role.as_deref().map_or(true, |r| c.leads_role == r))
+        .filter(|c| group.as_deref().map_or(true, |g| c.group.as_deref() == Some(g)))
+        .map(|c| job_view(state, book, c, me, now))
+        .filter(|j| !flag(&q.mine) || j.item.mine)
+        .filter(|j| {
+            let at = j.item.target_at.unwrap_or(j.opened_at);
+            q.from.map_or(true, |f| at >= f) && q.to.map_or(true, |t| at < t)
+        })
+        .collect();
+    jobs.sort_by_key(|j| (!j.item.late, j.item.state, j.item.target_at.unwrap_or(j.opened_at)));
+    jobs
+}
+
+// ---------------------------------------------------------------------------------------------
+// Me
+// ---------------------------------------------------------------------------------------------
+
+/// Who the hub takes the caller to be, and what needs them (`GET /app/v1/me`).
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct MeView {
+    pub signed_in: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub person: Option<PersonView>,
+    /// What the caller showed the hub: `link` today (§3.2).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<&'static str>,
+    pub chapter_lead: bool,
+    /// Committees the caller leads.
+    pub leads: Vec<CommitteeRef>,
+    /// Committees the caller is on, led or not.
+    pub member_of: Vec<CommitteeRef>,
+    /// Waiting on the caller right now.
+    pub needs_me: Vec<JobView>,
+    /// The caller's other open jobs.
+    pub mine: Vec<JobView>,
+    /// Open jobs the caller backs up.
+    pub backing: Vec<JobView>,
+}
+
+pub(crate) fn me_view(state: &HubState, book: &ContactBook, viewer: &Viewer, now: DateTime<Utc>) -> MeView {
+    let Some(me) = viewer.party() else {
+        return MeView { signed_in: false, person: None, evidence: None, chapter_lead: false, leads: vec![],
+            member_of: vec![], needs_me: vec![], mine: vec![], backing: vec![] };
+    };
+    let refs = |lead_only: bool| -> Vec<CommitteeRef> {
+        let mut v: Vec<CommitteeRef> = state.chapter.live_committees()
+            .filter(|k| if lead_only { is_lead_of(state, k, me) } else { committee_people(state, k).iter().any(|p| p.party_id == me) })
+            .map(|k| CommitteeRef { id: k.committee_id.clone(), name: k.name.clone() }).collect();
+        v.sort_by_key(|c| c.name.to_lowercase());
+        v
+    };
+    let open: Vec<JobView> = open_by_queue(state).into_iter().map(|c| job_view(state, book, c, me, now)).collect();
+    let (needs_me, rest): (Vec<JobView>, Vec<JobView>) = open.into_iter().partition(|j| j.needs_me);
+    MeView {
+        signed_in: true,
+        person: Some(PersonView { id: me.to_string(), name: name_by_id(state, book, me) }),
+        evidence: Some("link"),
+        chapter_lead: is_chapter_lead(state, me),
+        leads: refs(true),
+        member_of: refs(false),
+        needs_me,
+        mine: rest.iter().filter(|j| j.item.owner.id == me).cloned().collect(),
+        backing: rest.iter().filter(|j| j.item.backup.id == me && j.item.owner.id != me).cloned().collect(),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Committees, events, people
+// ---------------------------------------------------------------------------------------------
+
+/// A committee. A visitor gets its name and purpose. A chapter person also gets who is on it and
+/// where its work stands (F0b §5).
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct CommitteeView {
+    pub id: String,
+    pub name: String,
+    pub purpose: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub people: Option<CommitteePeople>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct CommitteePeople {
+    /// This committee answers the chapter's email.
+    pub answers_email: bool,
+    pub leads: Vec<PersonView>,
+    /// Everyone else on it.
+    pub members: Vec<PersonView>,
+    pub open_jobs: usize,
+    /// Open jobs past their date.
+    pub late: Vec<JobView>,
+}
+
+fn committee_view(state: &HubState, book: &ContactBook, k: &Committee, viewer: &Viewer, now: DateTime<Utc>) -> CommitteeView {
+    let people = viewer.party().map(|me| {
+        let jobs = jobs_view(state, book, me, &JobsQuery { committee: Some(k.committee_id.clone()), ..Default::default() }, now);
+        CommitteePeople {
+            answers_email: k.inbox,
+            leads: k.leads.iter().map(|p| person(state, book, p)).collect(),
+            members: k.members.iter().map(|p| canonical(state, p))
+                .filter(|p| !is_lead_of(state, k, &p.party_id)).map(|p| person(state, book, &p)).collect(),
+            open_jobs: jobs.len(),
+            late: jobs.into_iter().filter(|j| j.item.late).collect(),
+        }
+    });
+    CommitteeView { id: k.committee_id.clone(), name: k.name.clone(), purpose: k.purpose.clone(), people }
+}
+
+/// Live committees by name. A visitor doesn't see the committee that answers the chapter's
+/// email: it is how the chapter works, not a team to join (front page PRD §6).
+pub(crate) fn committees_view(state: &HubState, book: &ContactBook, viewer: &Viewer, now: DateTime<Utc>) -> Vec<CommitteeView> {
+    let mut v: Vec<&Committee> = state.chapter.live_committees()
+        .filter(|k| viewer.party().is_some() || !k.inbox).collect();
+    v.sort_by_key(|k| k.name.to_lowercase());
+    v.into_iter().map(|k| committee_view(state, book, k, viewer, now)).collect()
+}
+
+/// One event in a list: what it is and how far along.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct EventSummary {
+    pub event_id: String,
+    pub title: String,
+    pub starts_at: DateTime<Utc>,
+    pub starts_local: String,
+    pub committee: CommitteeRef,
+    pub owner: PersonView,
+    pub backup: PersonView,
+    pub closed: bool,
+    pub counts: EventCounts,
+}
+
+/// Open events soonest first, then those closed in the last 30 days. A visitor gets none: no
+/// event is public until a lead lists it (§4.3).
+pub(crate) fn events_view(state: &HubState, book: &ContactBook, viewer: &Viewer, now: DateTime<Utc>) -> Vec<EventSummary> {
+    if viewer.party().is_none() {
+        return Vec::new();
+    }
+    let mut events: Vec<&ch::ChapterEvent> = state.chapter.events.values()
+        .filter(|e| e.closed.is_none() || e.starts_at > now - chrono::Duration::days(30)).collect();
+    events.sort_by_key(|e| (e.closed.is_some(), e.starts_at));
+    events.into_iter().filter_map(|e| event_view(state, book, &e.event_id, viewer, now)).map(|v| EventSummary {
+        event_id: v.event_id, title: v.title, starts_at: v.starts_at, starts_local: v.starts_local,
+        committee: v.committee, owner: v.owner, backup: v.backup, closed: v.closed, counts: v.counts,
+    }).collect()
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct Membership {
+    pub id: String,
+    pub name: String,
+    pub lead: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct PersonRow {
+    pub id: String,
+    pub name: String,
+    pub committees: Vec<Membership>,
+}
+
+/// The roster F0b §5 discloses to every chapter person: who is in the chapter and on what.
+pub(crate) fn people_view(state: &HubState, book: &ContactBook) -> Vec<PersonRow> {
+    let mut rows: Vec<PersonRow> = chapter_people(state).into_iter().map(|p| {
+        let mut committees: Vec<Membership> = state.chapter.live_committees()
+            .filter(|k| committee_people(state, k).iter().any(|q| q.party_id == p.party_id))
+            .map(|k| Membership { id: k.committee_id.clone(), name: k.name.clone(), lead: is_lead_of(state, k, &p.party_id) })
+            .collect();
+        committees.sort_by_key(|m| m.name.to_lowercase());
+        PersonRow { name: name_of(state, book, &p), id: p.party_id, committees }
+    }).collect();
+    rows.sort_by_key(|r| r.name.to_lowercase());
+    rows
+}
+
+// ---------------------------------------------------------------------------------------------
+// Routes
+// ---------------------------------------------------------------------------------------------
+
+/// What every read route needs: the projected state, the contact book, and who is asking.
+async fn asking(s: &RestState, headers: &axum::http::HeaderMap) -> Result<(HubState, ContactBook, Viewer), ApiError> {
+    let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
+    let viewer = viewer_of(s, &state, headers)?;
+    Ok((state, load_book(s).unwrap_or_default(), viewer))
+}
+
+/// A route only a chapter person may read. A visitor is told to sign in; nothing is disclosed.
+fn signed_in(viewer: &Viewer) -> Result<&str, ApiError> {
+    viewer.party().ok_or_else(|| ApiError::unauthorized("sign in to see this"))
+}
+
+/// `GET /app/v1/chapter`: the public chapter. With a chapter person's credential the committees
+/// carry their people too.
+///
+/// surface: app_chapter   act: none (a read)
+/// S: low/reversible [construct: no write]   R: n/a
+/// W: pass [construct: chapter_view; a visitor's answer is the published front page's own
+///    content plus committee names and purposes, and names no person]
+/// O: n/a   A: n/a (read)   V: n/a
+/// verdict: PASS
+pub(crate) async fn app_chapter(State(s): State<RestState>, headers: axum::http::HeaderMap) -> Result<axum::response::Response, ApiError> {
+    let (state, book, viewer) = asking(&s, &headers).await?;
+    let file = read_page_file(&s.paths.root);
+    let page = current_page(&state, file.as_ref());
+    let now = Utc::now();
+    Ok(app_json(&chapter_view(&s.hub_name, &state, &book, &page, &viewer,
+        now.with_timezone(&chapter_offset()).date_naive(), now)))
+}
+
+/// `GET /app/v1/me`: who the hub takes the caller to be, and what needs them. A visitor gets
+/// `signed_in: false`, so a client can ask this first without handling an error.
+pub(crate) async fn app_me(State(s): State<RestState>, headers: axum::http::HeaderMap) -> Result<axum::response::Response, ApiError> {
+    let (state, book, viewer) = asking(&s, &headers).await?;
+    Ok(app_json(&me_view(&state, &book, &viewer, Utc::now())))
+}
+
+/// `GET /app/v1/committees`: by role, as [`CommitteeView`].
+pub(crate) async fn app_committees(State(s): State<RestState>, headers: axum::http::HeaderMap) -> Result<axum::response::Response, ApiError> {
+    let (state, book, viewer) = asking(&s, &headers).await?;
+    Ok(app_json(&committees_view(&state, &book, &viewer, Utc::now())))
+}
+
+/// `GET /app/v1/committees/:id`. The committee that answers the chapter's email is not there for
+/// a visitor, the same answer as for one that doesn't exist.
+pub(crate) async fn app_committee(
+    State(s): State<RestState>, Path(id): Path<String>, headers: axum::http::HeaderMap,
+) -> Result<axum::response::Response, ApiError> {
+    let (state, book, viewer) = asking(&s, &headers).await?;
+    state.chapter.committees.get(&id)
+        .filter(|k| !k.retired && (viewer.party().is_some() || !k.inbox))
+        .map(|k| app_json(&committee_view(&state, &book, k, &viewer, Utc::now())))
+        .ok_or_else(|| ApiError::not_found("that committee isn't here"))
+}
+
+/// `GET /app/v1/events`: the chapter's events, for a chapter person. A visitor gets an empty list.
+pub(crate) async fn app_events(State(s): State<RestState>, headers: axum::http::HeaderMap) -> Result<axum::response::Response, ApiError> {
+    let (state, book, viewer) = asking(&s, &headers).await?;
+    Ok(app_json(&events_view(&state, &book, &viewer, Utc::now())))
+}
+
+/// `GET /app/v1/jobs`: jobs with their people, dates and state. This is a timeline's data.
+///
+/// surface: app_jobs   act: none (a read by a chapter person)
+/// S: low/reversible [construct: no write]   R: n/a
+/// W: pass [construct: signed_in; discloses job titles and holders, which F0b §5 gives every
+///    chapter person. An email's sender, address and text are not in a job and are not here.]
+/// O: n/a   A: n/a (read)   V: n/a
+/// verdict: PASS
+pub(crate) async fn app_jobs(
+    State(s): State<RestState>, Query(q): Query<JobsQuery>, headers: axum::http::HeaderMap,
+) -> Result<axum::response::Response, ApiError> {
+    let (state, book, viewer) = asking(&s, &headers).await?;
+    let me = signed_in(&viewer)?;
+    Ok(app_json(&jobs_view(&state, &book, me, &q, Utc::now())))
+}
+
+/// `GET /app/v1/people`: the roster, for a chapter person. Names only: no address is in any
+/// answer of this contract.
+pub(crate) async fn app_people(State(s): State<RestState>, headers: axum::http::HeaderMap) -> Result<axum::response::Response, ApiError> {
+    let (state, book, viewer) = asking(&s, &headers).await?;
+    signed_in(&viewer)?;
+    Ok(app_json(&people_view(&state, &book)))
+}
+
+/// `GET /app/v1/openapi.json`: the contract, for a generator or an agent to read.
+pub(crate) async fn app_openapi() -> axum::response::Response {
+    use axum::response::IntoResponse;
+    ([(axum::http::header::CACHE_CONTROL, "public, max-age=300")], Json(openapi())).into_response()
+}
+
+/// The routes of the contract, as OpenAPI names them. The router and the description are both
+/// checked against this list (see the tests), so a route can't ship undescribed.
+pub(crate) const APP_ROUTES: [(&str, &str, &str); 9] = [
+    ("/app/v1/openapi.json", "Contract", "This description."),
+    ("/app/v1/chapter", "Chapter", "The public chapter: front page content, events, committees."),
+    ("/app/v1/me", "Me", "Who the hub takes the caller to be, their roles, and what needs them."),
+    ("/app/v1/committees", "Committees", "Committees. Chapter people also get who is on each and what is late."),
+    ("/app/v1/committees/{id}", "Committee", "One committee."),
+    ("/app/v1/events", "Events", "The chapter's events and how far along each is. Chapter people only; a visitor gets none."),
+    ("/app/v1/events/{event_id}", "Event", "Where one event stands: every item with its owner, backup, date and state."),
+    ("/app/v1/jobs", "Jobs", "Jobs with people, dates and state. Chapter people only."),
+    ("/app/v1/people", "People", "The roster. Chapter people only."),
+];
+
+fn openapi() -> serde_json::Value {
+    use serde_json::json;
+    let r = |name: &str| json!({ "$ref": format!("#/components/schemas/{name}") });
+    let list = |name: &str| json!({ "type": "array", "items": r(name) });
+    let s = || json!({ "type": "string" });
+    let b = || json!({ "type": "boolean" });
+    let n = || json!({ "type": "integer", "minimum": 0 });
+    let t = || json!({ "type": "string", "format": "date-time" });
+    let obj = |required: &[&str], props: serde_json::Value| json!({ "type": "object", "required": required, "properties": props });
+    let answers: std::collections::BTreeMap<&str, serde_json::Value> = [
+        ("/app/v1/openapi.json", json!({ "type": "object" })),
+        ("/app/v1/chapter", r("Chapter")),
+        ("/app/v1/me", r("Me")),
+        ("/app/v1/committees", list("Committee")),
+        ("/app/v1/committees/{id}", r("Committee")),
+        ("/app/v1/events", list("EventSummary")),
+        ("/app/v1/events/{event_id}", r("Event")),
+        ("/app/v1/jobs", list("Job")),
+        ("/app/v1/people", list("PersonRow")),
+    ].into_iter().collect();
+    let refusal = |what: &str| json!({ "description": what,
+        "content": { "application/json": { "schema": r("Refusal") } } });
+    let mut paths = serde_json::Map::new();
+    for (path, id, summary) in APP_ROUTES {
+        let mut params: Vec<serde_json::Value> = path.split('/').filter_map(|seg| seg.strip_prefix('{')?.strip_suffix('}'))
+            .map(|p| json!({ "name": p, "in": "path", "required": true, "schema": s() })).collect();
+        if path == "/app/v1/jobs" {
+            for (p, what, schema) in [
+                ("mine", "1: only jobs the caller owns, backs up or leads", s()),
+                ("committee", "only this committee's jobs", s()),
+                ("event", "only this event's items", s()),
+                ("all", "1: finished jobs too", s()),
+                ("from", "only jobs dated on or after this moment", t()),
+                ("to", "only jobs dated before this moment", t()),
+            ] {
+                params.push(json!({ "name": p, "in": "query", "required": false, "description": what, "schema": schema }));
+            }
+        }
+        let mut responses = serde_json::Map::new();
+        responses.insert("200".into(), json!({ "description": "OK",
+            "content": { "application/json": { "schema": answers[path] } } }));
+        if path != "/app/v1/openapi.json" {
+            responses.insert("401".into(), refusal("The credential sent isn't accepted, or this needs a signed-in chapter person."));
+        }
+        if path.contains('{') {
+            responses.insert("404".into(), refusal("Not there, or not there for this caller."));
+        }
+        paths.insert(path.to_string(), json!({ "get": {
+            "operationId": format!("get{id}"), "summary": summary, "parameters": params, "responses": responses,
+            "security": [{}, { "bearer": [] }],
+        } }));
+    }
+    let person = obj(&["id", "name"], json!({ "id": s(), "name": s() }));
+    let committee_ref = obj(&["id", "name"], json!({ "id": s(), "name": s() }));
+    let counts = obj(&["late", "on_track", "done", "total"], json!({ "late": n(), "on_track": n(), "done": n(), "total": n() }));
+    let state = json!({ "type": "string", "enum": ["with_leads", "with_backup", "on_track", "done", "closed", "missed"],
+        "description": "Where the job stands. with_backup and with_leads mean the people before went quiet." });
+    let item_props = json!({
+        "job_id": s(), "title": s(), "owner": r("Person"), "backup": r("Person"),
+        "target_at": t(), "target_day": { "type": "string", "description": "target_at in the chapter's own time, as people read it" },
+        "state": r("JobState"), "late": { "type": "boolean", "description": "Past its date and not done." },
+        "handed_on": b(), "mine": { "type": "boolean", "description": "The caller is its owner, its backup, or a lead of its committee." },
+        "done_at": t(),
+    });
+    let item_required = ["job_id", "title", "owner", "backup", "state", "late", "handed_on", "mine"];
+    let mut job_props = item_props.clone();
+    for (k, v) in [
+        ("kind", json!({ "type": "string", "enum": ["event_item", "request", "todo"] })),
+        ("event", obj(&["id", "title"], json!({ "id": s(), "title": s() }))),
+        ("committee", r("CommitteeRef")), ("opened_at", t()),
+        ("needs_me", json!({ "type": "boolean", "description": "Waiting on the caller right now." })),
+    ] {
+        job_props[k] = v;
+    }
+    let mut job_required = item_required.to_vec();
+    job_required.extend(["kind", "opened_at", "needs_me"]);
+    let public_event = obj(&["title", "when", "where", "note", "link"], json!({
+        "title": s(), "when": { "type": "string", "description": "The chapter's own words." }, "where": s(), "note": s(),
+        "link": s(), "date": { "type": "string", "format": "date" }, "starts_at": t(), "ends_at": t(),
+    }));
+    let event_summary_props = json!({
+        "event_id": s(), "title": s(), "starts_at": t(), "starts_local": s(), "committee": r("CommitteeRef"),
+        "owner": r("Person"), "backup": r("Person"), "closed": b(), "counts": r("EventCounts"),
+    });
+    let event_summary_required = ["event_id", "title", "starts_at", "starts_local", "committee", "owner", "backup", "closed", "counts"];
+    let mut event_props = event_summary_props.clone();
+    for (k, v) in [
+        ("closed_at", t()), ("items", list("Item")),
+        ("record", json!({ "type": "array", "items": s(), "description": "What happened, in order, in plain words." })),
+        ("can_close", b()),
+    ] {
+        event_props[k] = v;
+    }
+    let mut event_required = event_summary_required.to_vec();
+    event_required.extend(["items", "record", "can_close"]);
+    json!({
+        "openapi": "3.1.0",
+        "info": {
+            "title": "Chapter hub: client contract",
+            "version": "1.0.0",
+            "description": "Plain app data for any front end. What a call returns depends on who is asking: \
+                with no credential, the public view; with a person's credential, that person's view. \
+                There is no parameter that asks for more.",
+        },
+        "paths": paths,
+        "components": {
+            "securitySchemes": { "bearer": { "type": "http", "scheme": "bearer",
+                "description": "A person's chapter link token. Leave it out to read as a visitor." } },
+            "schemas": {
+                "Refusal": obj(&["error"], json!({ "error": { "type": "string", "description": "Why, in plain words." } })),
+                "Person": person, "CommitteeRef": committee_ref, "EventCounts": counts, "JobState": state,
+                "Item": obj(&item_required, item_props),
+                "Job": obj(&job_required, job_props),
+                "PublicEvent": public_event,
+                "Chapter": obj(&["name", "utc_offset", "page", "headline", "story", "members", "upcoming", "recent", "ways_in", "contact", "links", "committees"], json!({
+                    "name": s(), "utc_offset": s(),
+                    "page": { "type": "string", "enum": ["published", "not_published", "being_updated"] },
+                    "headline": s(), "story": s(), "members": s(),
+                    "upcoming": list("PublicEvent"), "recent": list("PublicEvent"),
+                    "ways_in": { "type": "array", "items": obj(&["title", "text", "link"], json!({ "title": s(), "text": s(), "link": s() })) },
+                    "contact": s(),
+                    "links": { "type": "array", "items": obj(&["label", "url"], json!({ "label": s(), "url": s() })) },
+                    "committees": list("Committee"), "updated_at": t(),
+                })),
+                "Committee": obj(&["id", "name", "purpose"], json!({
+                    "id": s(), "name": s(), "purpose": s(),
+                    "people": obj(&["answers_email", "leads", "members", "open_jobs", "late"], json!({
+                        "answers_email": b(), "leads": list("Person"), "members": list("Person"),
+                        "open_jobs": n(), "late": list("Job"),
+                    })),
+                })),
+                "EventSummary": obj(&event_summary_required, event_summary_props),
+                "Event": obj(&event_required, event_props),
+                "Me": obj(&["signed_in", "chapter_lead", "leads", "member_of", "needs_me", "mine", "backing"], json!({
+                    "signed_in": b(), "person": r("Person"),
+                    "evidence": { "type": "string", "enum": ["link"], "description": "What the caller showed the hub." },
+                    "chapter_lead": b(), "leads": list("CommitteeRef"), "member_of": list("CommitteeRef"),
+                    "needs_me": list("Job"), "mine": list("Job"), "backing": list("Job"),
+                })),
+                "PersonRow": obj(&["id", "name", "committees"], json!({
+                    "id": s(), "name": s(),
+                    "committees": { "type": "array", "items": obj(&["id", "name", "lead"], json!({ "id": s(), "name": s(), "lead": b() })) },
+                })),
+            },
+        },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -429,5 +1061,219 @@ mod tests {
         }
         let gone = app_event(State(s.clone()), Path(event_id), bearer(&token)).await.unwrap_err();
         assert_eq!(gone.status, StatusCode::NOT_FOUND);
+    }
+
+    /// A chapter: Natalie and Yemaya lead it (the committee that answers its email), and the
+    /// event from `planned` sits with Technical Events.
+    async fn chapter_with_event(s: &RestState) -> (String, PartyRef, PartyRef, PartyRef) {
+        let (nat, yem) = (contact(s, "Natalie Lead").await, contact(s, "Yemaya Co").await);
+        {
+            let _serial = COMMITMENT_LOCK.lock().await;
+            chapter_witness(s, HubEvent::CommitteeSet { committee_id: ch::new_id(), name: "Chapter leads".into(),
+                purpose: String::new(), leads: vec![nat.clone(), yem.clone()], members: vec![], inbox: true, retired: false,
+                set_by: s.sovereign_lct_id }).await.expect("leads");
+        }
+        let (event_id, _ev, al, _sam, _out) = planned(s).await;
+        (event_id, nat, yem, al)
+    }
+
+    async fn token_for(s: &RestState, p: &PartyRef) -> String {
+        let _serial = COMMITMENT_LOCK.lock().await;
+        mint_home(&link_key_or_create(&s.paths.root).expect("key"), &p.party_id, Utc::now())
+    }
+
+    async fn get_json(r: Result<axum::response::Response, ApiError>) -> serde_json::Value {
+        body_json(r.expect("ok")).await
+    }
+
+    /// The people in these tests, as a visitor must never see them.
+    const NAMES: [&str; 7] = ["Natalie", "Yemaya", "Eve Events", "Sam Backup", "Olu", "Al Owner", "example.org"];
+
+    #[tokio::test]
+    async fn a_visitor_and_a_chapter_person_get_different_answers_and_a_visitor_s_names_nobody() {
+        let (_dir, s) = fresh_rest_state(None).await;
+        let (event_id, nat, _yem, al) = chapter_with_event(&s).await;
+        // The chapter leads publish a front page through an assistant.
+        {
+            let _serial = COMMITMENT_LOCK.lock().await;
+            let id = appoint_maintainer(&s, &nat.party_id, "Claude", None).await.expect("appoint");
+            let page = cp::PageContent {
+                headline: "Portland builds with AI".into(), story: "We meet monthly.".into(),
+                next: vec![cp::PageEvent { title: "December social".into(), when: "Dec 11, 6pm".into(),
+                    place: "Downtown".into(), note: String::new(), link: "https://example.com/e".into() }],
+                show_committees: true, ..Default::default()
+            };
+            set_part(&s, PartContent::Page(page), &nat.party_id, cp::PageVia::Maintainer, Some(id), None, None)
+                .await.expect("publish");
+        }
+        let none = axum::http::HeaderMap::new;
+        let me = bearer(&token_for(&s, &al).await);
+
+        // The same call, two answers.
+        let pub_committees = get_json(app_committees(State(s.clone()), none()).await).await;
+        let my_committees = get_json(app_committees(State(s.clone()), me.clone()).await).await;
+        assert_ne!(pub_committees, my_committees);
+        let names = |v: &serde_json::Value| -> Vec<String> {
+            v.as_array().unwrap().iter().map(|k| k["name"].as_str().unwrap().to_string()).collect()
+        };
+        assert_eq!(names(&pub_committees), ["Finance", "Technical Events"], "no inbox committee for a visitor");
+        assert_eq!(names(&my_committees), ["Chapter leads", "Finance", "Technical Events"]);
+        assert!(pub_committees[0].get("people").is_none());
+        let tech = &my_committees[2];
+        assert_eq!(tech["people"]["leads"][0]["name"], "Eve Events");
+        assert_eq!(tech["people"]["open_jobs"], CHECKLIST.len());
+
+        // Everything a visitor can read, in one string: no person's name and no address.
+        let chapter = get_json(app_chapter(State(s.clone()), none()).await).await;
+        assert_eq!(chapter["page"], "published");
+        assert_eq!(chapter["headline"], "Portland builds with AI");
+        assert_eq!(chapter["upcoming"][0]["title"], "December social");
+        assert!(chapter["upcoming"][0]["starts_at"].is_string(), "a readable date becomes a moment: {chapter}");
+        let mut seen = chapter.to_string();
+        seen.push_str(&pub_committees.to_string());
+        seen.push_str(&get_json(app_me(State(s.clone()), none()).await).await.to_string());
+        seen.push_str(&get_json(app_events(State(s.clone()), none()).await).await.to_string());
+        let tech_id = tech["id"].as_str().unwrap().to_string();
+        seen.push_str(&get_json(app_committee(State(s.clone()), Path(tech_id), none()).await).await.to_string());
+        for name in NAMES {
+            assert!(!seen.contains(name), "a visitor's answer names {name:?}: {seen}");
+        }
+        // What a visitor may not read at all.
+        for refused in [
+            app_jobs(State(s.clone()), Query(JobsQuery::default()), none()).await.unwrap_err(),
+            app_people(State(s.clone()), none()).await.unwrap_err(),
+        ] {
+            assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
+            assert!(!NAMES.iter().any(|n| refused.message.contains(n)));
+        }
+        let inbox_id = my_committees[0]["id"].as_str().unwrap().to_string();
+        assert_eq!(app_committee(State(s.clone()), Path(inbox_id.clone()), none()).await.unwrap_err().status, StatusCode::NOT_FOUND);
+        assert!(app_committee(State(s.clone()), Path(inbox_id), me.clone()).await.is_ok());
+        assert_eq!(get_json(app_events(State(s.clone()), none()).await).await, serde_json::json!([]));
+
+        // The person's side of the same calls.
+        let events = get_json(app_events(State(s.clone()), me.clone()).await).await;
+        assert_eq!(events[0]["event_id"], event_id.as_str());
+        assert_eq!(events[0]["counts"]["total"], CHECKLIST.len());
+        let people = get_json(app_people(State(s.clone()), me.clone()).await).await;
+        assert_eq!(people.as_array().unwrap().len(), 6);
+        assert!(!people.to_string().contains("example.org"), "names only: no address in the roster");
+        let mine = get_json(app_chapter(State(s.clone()), me).await).await;
+        assert_eq!(mine["committees"].as_array().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn me_says_who_i_am_and_what_needs_me_and_jobs_narrow() {
+        let (_dir, s) = fresh_rest_state(None).await;
+        let (event_id, nat, _yem, al) = chapter_with_event(&s).await;
+        let state = state_of(&s);
+        let book = load_book(&s).unwrap();
+        let now = Utc::now();
+
+        let visitor = me_view(&state, &book, &Viewer::Visitor, now);
+        assert!(!visitor.signed_in && visitor.person.is_none() && visitor.needs_me.is_empty());
+
+        let al_view = me_view(&state, &book, &Viewer::Person { party_id: al.party_id.clone() }, now);
+        assert_eq!(al_view.person.as_ref().map(|p| p.name.as_str()), Some("Al Owner"));
+        assert_eq!(al_view.evidence, Some("link"));
+        assert!(!al_view.chapter_lead && al_view.leads.is_empty());
+        assert_eq!(al_view.member_of.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Technical Events"]);
+        // Nothing asks for Al yet (every date is weeks out); the checklist sits under "mine".
+        assert!(al_view.needs_me.is_empty());
+        assert_eq!(al_view.mine.len(), CHECKLIST.len());
+        assert!(al_view.mine.iter().all(|j| j.kind == JobKind::EventItem && j.event.as_ref().is_some_and(|e| e.id == event_id)));
+        // Read three days before the first date, that item needs him, and is no longer under "mine".
+        let first = al_view.mine.iter().filter_map(|j| j.item.target_at).min().unwrap();
+        let soon = me_view(&state, &book, &Viewer::Person { party_id: al.party_id.clone() }, first - chrono::Duration::days(2));
+        assert!(!soon.needs_me.is_empty());
+        assert_eq!(soon.needs_me.len() + soon.mine.len(), CHECKLIST.len());
+
+        let nat_view = me_view(&state, &book, &Viewer::Person { party_id: nat.party_id.clone() }, now);
+        assert!(nat_view.chapter_lead);
+        assert_eq!(nat_view.leads.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Chapter leads"]);
+        assert!(nat_view.mine.is_empty() && nat_view.backing.is_empty());
+
+        // Jobs: everything open; narrowed to mine; narrowed by event and by dates.
+        let all = jobs_view(&state, &book, &nat.party_id, &JobsQuery::default(), now);
+        assert_eq!(all.len(), CHECKLIST.len());
+        assert!(all.iter().all(|j| !j.item.mine));
+        let q = |f: fn(&mut JobsQuery)| { let mut q = JobsQuery::default(); f(&mut q); q };
+        assert!(jobs_view(&state, &book, &nat.party_id, &q(|q| q.mine = Some("1".into())), now).is_empty());
+        assert_eq!(jobs_view(&state, &book, &al.party_id, &q(|q| q.mine = Some("1".into())), now).len(), CHECKLIST.len());
+        let by_event = JobsQuery { event: Some(event_id.clone()), ..Default::default() };
+        assert_eq!(jobs_view(&state, &book, &nat.party_id, &by_event, now).len(), CHECKLIST.len());
+        let other_event = JobsQuery { event: Some("another".into()), ..Default::default() };
+        assert!(jobs_view(&state, &book, &nat.party_id, &other_event, now).is_empty());
+        let window = JobsQuery { to: Some(first + chrono::Duration::hours(1)), ..Default::default() };
+        let early = jobs_view(&state, &book, &nat.party_id, &window, now);
+        assert!(!early.is_empty() && early.len() < CHECKLIST.len());
+        assert!(early.iter().all(|j| j.item.target_at.unwrap() <= first + chrono::Duration::hours(1)));
+        // A timeline needs each job's people, date and state: all present.
+        let v = serde_json::to_value(&all[0]).unwrap();
+        for field in ["job_id", "title", "owner", "backup", "target_at", "state", "late", "kind", "event", "committee", "opened_at"] {
+            assert!(v.get(field).is_some(), "a job is missing {field}: {v}");
+        }
+    }
+
+    #[test]
+    fn every_contract_route_is_described_and_every_described_route_is_served() {
+        let doc = openapi();
+        let described: std::collections::BTreeSet<String> = doc["paths"].as_object().unwrap().keys().cloned().collect();
+        // The router's own source: each `/app/v1/…` route, with axum's `:name` read as `{name}`.
+        let router = include_str!("../../../rest.rs");
+        let served: std::collections::BTreeSet<String> = router.lines()
+            .filter_map(|l| l.trim().strip_prefix(".route(\"/app/v1/"))
+            .map(|rest| format!("/app/v1/{}", rest.split('"').next().unwrap()))
+            .map(|p| p.split('/').map(|seg| match seg.strip_prefix(':') {
+                Some(name) => format!("{{{name}}}"),
+                None => seg.to_string(),
+            }).collect::<Vec<_>>().join("/"))
+            .collect();
+        assert_eq!(described, served, "the contract's description and the router disagree");
+        assert_eq!(described.len(), APP_ROUTES.len());
+        // Every schema a route or another schema points at exists.
+        let text = doc.to_string();
+        let schemas = doc["components"]["schemas"].as_object().unwrap();
+        for part in text.split("#/components/schemas/").skip(1) {
+            let name = part.split('"').next().unwrap();
+            assert!(schemas.contains_key(name), "the description points at a schema it doesn't define: {name}");
+        }
+        // The description holds to the contract's own rule: no protocol words.
+        let lower = text.to_lowercase();
+        for word in ["ledger", "lct", "commitment", "sovereign"] {
+            assert!(!lower.contains(word), "the description says {word:?}");
+        }
+    }
+
+    /// What the description says a job, an event and the chapter look like is what the hub sends:
+    /// every required field is present, and no field is sent that the description doesn't name.
+    #[tokio::test]
+    async fn answers_match_their_description() {
+        let (_dir, s) = fresh_rest_state(None).await;
+        let (event_id, _nat, _yem, al) = chapter_with_event(&s).await;
+        let me = bearer(&token_for(&s, &al).await);
+        let doc = openapi();
+        let schemas = &doc["components"]["schemas"];
+        let check = |name: &str, v: &serde_json::Value| {
+            let schema = &schemas[name];
+            let obj = v.as_object().unwrap_or_else(|| panic!("{name} is not an object: {v}"));
+            for req in schema["required"].as_array().unwrap() {
+                assert!(obj.contains_key(req.as_str().unwrap()), "{name} lacks required {req}: {v}");
+            }
+            for key in obj.keys() {
+                assert!(schema["properties"].get(key).is_some(), "{name} sends {key:?}, which its description doesn't name");
+            }
+        };
+        let event = get_json(app_event(State(s.clone()), Path(event_id), me.clone()).await).await;
+        check("Event", &event);
+        check("Item", &event["items"][0]);
+        check("EventSummary", &get_json(app_events(State(s.clone()), me.clone()).await).await[0]);
+        check("Job", &get_json(app_jobs(State(s.clone()), Query(JobsQuery::default()), me.clone()).await).await[0]);
+        check("Me", &get_json(app_me(State(s.clone()), me.clone()).await).await);
+        check("Me", &get_json(app_me(State(s.clone()), axum::http::HeaderMap::new()).await).await);
+        check("Chapter", &get_json(app_chapter(State(s.clone()), me.clone()).await).await);
+        let committees = get_json(app_committees(State(s.clone()), me.clone()).await).await;
+        check("Committee", &committees[0]);
+        check("PersonRow", &get_json(app_people(State(s.clone()), me).await).await[0]);
     }
 }

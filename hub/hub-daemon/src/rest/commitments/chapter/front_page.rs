@@ -71,7 +71,7 @@ pub(crate) fn load_page_file(root: &std::path::Path) -> Result<PageFile, ApiErro
 
 /// The page file for reading. `None` when it can't be read, which every reader shows as damage
 /// rather than as an empty page.
-fn read_page_file(root: &std::path::Path) -> Option<PageFile> {
+pub(super) fn read_page_file(root: &std::path::Path) -> Option<PageFile> {
     load_page_file(root).map_err(|e| tracing::warn!(error = %e.message, "the chapter page file can't be read")).ok()
 }
 

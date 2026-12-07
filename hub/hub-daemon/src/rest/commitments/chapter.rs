@@ -492,22 +492,25 @@ pub(crate) async fn home_page(State(s): State<RestState>, Path(token): Path<Stri
     // Near the top, because what members see first is the co-leads' to shape.
     html.push_str(&front_page_section(&s, &state, &book, &claim.key, &claim.token, &me).await);
 
-    // Events, soonest first; closed ones from the last month after.
-    let mut events: Vec<&ch::ChapterEvent> = state.chapter.events.values()
-        .filter(|e| e.closed.is_none() || e.starts_at > now - chrono::Duration::days(30)).collect();
-    events.sort_by_key(|e| (e.closed.is_some(), e.starts_at));
+    // Events, soonest first; closed ones from the last month after. The list is the contract's
+    // own (`GET /app/v1/events`), so this page and any other client read the same thing.
+    let events = events_view(&state, &book, &Viewer::Person { party_id: me.clone() }, now);
     html.push_str("<section><h2>Events</h2>");
     if events.is_empty() {
         html.push_str("<p class=\"muted\">No events planned yet.</p>");
     } else {
         html.push_str("<ul>");
-        for e in events {
-            let items = items_of_event(&state, &e.event_id);
-            let done = items.iter().filter(|c| matches!(&c.resolved, Some(r) if r.outcome == Outcome::Done)).count();
-            let status = if e.closed.is_some() { "finished".to_string() } else { format!("{done} of {} ready", items.len()) };
+        for e in &events {
+            let status = if e.closed {
+                "finished".to_string()
+            } else if e.counts.late > 0 {
+                format!("{} of {} ready, {} late", e.counts.done, e.counts.total, e.counts.late)
+            } else {
+                format!("{} of {} ready", e.counts.done, e.counts.total)
+            };
             html.push_str(&format!("<li><a href=\"/h/{}/e/{}\">{}</a> <span class=\"muted\">{} · {} · owner {}</span></li>",
                 esc(&claim.token), esc(&e.event_id), esc(&e.title), esc(&local_day(e.starts_at)), esc(&status),
-                esc(&first_name(&name_of(&state, &book, &e.owner)))));
+                esc(&first_name(&e.owner.name))));
         }
         html.push_str("</ul>");
     }
