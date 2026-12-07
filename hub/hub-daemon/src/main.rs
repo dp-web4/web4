@@ -402,6 +402,8 @@ enum Command {
         /// One of: sovereign | law_oracle | policy_entity | treasurer
         /// | administrator | archivist | citizen | maintainer | membership
         /// | witness | auditor.
+        /// Today, assigning membership records the seat only: join requests
+        /// still go to the operator admission queue, not to its filler.
         role: String,
         /// The member LCT id.
         member_lct_id: Uuid,
