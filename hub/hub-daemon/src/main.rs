@@ -402,8 +402,11 @@ enum Command {
         /// One of: sovereign | law_oracle | policy_entity | treasurer
         /// | administrator | archivist | citizen | maintainer | membership
         /// | witness | auditor.
-        /// Today, assigning membership records the seat only: join requests
-        /// still go to the operator admission queue, not to its filler.
+        /// Assigning membership moves admission: escalated join requests
+        /// notify the new filler, who resolves them with the channel tools
+        /// membership_list_joins / membership_resolve_join. The operator
+        /// admission queue stays as an override (recorded resolved_as
+        /// "operator").
         role: String,
         /// The member LCT id.
         member_lct_id: Uuid,
