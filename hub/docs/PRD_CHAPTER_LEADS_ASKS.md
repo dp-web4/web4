@@ -1,6 +1,6 @@
 # PRD: What the chapter leads asked for (F0c)
 
-**Status:** draft r2, 2026-12-07, nomad-claude for dp. Nothing here is built yet. r2 adds the plan agreed with the volunteer and dp's design principles (§4).
+**Status:** draft r3, 2026-12-07, nomad-claude for dp. Nothing here is built yet. r2 added the plan agreed with the volunteer and dp's design principles (§4). r3: the hub keeps to its own MRH (larger scales are reached by federation or citizenship), and adoption starts at team level beside existing tools (§4.1 item 6).
 **Parent:** [PRD_CHAPTER_PRODUCT.md](PRD_CHAPTER_PRODUCT.md) (F0b). Its rules still hold: nobody does extra work, you hear from it only when something is slipping, no protocol words on a volunteer's page.
 **Siblings:** [PRD_CHAPTER_FRONT_PAGE.md](PRD_CHAPTER_FRONT_PAGE.md) (the public face), [PRD_CHAPTER_PAGE_AGENT.md](PRD_CHAPTER_PAGE_AGENT.md) (the chapter's assistant).
 **Source:** dp's walkthrough of the live hub with the AI Collective Portland chapter leads, 2026-12-07. The transcript is kept privately. What follows is their asks in plain terms, without quoting them.
@@ -132,7 +132,7 @@ The hub's own chapter pages (F0b) are then the reference for the behaviour, not 
    - the region's chapters;
    - the whole collective.
    
-   Each level is the same view over a wider society. The MRH set by role still applies at every scale: zooming out shows more, never more than the role may see.
+   The first two levels come from this hub. The rest are not this hub's data. The region and the collective are societies of their own. The chapter reaches them through federation, or as a citizen of the larger society (fractal citizenship), and shows what they choose to share with it. Each level is the same kind of view over a different society's record. The MRH set by role still applies at every scale: zooming out shows more, never more than the role may see.
 5. **Role views zoom the same way.** People can:
    - see their own calendar, and the calendars of others where their role allows (a lead sees their committee's, the core team sees owners on open work);
    - set reminders for themselves;
@@ -140,12 +140,14 @@ The hub's own chapter pages (F0b) are then the reference for the behaviour, not 
    
    A reminder is a commitment to yourself. A note is a recorded message, not a job.
 
+6. **Start small, alongside what's there.** This is a test deployment of a governance system meant for any organization at any scale. It must not need the whole organization to adopt it. It starts with one team (here, one chapter's core team), plugs into the tools that team already uses (email, Slack, the events platform, the volunteer's site) without replacing them, and earns its place by clear benefits: nothing slips silently, everyone can see who owns what, and there's a record of what was decided. Every interface problem this deployment surfaces is a finding about that general case, and it gets fixed in the hub, not patched around in one client.
+
 ### 4.2 The split
 
-- **The plumbing (hub):** societies at each scale (chapter, region, collective), roles and law, commitments with owners and backups, the silence ladder, committee plans and needs, notes and reminders, and the record. It's exposed through the REST API and the role-scoped MCP door (§3.6). Nothing a client shows is stored only in the client.
+- **The plumbing (hub):** this society's own roles and law, commitments with owners and backups, the silence ladder, committee plans and needs, notes and reminders, and the record. It's exposed through the REST API and the role-scoped MCP door (§3.6). Nothing a client shows is stored only in the client.
 - **The client (the forked site):** pages, theming, event authoring, member sign-up and preferences, social drafts and their review queue, and the timeline and zoom UI. It acts through the hub under the signed-in person's role. Its own role table maps onto hub roles rather than standing beside them.
 - **One sign-in.** The site's member accounts become the way people act. Each account is bound to the person's hub identity, and hub links remain for people who never sign in (F0b's "nobody does extra work").
-- **Fractal hubs.** A chapter hub is a child of a region hub, which is a child of the collective's. Law and themes inherit downward (delivery PRD P4). The zoom-out views read up that chain, within the viewer's MRH.
+- **The hub keeps to its own MRH.** A chapter hub holds the chapter and nothing above it. A region or the collective is reached through federation (peer societies sharing what they choose) or fractal citizenship (the chapter as a citizen of a larger society, under that society's law). Law and themes a chapter accepts from a society it belongs to come through that citizenship (delivery PRD P4), not through a shared store. A zoom-out view asks those societies; it never copies them into the chapter.
 
 ### 4.3 Open for the fork plan
 
