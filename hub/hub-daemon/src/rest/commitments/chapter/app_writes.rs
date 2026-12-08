@@ -26,10 +26,71 @@ pub(crate) struct Acting {
     pub ev: Evidence,
 }
 
-type Stored = (StatusCode, serde_json::Value, DateTime<Utc>);
-static IDEMPOTENT: LazyLock<Mutex<HashMap<(String, String), Stored>>> = LazyLock::new(Default::default);
+/// What the hub holds for one `(person, Idempotency-Key)`.
+#[derive(Clone, Debug)]
+enum Slot {
+    /// The first request with this key is running. A second one doesn't act.
+    Running { until: DateTime<Utc> },
+    /// The first request's answer, and the digest of the request it answered.
+    Done { digest: String, status: StatusCode, body: serde_json::Value, until: DateTime<Utc> },
+}
+
+impl Slot {
+    fn until(&self) -> DateTime<Utc> {
+        match self { Slot::Running { until } | Slot::Done { until, .. } => *until }
+    }
+}
+
+static IDEMPOTENT: LazyLock<Mutex<HashMap<(String, String), Slot>>> = LazyLock::new(Default::default);
 const IDEMPOTENT_TTL_HOURS: i64 = 24;
+const IDEMPOTENT_RUNNING_SECS: i64 = 120;
 const MAX_IDEMPOTENT: usize = 5000;
+
+/// The header [`request_digest`] sets: a digest of the route and the body, so a key can be held
+/// to the request it was first used for. Never the client's word: the middleware removes any
+/// copy that arrives.
+pub(crate) const REQUEST_DIGEST: &str = "x-hub-request-digest";
+
+/// For a keyed write to the contract, read the body once and note a digest of the route and the
+/// body in [`REQUEST_DIGEST`]. Every other request passes untouched, apart from losing any such
+/// header it came with.
+pub(crate) async fn request_digest(req: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    use sha2::Digest;
+    let (mut parts, body) = req.into_parts();
+    parts.headers.remove(REQUEST_DIGEST);
+    let keyed = parts.method == axum::http::Method::POST && parts.uri.path().starts_with("/app/v1/")
+        && parts.headers.contains_key("idempotency-key");
+    if !keyed {
+        return next.run(axum::extract::Request::from_parts(parts, body)).await;
+    }
+    let Ok(bytes) = axum::body::to_bytes(body, 1 << 20).await else {
+        let (st, body) = refusal(ApiError { status: StatusCode::PAYLOAD_TOO_LARGE, message: "that request is too large".into() });
+        return json_answer(st, &body);
+    };
+    let mut h = sha2::Sha256::new();
+    h.update(parts.uri.path_and_query().map(|p| p.as_str()).unwrap_or("").as_bytes());
+    h.update([0u8]);
+    h.update(&bytes);
+    if let Ok(v) = axum::http::HeaderValue::from_str(&format!("{:x}", h.finalize())) {
+        parts.headers.insert(REQUEST_DIGEST, v);
+    }
+    next.run(axum::extract::Request::from_parts(parts, axum::body::Body::from(bytes))).await
+}
+
+/// Holds a key's `Running` mark. If the write ends without an answer (the request was dropped),
+/// the mark goes with it, so a retry isn't refused for two minutes.
+struct Claim(Option<(String, String)>);
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if let Some(k) = self.0.take() {
+            let mut map = IDEMPOTENT.lock().expect("idempotent");
+            if matches!(map.get(&k), Some(Slot::Running { .. })) {
+                map.remove(&k);
+            }
+        }
+    }
+}
 
 fn json_answer(status: StatusCode, body: &serde_json::Value) -> axum::response::Response {
     use axum::response::IntoResponse;
@@ -83,9 +144,43 @@ where
     let key = headers.get("idempotency-key").and_then(|v| v.to_str().ok()).map(str::trim)
         .filter(|k| !k.is_empty() && k.len() <= 200).map(|k| (me.clone(), k.to_string()));
     let now = Utc::now();
+    let digest = headers.get(REQUEST_DIGEST).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    // Look the key up and claim it in one step, under one lock, before anything runs: of two
+    // requests with the same key (a retry after a timeout), exactly one acts.
+    let mut claim = Claim(None);
     if let Some(k) = &key {
-        if let Some((status, body, _)) = IDEMPOTENT.lock().expect("idempotent").get(k).filter(|v| v.2 > now).cloned() {
-            return json_answer(status, &body);
+        let mut map = IDEMPOTENT.lock().expect("idempotent");
+        map.retain(|_, v| v.until() > now);
+        match map.get(k) {
+            Some(Slot::Done { digest: first, status, body, .. }) => {
+                if *first == digest {
+                    return json_answer(*status, body);
+                }
+                let (st, body) = refusal(ApiError { status: StatusCode::UNPROCESSABLE_ENTITY,
+                    message: "that Idempotency-Key was already used for a different request".into() });
+                return json_answer(st, &body);
+            }
+            Some(Slot::Running { .. }) => {
+                let (st, body) = refusal(ApiError::conflict("a request with that Idempotency-Key is still running; try again in a moment"));
+                return json_answer(st, &body);
+            }
+            None => {
+                // Full: the oldest answer goes, so a new key is never silently unprotected.
+                if map.len() >= MAX_IDEMPOTENT {
+                    let oldest = map.iter().filter(|(_, v)| matches!(v, Slot::Done { .. }))
+                        .min_by_key(|(_, v)| v.until()).map(|(k, _)| k.clone());
+                    match oldest {
+                        Some(o) => { map.remove(&o); }
+                        None => {
+                            let (st, body) = refusal(ApiError { status: StatusCode::SERVICE_UNAVAILABLE,
+                                message: "too many requests are running; try again in a moment".into() });
+                            return json_answer(st, &body);
+                        }
+                    }
+                }
+                map.insert(k.clone(), Slot::Running { until: now + chrono::Duration::seconds(IDEMPOTENT_RUNNING_SECS) });
+                claim.0 = Some(k.clone());
+            }
         }
     }
     let result = if hold_lock {
@@ -98,13 +193,15 @@ where
         Ok(v) => (if v["result"] == "waiting" { StatusCode::ACCEPTED } else { StatusCode::OK }, v),
         Err(e) => refusal(e),
     };
-    // A server error isn't an answer: the client should try again, and may.
-    if let Some(k) = key.filter(|_| !status.is_server_error()) {
+    if let Some(k) = key {
         let mut map = IDEMPOTENT.lock().expect("idempotent");
-        map.retain(|_, v| v.2 > now);
-        if map.len() < MAX_IDEMPOTENT {
-            map.insert(k, (status, body.clone(), now + chrono::Duration::hours(IDEMPOTENT_TTL_HOURS)));
+        if status.is_server_error() {
+            // A server error isn't an answer: the client should try again, and may.
+            map.remove(&k);
+        } else {
+            map.insert(k, Slot::Done { digest, status, body: body.clone(), until: now + chrono::Duration::hours(IDEMPOTENT_TTL_HOURS) });
         }
+        claim.0 = None;
     }
     json_answer(status, &body)
 }
@@ -505,6 +602,40 @@ mod tests {
         let (_, again) = json_of(post().await).await;
         assert_eq!(first, again);
         assert_eq!(state_of(&s).chapter.needs.values().filter(|n| n.text == "Speakers for March").count(), 1);
+        // The same key on a different request is refused, not answered with the first one's answer.
+        let mut changed = keyed.clone();
+        changed.insert(REQUEST_DIGEST, "another-request".parse().unwrap());
+        let (st, v) = json_of(app_need_post(State(s.clone()), Path(partners.clone()), changed,
+            Json(NeedBody { text: "Something else entirely".into(), public: false })).await).await;
+        assert_eq!((st, v["result"].as_str()), (StatusCode::UNPROCESSABLE_ENTITY, Some("refused")), "{v}");
+        assert!(!state_of(&s).chapter.needs.values().any(|n| n.text == "Something else entirely"));
+
+        // Two requests with one key at the same moment (a retry after a timeout): exactly one acts.
+        // Both are started while the hub's write lock is held, so both have passed the key check
+        // before either can act. Without the claim, both would post.
+        let mut racing = as_pat.clone();
+        racing.insert("idempotency-key", "race-1".parse().unwrap());
+        let held = COMMITMENT_LOCK.lock().await;
+        let spawn_one = || {
+            let (s, partners, racing) = (s.clone(), partners.clone(), racing.clone());
+            tokio::spawn(async move {
+                json_of(app_need_post(State(s), Path(partners), racing, Json(NeedBody { text: "A banner".into(), public: false })).await).await
+            })
+        };
+        let (a, b) = (spawn_one(), spawn_one());
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        drop(held);
+        let (a, b) = (a.await.unwrap(), b.await.unwrap());
+        let mut statuses = [a.0, b.0];
+        statuses.sort();
+        assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT], "{a:?} {b:?}");
+        assert_eq!(state_of(&s).chapter.needs.values().filter(|n| n.text == "A banner").count(), 1);
+        // Once it has answered, the retry gets that answer.
+        let (st, v) = json_of(app_need_post(State(s.clone()), Path(partners.clone()), racing.clone(),
+            Json(NeedBody { text: "A banner".into(), public: false })).await).await;
+        assert_eq!((st, v["result"].as_str()), (StatusCode::OK, Some("recorded")));
+        assert_eq!(state_of(&s).chapter.needs.values().filter(|n| n.text == "A banner").count(), 1);
+
         // The same key from someone else is their own request.
         let mut other = as_nat.clone();
         other.insert("idempotency-key", "abc-123".parse().unwrap());
@@ -538,6 +669,49 @@ mod tests {
             Json(GoalBody { goal: "Three venues signed".into(), period: None })).await).await;
         assert_eq!(v["result"], "recorded");
         assert_eq!(state_of(&s).chapter.plan(&partners, &current_period(Utc::now())).unwrap().via, AckVia::Link);
+    }
+
+    /// Through the real router: a key is held to the route and body it was first used with, and
+    /// the digest is the hub's own, whatever header the client sends.
+    #[tokio::test]
+    async fn a_key_is_bound_to_its_request_through_the_router() {
+        use axum::http::{header, Method, Request};
+        use tower::ServiceExt;
+        let (_dir, s) = fresh_rest_state(None).await;
+        let pat = contact(&s, "Pat Partner").await;
+        let quinn = contact(&s, "Quinn Q").await;
+        let partners = committee(&s, "Partnerships", vec![pat.clone()], vec![quinn.clone()], false).await;
+        let key = link_key_or_create(&s.paths.root).unwrap();
+        let token = mint_home(&key, &pat.party_id, Utc::now());
+        let app = crate::rest::router(s.clone());
+        let post = |idem: &str, text: &str, forged: Option<&str>| {
+            let mut req = Request::builder().method(Method::POST).uri(format!("/app/v1/committees/{partners}/needs"))
+                .header(header::AUTHORIZATION, format!("Bearer {token}")).header(header::CONTENT_TYPE, "application/json")
+                .header("idempotency-key", idem);
+            if let Some(f) = forged {
+                req = req.header(REQUEST_DIGEST, f);
+            }
+            let body = serde_json::json!({ "text": text }).to_string();
+            let app = app.clone();
+            async move {
+                let r = app.oneshot(req.body(axum::body::Body::from(body)).unwrap()).await.unwrap();
+                let st = r.status();
+                let v: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap()).unwrap();
+                (st, v)
+            }
+        };
+        let (st, first) = post("router-key-1", "Chairs for forty", None).await;
+        assert_eq!((st, first["result"].as_str()), (StatusCode::OK, Some("recorded")), "{first}");
+        let (_, again) = post("router-key-1", "Chairs for forty", None).await;
+        assert_eq!(again, first, "the same request gets the first answer");
+        // A different body under the same key is refused, and posts nothing.
+        let (st, v) = post("router-key-1", "Tables for forty", None).await;
+        assert_eq!((st, v["result"].as_str()), (StatusCode::UNPROCESSABLE_ENTITY, Some("refused")), "{v}");
+        // The client can't supply the digest: its header is dropped and the hub's own is used.
+        let (st, _) = post("router-key-1", "Tables for forty", Some("anything")).await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        let needs = state_of(&s).chapter.needs.values().map(|n| n.text.clone()).collect::<Vec<_>>();
+        assert_eq!(needs, vec!["Chairs for forty".to_string()]);
     }
 
     /// An unregistered origin gets no CORS answer; a registered one does, and never with

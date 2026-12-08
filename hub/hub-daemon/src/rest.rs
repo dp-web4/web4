@@ -2756,6 +2756,8 @@ pub fn router(state: RestState) -> Router {
         // Browser access to the contract and the token route: answered only for an origin a
         // registered client names (PRD_CHAPTER_LEADS_ASKS §4.6). Every other path passes untouched.
         .layer(axum::middleware::from_fn_with_state(state.clone(), commitments::app_cors))
+        // A keyed write is held to the request its key was first used for (the digest of its route and body).
+        .layer(axum::middleware::from_fn(commitments::request_digest))
         .with_state(state)
 }
 

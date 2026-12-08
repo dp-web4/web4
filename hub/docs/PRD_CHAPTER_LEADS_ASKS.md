@@ -281,7 +281,7 @@ This is what any front end builds against. The hub's own pages move onto it too,
   - `recorded`, with `record_index` (where a reader finds the entry);
   - `waiting`, with `proposal_id`, who can confirm, and a `confirm_url` when the person could step up and act alone;
   - `refused`, with a reason in plain words and the field at fault.
-- **Writes take an `Idempotency-Key`.** A repeat with the same key returns the first answer and records nothing new.
+- **Writes take an `Idempotency-Key`.** A repeat with the same key returns the first answer and records nothing new. A key is claimed before the act runs, so two copies arriving together act once, and it is held to its request: a different route or body under the same key is refused.
 - **Every write runs the same check as the button that does it today:** the law request, then the role re-check under `COMMITMENT_LOCK`, then the record. The app route and the link route call one function.
   - Built in slice 5: the job answers, planning and closing an event, a committee's goal, milestones and needs, confirm and discard, and signing out everywhere. Not yet: adding one item to an event, listing an event, recaps, broadcasts, preferences and joining; each arrives with its own slice.
   - A waiting answer is `202`. A refusal carries the HTTP status that says what kind: `401`, `403`, `404`, `409`.
@@ -305,6 +305,7 @@ A hub tool that issues OAuth tokens. It is a way to carry evidence to a client, 
 - **What the token says:** this person, this client, this basis, until when. The hub maps it to a party it already knows. A person the hub doesn't know gets the join form.
 - **How the hub weighs it:** `via: session`, rank 2. A session whose basis is `link` ranks as a link (1). A client sits between the person and the hub, so a session never ranks above 2, whatever the basis. To act with a browser key, the person confirms on the hub's own page (§3.3, step-up).
 - **Lifetimes:** access token 1 hour, refresh 30 days.
+- **A refresh token is good once.** Every client is public, so refresh tokens rotate: each refresh hands back a new one. One presented a second time ends its whole session (the sign-in and everything refreshed from it), access tokens included, since the hub can't tell which holder is the thief. The hub keeps one small file for this (`chapter-sessions.json`, 0600, beside the contact book).
 - **Voiding:**
   - a person voids all their own links and sessions with one button (`party_credentials_voided { party_id, epoch, by, via }`). Tokens and new-format links carry the person's epoch;
   - leaving a role ends what that role's tokens could do at once, because every call re-reads the role;
