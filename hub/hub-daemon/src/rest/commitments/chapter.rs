@@ -657,7 +657,7 @@ pub(crate) async fn event_page(
     html.push_str("</ul></section>");
     // For whoever runs the event: put it on the front page, write it up, tell people.
     html.push_str(&event_controls(&state, &book, &load_front(&s.paths.root).unwrap_or_default(),
-        &load_prefs(&s.paths.root).unwrap_or_default(), &claim.token, &v.event_id, &me));
+        &load_prefs(&s.paths.root).unwrap_or_default(), &claim.token, &v.event_id, &me, now));
     html.push_str("<section><h2>What happened</h2><ol class=\"record\">");
     for line in &v.record {
         html.push_str(&format!("<li>{}</li>", esc(line)));
