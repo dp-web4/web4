@@ -349,7 +349,20 @@ A hub tool that issues OAuth tokens. It is a way to carry evidence to a client, 
 - **Tools are grouped by role** (`citizen.*`, `member.*`, `committee_lead.*`, `chapter_lead.*`, `page_maintainer.*`). Each tool is one read or write from §4.6 and calls the same function.
 - **A role packet,** like the maintainer's, tells the agent who it acts for, until when, and what law allows right now.
 - **An agent never sends a message to other people alone** (§3.3). What it drafts waits for a person.
-- The existing `/a/:token` routes keep working. The page maintainer's tools also appear here.
+  - **Planning an event and adding a milestone are covered by this.** Each puts other people on jobs and mails them. Each is several records, so it can't wait for a second hand yet; from an agent link it is refused, and the two tools aren't offered. The person does them from their own page.
+  - **Everyone at the MCP door is an agent.** A hosted assistant arrives with a session from the sign-in tool, not an agent link. Whatever credential is used at `/mcp` is weighed as `agent_link`, so these rules, the record and the notices treat it as an assistant. The same session used by an app on `/app/v1` is a session.
+  - **What people are told matches the record.** A notice an assistant's act causes says "Rowan's assistant", not "Rowan".
+- The existing `/a/:token` routes keep working.
+
+**As built (slice 9):**
+- `POST /mcp`. Tools are named by role: `visitor_*`, `member_*`, `lead_*`. Each is one route of the client contract (§4.6), called in-process with the caller's own credential, so an agent gets the same checks, the same record and the same three answers as any client.
+- A person mints an agent link from their own chapter page ("Give it a link"). It works for 30 days, carries the person's epoch, and is cut off by "Sign out of every app".
+- What the hub tells the agent about itself: `member_me` says who it acts for, what it showed (`agent_link`) and what needs that person; the server's instructions say what `waiting` means and what an agent can't do.
+- A tool the chapter's law denies on the caller's evidence isn't listed. One the law sends to a second person is listed, and its description says it waits for a person.
+- An agent can't confirm a waiting act: there is no such tool, and the evidence gate refuses it through the contract as well.
+- Protocol: the door answers the current revision (2026-07-28, stateless) and the earlier ones that begin with `initialize` (2025-11-25, 2025-06-18, 2025-03-26). It keeps no session and offers no stream. `GET /.well-known/oauth-protected-resource` points a client at the hub's own sign-in tool.
+- **Not built yet:** the page maintainer's tools on this door (they stay on `/a/:token`), and binding a session to this door as its audience. A session is issued by this hub for this hub, so there is one audience by construction; a hub that fronts other services would need the binding.
+- **Not verified:** against a real MCP client. It is checked by its own tests and by hand over HTTP (`curl`) against a running hub.
 
 ## 5. Accountability
 

@@ -58,6 +58,7 @@ pub(crate) async fn request_digest(req: axum::extract::Request, next: axum::midd
     use sha2::Digest;
     let (mut parts, body) = req.into_parts();
     parts.headers.remove(REQUEST_DIGEST);
+    parts.headers.remove(AGENT_DOOR);
     let keyed = parts.method == axum::http::Method::POST && parts.uri.path().starts_with("/app/v1/")
         && parts.headers.contains_key("idempotency-key");
     if !keyed {
@@ -264,6 +265,7 @@ pub(crate) async fn app_event_plan(
     State(s): State<RestState>, headers: axum::http::HeaderMap, Json(body): Json<PlanBody>,
 ) -> axum::response::Response {
     write(s, headers, true, |s, a| async move {
+        not_an_assistant_alone(a.ev.via, "plan an event")?;
         let v = plan_event(&s, body, &a.me, a.ev.via, None, false).await?;
         Ok(recorded(v["entry_index"].as_u64().unwrap_or_default(), serde_json::json!({ "event_id": v["event_id"] })))
     }).await
@@ -320,6 +322,7 @@ pub(crate) async fn app_milestone_add(
     State(s): State<RestState>, Path(id): Path<String>, headers: axum::http::HeaderMap, Json(body): Json<MilestoneBody>,
 ) -> axum::response::Response {
     write(s, headers, true, |s, a| async move {
+        not_an_assistant_alone(a.ev.via, "add a milestone")?;
         let v = add_milestone(&s, &id, body, &a.me).await?;
         Ok(recorded(v["record_index"].as_u64().unwrap_or_default(),
             serde_json::json!({ "job_id": v["job_id"], "period": v["period"] })))
@@ -817,11 +820,20 @@ mod tests {
         // A different body under the same key is refused, and posts nothing.
         let (st, v) = post("router-key-1", "Tables for forty", None).await;
         assert_eq!((st, v["result"].as_str()), (StatusCode::UNPROCESSABLE_ENTITY, Some("refused")), "{v}");
+        // Nor can a client mark itself as the agent door: that header is dropped too, so the
+        // record says what the caller really showed.
+        let app2 = app.clone();
+        let r = app2.oneshot(Request::builder().method(Method::POST).uri(format!("/app/v1/committees/{partners}/needs"))
+            .header(header::AUTHORIZATION, format!("Bearer {token}")).header(header::CONTENT_TYPE, "application/json")
+            .header(AGENT_DOOR, "1").body(axum::body::Body::from(serde_json::json!({ "text": "Chairs for forty" }).to_string())).unwrap())
+            .await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        assert!(state_of(&s).chapter.needs.values().all(|n| n.via == AckVia::Link));
         // The client can't supply the digest: its header is dropped and the hub's own is used.
         let (st, _) = post("router-key-1", "Tables for forty", Some("anything")).await;
         assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
         let needs = state_of(&s).chapter.needs.values().map(|n| n.text.clone()).collect::<Vec<_>>();
-        assert_eq!(needs, vec!["Chairs for forty".to_string()]);
+        assert_eq!(needs, vec!["Chairs for forty".to_string(), "Chairs for forty".to_string()]);
     }
 
     /// An unregistered origin gets no CORS answer; a registered one does, and never with

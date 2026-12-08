@@ -96,6 +96,21 @@ Send an `Idempotency-Key` header with a write you may retry. A repeat with the s
 - **A repeat that arrives while the first is still running** is refused (409). Wait a moment and send it again; it then gets the first one's answer.
 - Keys are kept for a day, per person.
 
+## An agent as a client
+
+A person can hand their own AI assistant the chapter. The hub speaks the Model Context Protocol at `POST /mcp`.
+
+- **The person mints a link** for their assistant from their own chapter page ("Give it a link"), and gives the assistant the address and the key. In Claude Code:
+  ```bash
+  claude mcp add --transport http chapter https://<the hub>/mcp --header "Authorization: Bearer <the key>"
+  ```
+- **The assistant acts as that person,** and the hub records each thing it does as done by an agent (`agent_link`), not by the person. That holds for anything used at `/mcp`: a hosted assistant that signed in through the sign-in tool is an agent there too.
+- **It is offered the tools of the roles its person holds:** a visitor's, a chapter person's, a lead's. Each tool is one route of this contract.
+- **What an assistant on a link can't do:** plan an event or add a milestone (each puts other people on jobs and emails them; its person does those). Also: send a message to other people on its own (it waits for a person), and confirm something that is waiting for a second lead.
+- **To cut it off,** the person presses "Sign out of every app". The link also stops after 30 days.
+
+With no key at all, an agent gets the visitor's tools: read the public chapter, and ask to join.
+
 ## Rules for a client
 
 - **Show and request. Never decide.** If the hub didn't say it, don't show it as fact.

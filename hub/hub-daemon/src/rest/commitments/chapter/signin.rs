@@ -415,7 +415,7 @@ pub(crate) async fn app_cors(
     use axum::http::{header, HeaderValue, Method};
     use axum::response::IntoResponse;
     let path = req.uri().path();
-    let governed = path.starts_with("/app/v1/") || path == "/oauth/token";
+    let governed = path.starts_with("/app/v1/") || path == "/oauth/token" || path == "/mcp";
     let origin = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()).map(str::to_string);
     let Some(origin) = origin.filter(|_| governed) else { return next.run(req).await };
     let allowed = { let ledger = s.ledger.lock().await; s.projected(&ledger).chapter.origin_allowed(&origin) };
@@ -432,7 +432,8 @@ pub(crate) async fn app_cors(
     h.append(header::VARY, HeaderValue::from_static("Origin"));
     if preflight {
         h.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, POST, PUT, OPTIONS"));
-        h.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("Authorization, Content-Type, Idempotency-Key"));
+        h.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static(
+            "Authorization, Content-Type, Idempotency-Key, MCP-Protocol-Version, Mcp-Method, Mcp-Name"));
         h.insert(header::ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("600"));
     }
     res

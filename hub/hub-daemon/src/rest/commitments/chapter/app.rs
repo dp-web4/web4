@@ -57,12 +57,21 @@ pub(crate) fn viewer_of(s: &RestState, state: &HubState, headers: &axum::http::H
     caller_of(s, state, headers).map(|c| c.viewer)
 }
 
+/// Set by the MCP door on the calls it makes in-process, and removed from every request that
+/// arrives from outside (`request_digest`). It is never a client's to send.
+pub(crate) const AGENT_DOOR: &str = "x-hub-agent-door";
+
 /// Read the caller from the request. No `Authorization` header is a visitor. A header the hub
 /// can't accept is refused, never read as a visitor: a client that thinks it is signed in must
 /// not be shown the public view as if it were the person's.
 ///
-/// Two kinds of bearer are accepted, and each is weighed as what it is (§3.2):
-/// a person's chapter link token (`link`), and a session from the sign-in tool (`session`).
+/// Three kinds of bearer are accepted, and each is weighed as what it is (§3.2): a person's
+/// chapter link token (`link`), a session from the sign-in tool (`session`), and a link a person
+/// gave their own agent (`agent_link`).
+///
+/// **At the MCP door the caller is an agent, whatever it holds.** The door marks its in-process
+/// calls with [`AGENT_DOOR`]; evidence that arrives so is weighed as an agent's (`agent_link`),
+/// be it a session a hosted assistant signed in for or a person's own link pasted into one.
 pub(crate) fn caller_of(s: &RestState, state: &HubState, headers: &axum::http::HeaderMap) -> Result<Caller, ApiError> {
     let Some(value) = headers.get(axum::http::header::AUTHORIZATION) else {
         return Ok(Caller::visitor());
@@ -96,9 +105,21 @@ pub(crate) fn caller_of(s: &RestState, state: &HubState, headers: &axum::http::H
                 (sess.party_id.clone(), sess.evidence(), Some(sess.client_id.clone()))
             }
             Err(LinkError::Expired) => return Err(ApiError::unauthorized("that session has expired; refresh it or sign in again")),
-            Err(LinkError::Invalid) => return Err(ApiError::unauthorized("that token isn't accepted here")),
+            // Not a session either: an agent link a person gave their own agent (§4.8), or nothing this hub made.
+            Err(LinkError::Invalid) => match read_agent_link(&key, token, now) {
+                Ok((party_id, epoch)) => {
+                    let me = state.invites.canonical_id(&party_id);
+                    if epoch != state.chapter.epoch(&me).max(state.chapter.epoch(&party_id)) {
+                        return Err(ApiError::unauthorized("that agent link was cut off; ask for a new one"));
+                    }
+                    (party_id, Evidence::from(AckVia::AgentLink), None)
+                }
+                Err(LinkError::Expired) => return Err(ApiError::unauthorized("that agent link has expired; ask for a new one")),
+                Err(LinkError::Invalid) => return Err(ApiError::unauthorized("that token isn't accepted here")),
+            },
         },
     };
+    let evidence = if headers.contains_key(AGENT_DOOR) { Evidence::from(AckVia::AgentLink) } else { evidence };
     let me = state.invites.canonical_id(&party_id);
     // Valid evidence for someone who is no longer on any committee reads as a visitor would: it
     // proves who they were, and the chapter no longer discloses its work to them.
@@ -265,7 +286,7 @@ pub(crate) fn event_view(
         total: items.len(),
     };
     let mut record: Vec<(u64, String)> = vec![(e.index, format!("{} planned it.",
-        first_name(&name_by_id(state, book, &e.planned_by))))];
+        acted_as(&first_name(&name_by_id(state, book, &e.planned_by)), e.via)))];
     for c in &jobs {
         let short = c.title.rsplit(": ").next().unwrap_or(&c.title).to_string();
         for (i, _, line) in job_story(state, book, c) {
