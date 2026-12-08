@@ -19,11 +19,11 @@ This page shows two clients on one hub, and what building the second one taught 
 
 **The second client** is a fork of a chapter site written by a chapter volunteer (MIT-licensed, in its own repository). It was pointed at the hub by adding one adapter and an early return in each public loader:
 
-- about 290 lines across 10 files, 160 of them the adapter and 74 its tests;
+- about 770 lines across 20 files for everything it does today (public pages, sign-in, My chapter), tests and a setup page included;
 - no component changed;
 - with the hub's address unset, the site behaves exactly as before.
 
-In hub mode its home page, event pages and calendar feed show the hub's chapter. Its own sign-in and organizer studio are off, because the hub weighs who is asking.
+In hub mode its home page, event pages and calendar feed show the hub's chapter. A person signs in through the hub's sign-in tool and gets a "My chapter" page: what needs them, what is theirs, what they back up, with buttons that ask the hub. Its own accounts and its organizer studio are off, because the hub weighs who is asking and the studio's screens are not ported onto the contract yet.
 
 ## Try it
 
@@ -52,7 +52,7 @@ Each of these is a gap in the contract, not in the client. They are tracked agai
 | Event ids name words, not records | A front page event's `id` is stable while its title and date are. Edit either and links to it break. | **Closed for listed events:** their `id` is the event's own and never changes. |
 | One fixed time offset | The hub knows an offset from UTC, not a named zone. A client that wants daylight saving has to be told the zone itself. | Named time zones (PRD §7, still "not yet") |
 | No partners or sponsors | The second site shows an event's sponsors. The hub doesn't hold them. | Not planned; stays the site's own, or a later slice |
-| Nobody can sign in from the second site | Its accounts are its own, and the hub does not take a client's word for who someone is. | Built: the sign-in tool (above). Wiring the second site to it is part of the fork (PRD §6). |
+| Nobody can sign in from the second site | Its accounts are its own, and the hub does not take a client's word for who someone is. | **Closed.** The second site signs people in through the hub's sign-in tool, checked end to end. |
 
 ## Signing people in
 

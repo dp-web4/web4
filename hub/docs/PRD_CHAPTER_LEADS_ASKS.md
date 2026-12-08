@@ -393,8 +393,19 @@ A chapter volunteer has prototyped a chapter website: a polished public site, ev
 
 **The hub comes first (dp, 12-07).** Nothing of the volunteer's is touched until §8's slices 1 to 6 are done and a throwaway front end has run on the contract.
 
+**As built (slice 10).** The fork is a private repository (`dp-web4/ai-collective-chapter`, branch `hub-contract`); his repository carries an MIT license since 12-07. With the hub's address set, the fork runs on the contract:
+- **Public pages** (home, event detail, calendar feed) read `GET /app/v1/chapter`. A listed event shows its address and picture.
+- **Sign-in** goes through the hub's tool (§4.7): code with PKCE, no secret, the session kept in httpOnly cookies. The fork's own accounts are off.
+- **My chapter** reads `GET /app/v1/me` and shows what needs the person, what is theirs and what they back up. Its buttons ask the hub (`POST /app/v1/jobs/:id/:act`) and show its answer.
+- **Sign out of every app** ends the session at the hub.
+- With the hub's address unset the fork behaves as before; its own tests for the touched areas pass unchanged.
+
+It adds about 770 lines across 20 files, and changes no component of his.
+
+**Not done: the data layer is not replaced.** His organizer studio (event authoring, needs, partners, budgets, social drafts) and admin area still read his own database, so they are **off** in hub mode. Leads use the hub's own pages or an assistant for that work. Porting those screens onto the contract is the rest of this slice, and it is the larger part: about sixty files call his database directly. It should follow the simplified UI the leads asked for, not reproduce every screen.
+
 **Still open, and not ours alone:**
-- **The license.** The volunteer said he'll add an open-source license (dp suggested MIT or Apache 2.0). Nothing of his is copied before it is in his repository.
+- **The license: done.** The volunteer's repository has carried an MIT license since 2026-12-07. The fork (§6) was made after that; nothing of his was copied before it.
 - **Attribution, and his role in the fork.** Between dp and the volunteer.
 
 ## 7. Not in this slice
@@ -422,7 +433,7 @@ Each slice is one PR or a short stack, with its tests and its review-gate block.
 | 7 | **Citizens, preferences, channels** (§4.4): join, prefs, the carrier's channel interface, the #1012 fix, then Slack | A newcomer joins and confirms; nothing was stored before that; the limits hold. A person who picked Slack gets their nudge there. |
 | 8 | **Front door, recaps, broadcast** (§4.3, §4.5) | A listed event shows on the front page. A citizen who asked for recaps gets the next one on their channel. A broadcast from a link waits for a second lead. |
 | 9 | **The MCP door** (§4.8) | A lead's agent, given an agent link, reads the committee's plan and posts a need. Its attempt to broadcast waits for a person. A hosted assistant connects through the sign-in tool. |
-| 10 | **The fork** (§6) | Its data layer is the contract; its accounts sign in through the hub. |
+| 10 | **The fork** (§6) | Its data layer is the contract; its accounts sign in through the hub. **Partly done:** public pages, sign-in and My chapter run on the contract; the organizer studio is not ported (§6). |
 
 Slices 1 to 3 change nothing a volunteer has to learn. Slice 9 may start read-only after slice 2 if a lead wants their agent to read the chapter sooner.
 
