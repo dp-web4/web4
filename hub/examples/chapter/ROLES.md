@@ -29,9 +29,12 @@ sent in their welcome email and refreshed in each notice or nudge.
 
 - **The link is the login.** Anyone who has it acts as that person. Don't forward it.
 - It **expires after 45 days**. Each new email from the hub carries a fresh one.
-- **One link can't be cancelled on its own.** To cut someone off, a chapter lead removes them from
-  every committee; their page then shows "not on a committee", and every action re-checks their
-  role. The host can also void *every* link at once (everyone then needs a new email).
+- **A person can end their own links.** "Sign out everywhere" on their chapter page ends every
+  chapter link in their email, every app they signed in to and their assistant's link, and hands
+  them a new link on the spot. Use it when a link was forwarded by mistake.
+- **To cut someone else off,** a chapter lead removes them from every committee; their page then
+  shows "not on a committee", and every action re-checks their role. The host can also void
+  *every* link at once (everyone then needs a new email).
 - There's no "resend my link" button. If someone's link has expired and no email is due, the host
   can send them a new one.
 - A page maintainer gets its own link (`/a/…`), valid 30 days. It stops working as soon as it's

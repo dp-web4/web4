@@ -639,11 +639,11 @@ pub(crate) async fn oauth_link(
     let pasted = form.get("link").map(|l| l.trim()).unwrap_or("");
     let token = pasted.rsplit_once("/h/").map_or(pasted, |(_, t)| t).split(['/', '?', '#']).next().unwrap_or("");
     let Ok(Some(key)) = read_link_key(&s.paths.root) else { return link_error_page(LinkError::Invalid) };
-    let party_id = match read_home(&key, token, now) {
+    let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
+    let party_id = match read_home_in(&state, &key, token, now) {
         Ok((party_id, _)) => party_id,
         Err(e) => return link_error_page(e),
     };
-    let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
     consent_page(&s, &state, &load_book(&s).unwrap_or_default(), &p, &id, &party_id, SignInBasis::Link)
 }
 
@@ -825,15 +825,25 @@ pub(crate) async fn void_credentials(s: &RestState, me: &str, via: AckVia, diges
 
 /// `POST /h/:token/signout`: "Sign out of every app", from a person's own chapter page.
 pub(crate) async fn home_signout(State(s): State<RestState>, Path(token): Path<String>) -> axum::response::Response {
-    let claim = match verified_home(&s, &token) {
+    let claim = match verified_home(&s, &token).await {
         Ok(c) => c,
         Err(page) => return page,
     };
     let _serial = COMMITMENT_LOCK.lock().await;
     let me = { let ledger = s.ledger.lock().await; s.projected(&ledger).invites.canonical_id(&claim.party_id) };
     match void_credentials(&s, &me, AckVia::Link, Some(claim.digest.clone())).await {
-        Ok(_) => form_page(StatusCode::OK, "Signed out", &claim.token,
-            "You're signed out of every app. Your email links still work."),
+        Ok(_) => {
+            // The link they came in on is over too. Hand them the new one, here and now: the only
+            // other copy is in the next email the chapter sends them.
+            let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
+            let fresh = mint_home_at(&claim.key, &me, state.chapter.epoch(&me), Utc::now());
+            link_page_response(StatusCode::OK, "Signed out", &format!(
+                "<h1>You're signed out everywhere</h1>\
+                 <p>Every app, every assistant's link and every chapter link in your email has stopped working, \
+                 including the one you just used.</p>\
+                 <p><a href=\"/h/{}\">This is your new chapter page</a>. Bookmark it, or wait for the next email from the chapter.</p>",
+                esc(&fresh)))
+        }
         Err(e) => api_error_page(&claim.token, e),
     }
 }
@@ -1104,13 +1114,21 @@ mod tests {
         let (access, refresh) = (again["access_token"].as_str().unwrap().to_string(), again["refresh_token"].as_str().unwrap().to_string());
         assert!(caller_of(&s, &state, &bearer(&access)).is_ok());
 
-        // Signing out everywhere ends the session and the refresh; the link still works.
+        // Signing out everywhere ends the session, the refresh and the link they held; a link minted after works.
         { let _serial = COMMITMENT_LOCK.lock().await; void_credentials(&s, &yem.party_id, AckVia::Link, None).await.expect("void"); }
         let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
         assert_eq!(caller_of(&s, &state, &bearer(&access)).err().map(|e| e.status), Some(StatusCode::UNAUTHORIZED));
         assert_eq!(oauth_token(State(s.clone()), form(&[("grant_type", "refresh_token"), ("refresh_token", &refresh), ("client_id", &client_id)])).await.status(),
             StatusCode::BAD_REQUEST);
-        assert!(caller_of(&s, &state, &bearer(&link)).is_ok());
+        assert_eq!(caller_of(&s, &state, &bearer(&link)).err().map(|e| e.status), Some(StatusCode::UNAUTHORIZED));
+        let fresh = mint_home_at(&key, &yem.party_id, state.chapter.epoch(&yem.party_id), Utc::now());
+        assert_ne!(fresh, link);
+        assert_eq!(caller_of(&s, &state, &bearer(&fresh)).unwrap().evidence, Some(Evidence::from(AckVia::Link)));
+        // Someone who never signed out keeps exactly the kind of link they always had.
+        assert_eq!(mint_home_at(&key, &nat.party_id, 0, Utc::now()).matches('.').count(), 2);
+        assert!(caller_of(&s, &state, &bearer(&mint_home(&key, &nat.party_id, Utc::now()))).is_ok());
+        // A link can't claim an epoch it wasn't minted in: the epoch is under the MAC.
+        assert!(caller_of(&s, &state, &bearer(&fresh.replacen(".1.", ".2.", 1))).is_err());
 
         // Revoking the client ends every session it holds.
         let nat_access = testing::session_for(&key, &nat.party_id, &client_id, SignInBasis::Email, 0);

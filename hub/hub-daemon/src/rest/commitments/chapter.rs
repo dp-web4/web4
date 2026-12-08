@@ -44,6 +44,8 @@ mod mcp_door;
 pub(crate) use mcp_door::*;
 
 const HOME_LABEL: &[u8] = b"web4-hub chapter home v1\n";
+/// A chapter link minted after its person signed out everywhere: it also names their epoch.
+const HOME_EPOCH_LABEL: &[u8] = b"web4-hub chapter home v2\n";
 const HOME_TTL_DAYS: i64 = 45;
 /// Inbound requests move fast: a day for the owner, a day for the backup, then the leads.
 /// `HUB_CHAPTER_REQUEST_HOURS` changes the day (1 to 720), e.g. to rehearse within an hour.
@@ -280,18 +282,66 @@ fn save_notices(root: &std::path::Path, f: &NoticeFile) -> Result<(), ApiError> 
 // Home links
 // ---------------------------------------------------------------------------------------------
 
+/// A person's chapter page link, for someone who has never signed out everywhere (epoch 0).
+/// This is the link's original form, and what every link mailed before epochs existed is.
+///
+/// Tests only. A handler must mint in the person's current epoch (`home_url`, `mint_home_at`):
+/// a link from this function is dead for anyone who has signed out everywhere.
+#[cfg(test)]
 pub(crate) fn mint_home(key: &[u8; 32], party_id: &str, now: DateTime<Utc>) -> String {
-    mint_token(HOME_LABEL, key, &[party_id], now + chrono::Duration::days(HOME_TTL_DAYS))
+    mint_home_at(key, party_id, 0, now)
 }
 
+/// A person's chapter page link in their current epoch (`PRD_CHAPTER_LEADS_ASKS.md` §4.7). A
+/// link is good only in the epoch it was minted in, so "sign out of every app" ends the links
+/// in a person's email too. Epoch 0 keeps the original one-field form: a person who has never
+/// signed out everywhere has exactly the links they always had.
+pub(crate) fn mint_home_at(key: &[u8; 32], party_id: &str, epoch: u64, now: DateTime<Utc>) -> String {
+    let expires = now + chrono::Duration::days(HOME_TTL_DAYS);
+    if epoch == 0 {
+        mint_token(HOME_LABEL, key, &[party_id], expires)
+    } else {
+        mint_token(HOME_EPOCH_LABEL, key, &[party_id, &epoch.to_string()], expires)
+    }
+}
+
+/// Read a chapter link: the person, the link's digest, and the epoch it was minted in.
+fn read_home_at(key: &[u8; 32], token: &str, now: DateTime<Utc>) -> Result<(String, String, u64), LinkError> {
+    match read_token(HOME_LABEL, key, token, 1, now) {
+        Ok((mut fields, digest)) => Ok((fields.pop().expect("one field"), digest, 0)),
+        Err(LinkError::Expired) => Err(LinkError::Expired),
+        Err(LinkError::Invalid) => {
+            let (f, digest) = read_token(HOME_EPOCH_LABEL, key, token, 2, now)?;
+            let epoch = f[1].parse().map_err(|_| LinkError::Invalid)?;
+            // Epoch 0 has one spelling, the original one.
+            if epoch == 0 {
+                return Err(LinkError::Invalid);
+            }
+            Ok((f[0].clone(), digest, epoch))
+        }
+    }
+}
+
+/// Read a chapter link and check it against the person's current epoch. A link from before the
+/// person last signed out everywhere reads as expired: it was theirs, and it is over.
+pub(crate) fn read_home_in(state: &HubState, key: &[u8; 32], token: &str, now: DateTime<Utc>) -> Result<(String, String), LinkError> {
+    let (party_id, digest, epoch) = read_home_at(key, token, now)?;
+    let me = state.invites.canonical_id(&party_id);
+    if epoch != state.chapter.epoch(&me).max(state.chapter.epoch(&party_id)) {
+        return Err(LinkError::Expired);
+    }
+    Ok((party_id, digest))
+}
+
+/// Read a chapter link without checking its epoch. For tests of the token itself.
+#[cfg(test)]
 fn read_home(key: &[u8; 32], token: &str, now: DateTime<Utc>) -> Result<(String, String), LinkError> {
-    let (mut fields, digest) = read_token(HOME_LABEL, key, token, 1, now)?;
-    Ok((fields.pop().expect("one field"), digest))
+    read_home_at(key, token, now).map(|(p, d, _)| (p, d))
 }
 
-/// The chapter page link for a party, if the hub has a public address.
-pub(crate) fn home_url(base: &str, key: &[u8; 32], party_id: &str, now: DateTime<Utc>) -> String {
-    format!("{base}/h/{}", mint_home(key, party_id, now))
+/// The chapter page link for a party in their current epoch, if the hub has a public address.
+pub(crate) fn home_url(state: &HubState, base: &str, key: &[u8; 32], party_id: &str, now: DateTime<Utc>) -> String {
+    format!("{base}/h/{}", mint_home_at(key, party_id, state.chapter.epoch(&state.invites.canonical_id(party_id)), now))
 }
 
 /// A home token, verified, with its party read as who they are now.
@@ -302,7 +352,7 @@ struct HomeClaim {
     key: [u8; 32],
 }
 
-fn verified_home(s: &RestState, token: &str) -> Result<HomeClaim, axum::response::Response> {
+async fn verified_home(s: &RestState, token: &str) -> Result<HomeClaim, axum::response::Response> {
     let key = match read_link_key(&s.paths.root) {
         Ok(Some(key)) => key,
         Ok(None) => return Err(link_error_page(LinkError::Invalid)),
@@ -312,7 +362,8 @@ fn verified_home(s: &RestState, token: &str) -> Result<HomeClaim, axum::response
                 "<h1>Something went wrong</h1><p>Please try again later.</p>"));
         }
     };
-    let (party_id, digest) = read_home(&key, token, Utc::now()).map_err(link_error_page)?;
+    let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
+    let (party_id, digest) = read_home_in(&state, &key, token, Utc::now()).map_err(link_error_page)?;
     Ok(HomeClaim { token: token.to_string(), party_id, digest, key })
 }
 
@@ -448,7 +499,7 @@ fn job_row(state: &HubState, book: &ContactBook, key: &[u8; 32], party_id: &str,
 /// O: n/a   A: n/a (read)   V: n/a
 /// verdict: PASS
 pub(crate) async fn home_page(State(s): State<RestState>, Path(token): Path<String>) -> axum::response::Response {
-    let claim = match verified_home(&s, &token) {
+    let claim = match verified_home(&s, &token).await {
         Ok(c) => c,
         Err(page) => return page,
     };
@@ -623,8 +674,9 @@ pub(crate) async fn home_page(State(s): State<RestState>, Path(token): Path<Stri
         esc(&mint_prefs(&claim.key, &me, now))));
     html.push_str(&format!("<form method=\"post\" action=\"/h/{}/agent\" class=\"row\"><span class=\"muted\">Want your own \
         AI assistant to read the chapter and do your part?</span><button>Give it a link</button></form>", esc(&claim.token)));
-    html.push_str(&format!("<form method=\"post\" action=\"/h/{}/signout\" class=\"row\"><span class=\"muted\">Signed in to the chapter \
-        from another app or site?</span><button>Sign out of every app</button></form>", esc(&claim.token)));
+    html.push_str(&format!("<form method=\"post\" action=\"/h/{}/signout\" class=\"row\"><span class=\"muted\">Link forwarded by \
+        mistake, or signed in somewhere you shouldn't be? This ends every app, every assistant's link and every chapter link \
+        in your email, and gives you a new one.</span><button>Sign out everywhere</button></form>", esc(&claim.token)));
     html.push_str(&format!("<p class=\"muted\">This page is yours: it comes from your own link, so please don't forward it. \
         <a href=\"/h/{}/leave\">Not for you?</a></p>", esc(&claim.token)));
     link_page_response(StatusCode::OK, &s.hub_name, &html)
@@ -637,7 +689,7 @@ pub(crate) async fn home_page(State(s): State<RestState>, Path(token): Path<Stri
 pub(crate) async fn event_page(
     State(s): State<RestState>, Path((token, event_id)): Path<(String, String)>,
 ) -> axum::response::Response {
-    let claim = match verified_home(&s, &token) {
+    let claim = match verified_home(&s, &token).await {
         Ok(c) => c,
         Err(page) => return page,
     };
@@ -881,7 +933,7 @@ pub(crate) async fn home_plan(
     State(s): State<RestState>, Path(token): Path<String>,
     axum::extract::Form(form): axum::extract::Form<std::collections::HashMap<String, String>>,
 ) -> axum::response::Response {
-    let claim = match verified_home(&s, &token) {
+    let claim = match verified_home(&s, &token).await {
         Ok(c) => c,
         Err(page) => return page,
     };
@@ -909,7 +961,7 @@ pub(crate) async fn home_todo(
     State(s): State<RestState>, Path(token): Path<String>,
     axum::extract::Form(form): axum::extract::Form<std::collections::HashMap<String, String>>,
 ) -> axum::response::Response {
-    let claim = match verified_home(&s, &token) {
+    let claim = match verified_home(&s, &token).await {
         Ok(c) => c,
         Err(page) => return page,
     };
@@ -930,7 +982,7 @@ pub(crate) async fn home_todo(
 pub(crate) async fn home_close_event(
     State(s): State<RestState>, Path((token, event_id)): Path<(String, String)>,
 ) -> axum::response::Response {
-    let claim = match verified_home(&s, &token) {
+    let claim = match verified_home(&s, &token).await {
         Ok(c) => c,
         Err(page) => return page,
     };
@@ -1248,7 +1300,8 @@ pub(crate) async fn admin_home_link(
     let base = link_base().ok_or_else(|| ApiError::bad_request("set HUB_PUBLIC_BASE_URL first"))?;
     let _serial = COMMITMENT_LOCK.lock().await;
     let key = link_key_or_create(&s.paths.root).map_err(ApiError::internal)?;
-    Ok(Json(serde_json::json!({ "link": home_url(&base, &key, &party_id, Utc::now()) })))
+    let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
+    Ok(Json(serde_json::json!({ "link": home_url(&state, &base, &key, &party_id, Utc::now()) })))
 }
 
 #[derive(Deserialize)]
@@ -1360,7 +1413,7 @@ pub(crate) fn due_notices(
 ) -> Vec<serde_json::Value> {
     let mut out = Vec::new();
     let home = |party: &str| match (base, key) {
-        (Some(b), Some(k)) => format!("\n\nYour chapter page: {}", home_url(b, k, party, now)),
+        (Some(b), Some(k)) => format!("\n\nYour chapter page: {}", home_url(state, b, k, party, now)),
         _ => String::new(),
     };
     let mut push = |id: String, p: &PartyRef, subject: String, body: String| {
@@ -1388,7 +1441,7 @@ pub(crate) fn due_notices(
             roles.join(", "),
             match (base, key) {
                 (Some(b), Some(k)) => format!("\n\nNot for you? One click takes you off: {}/leave",
-                    home_url(b, k, &p.party_id, now)),
+                    home_url(state, b, k, &p.party_id, now)),
                 _ => String::new(),
             }));
     }
@@ -1781,7 +1834,7 @@ where
     F: FnOnce(RestState, String) -> Fut,
     Fut: std::future::Future<Output = Result<String, ApiError>>,
 {
-    let claim = match verified_home(&s, &token) {
+    let claim = match verified_home(&s, &token).await {
         Ok(c) => c,
         Err(page) => return page,
     };
@@ -1846,7 +1899,7 @@ pub(crate) async fn home_invite_all(State(s): State<RestState>, Path(token): Pat
 
 /// `GET /h/:token/leave` — the confirm page a welcome links to.
 pub(crate) async fn leave_page(State(s): State<RestState>, Path(token): Path<String>) -> axum::response::Response {
-    if let Err(page) = verified_home(&s, &token) {
+    if let Err(page) = verified_home(&s, &token).await {
         return page;
     }
     link_page_response(StatusCode::OK, "Leave", &format!(
@@ -1857,7 +1910,7 @@ pub(crate) async fn leave_page(State(s): State<RestState>, Path(token): Path<Str
 
 /// `POST /h/:token/leave` — leave the chapter's tool.
 pub(crate) async fn leave_act(State(s): State<RestState>, Path(token): Path<String>) -> axum::response::Response {
-    let claim = match verified_home(&s, &token) {
+    let claim = match verified_home(&s, &token).await {
         Ok(c) => c,
         Err(page) => return page,
     };

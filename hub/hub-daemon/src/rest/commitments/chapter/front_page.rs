@@ -883,7 +883,7 @@ where
     F: FnOnce(RestState, String, String) -> Fut,
     Fut: std::future::Future<Output = Result<String, ApiError>>,
 {
-    let claim = match verified_home(&s, &token) {
+    let claim = match verified_home(&s, &token).await {
         Ok(c) => c,
         Err(page) => return page,
     };
@@ -1010,7 +1010,7 @@ pub(crate) async fn home_proposal_view(
     State(s): State<RestState>, Path((token, proposal_id)): Path<(String, String)>,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
-    let claim = match verified_home(&s, &token) {
+    let claim = match verified_home(&s, &token).await {
         Ok(c) => c,
         Err(page) => return page,
     };

@@ -82,10 +82,10 @@ pub(crate) fn caller_of(s: &RestState, state: &HubState, headers: &axum::http::H
     let key = read_link_key(&s.paths.root).map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::unauthorized("that token isn't accepted here"))?;
     let now = Utc::now();
-    let (party_id, evidence, client_id) = match read_home(&key, token, now) {
+    let (party_id, evidence, client_id) = match read_home_in(state, &key, token, now) {
         Ok((party_id, _digest)) => (party_id, Evidence::from(AckVia::Link), None),
         Err(LinkError::Expired) =>
-            return Err(ApiError::unauthorized("that token has expired; use the link in your latest email")),
+            return Err(ApiError::unauthorized("that link has expired or was signed out; use the link in your latest email")),
         // Not a chapter link: a session, or nothing this hub made.
         Err(LinkError::Invalid) => match read_session(&key, token, SessionKind::Access, now) {
             Ok(sess) => {

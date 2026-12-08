@@ -322,7 +322,7 @@ A hub tool that issues OAuth tokens. It is a way to carry evidence to a client, 
   - leaving a role ends what that role's tokens could do at once, because every call re-reads the role;
   - the operator revokes a client;
   - rotating the link key still voids everything.
-- **Links mailed before this ships** carry no epoch. They keep working until their own expiry (at most 45 days) and are then replaced by ones that do.
+- **Links mailed before this ships** carry no epoch, which is epoch 0. They keep working until their own expiry (at most 45 days), or until their person signs out everywhere.
 - **External sign-in** ("continue with Google", or the forked site's own accounts) is a later basis, `external:<issuer>`, added through this same tool. It is evidence like the others, and law decides what it's worth.
 
 **As built (slice 5):**
@@ -330,7 +330,10 @@ A hub tool that issues OAuth tokens. It is a way to carry evidence to a client, 
 - Two ways to show the hub it's you: a one-time link mailed to the address the chapter holds (basis `email`, 15 minutes, at most three an hour to one address, and the page never says whether an address is known), or pasting your chapter link (basis `link`).
 - Opening the mailed link shows the consent page and issues nothing, so a mail scanner signs nobody in. A consent is used once. The code is good for a minute, is used once, and a failed exchange spends it.
 - **Not built yet:** the browser key as a basis, and the step-up page that goes with it. They need the person's key on a hub page, and arrive together.
-- **Not built yet:** an epoch on mailed chapter links. Signing out everywhere ends every session; the links in a person's email still work until they expire or the link key is rotated. The chapter page says so.
+- **Chapter links carry the epoch too.** A link is good only in the epoch it was minted in, so signing out everywhere ends the links in a person's email as well as their sessions and their assistant's link. The page that confirms it hands them their new link, and every later email carries one.
+  - A person who has never signed out everywhere (epoch 0) keeps exactly the links they always had, in their original form. Nothing mailed before this existed stops working until its person chooses to end it.
+  - A link from an earlier epoch reads as expired, with the usual "use the link in your latest email" page.
+  - Job links (`/c/…`) and preferences links (`/p/…`) are not ended by it: each acts on one job, or one person's own mail settings.
 
 ### 4.8 The MCP door
 
@@ -397,10 +400,11 @@ A chapter volunteer has prototyped a chapter website: a polished public site, ev
 - **Public pages** (home, event detail, calendar feed) read `GET /app/v1/chapter`. A listed event shows its address and picture.
 - **Sign-in** goes through the hub's tool (§4.7): code with PKCE, no secret, the session kept in httpOnly cookies. The fork's own accounts are off.
 - **My chapter** reads `GET /app/v1/me` and shows what needs the person, what is theirs and what they back up. Its buttons ask the hub (`POST /app/v1/jobs/:id/:act`) and show its answer.
+- **The whole chapter** reads `GET /app/v1/committees` and `/events`: every committee's goal, milestones and needs, what is late, and each event's progress, with "I can help" asking the hub. **An event's page** reads `GET /app/v1/events/:id`: every item with its owner, backup, date and state. These are the leads' asks A1 and A2, in the second front end.
 - **Sign out of every app** ends the session at the hub.
 - With the hub's address unset the fork behaves as before; its own tests for the touched areas pass unchanged.
 
-It adds about 770 lines across 20 files, and changes no component of his.
+It adds about 1,000 lines across 22 files, and changes no component of his.
 
 **Not done: the data layer is not replaced.** His organizer studio (event authoring, needs, partners, budgets, social drafts) and admin area still read his own database, so they are **off** in hub mode. Leads use the hub's own pages or an assistant for that work. Porting those screens onto the contract is the rest of this slice, and it is the larger part: about sixty files call his database directly. It should follow the simplified UI the leads asked for, not reproduce every screen.
 
