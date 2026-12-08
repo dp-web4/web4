@@ -518,7 +518,7 @@ pub(crate) const APP_WRITES: [(&str, &str, &str, &str); 15] = [
     ("/app/v1/me/signout", "SignOutEverywhere", "End every session issued for the caller.", ""),
     ("/app/v1/prefs", "SetPrefs", "Change how, and about what, the chapter reaches the caller.", "Prefs"),
     ("/app/v1/join", "Join", "Ask to hear from the chapter. No session needed. Nothing is kept until the address confirms; \
-        the answer is the same whatever happened.", "JoinBody"),
+        the answer is the same whether or not the address is known or waiting.", "JoinBody"),
 ];
 
 /// The schemas of the write bodies and of the answer, for the contract's description.

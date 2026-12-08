@@ -165,9 +165,13 @@ ledger one entry behind. Fixed: the reload now re-reads both and reports the
 verdict.
 
 ```bash
-curl -X POST http://127.0.0.1:8770/v1/admin/reload-law
+# operator plane (loopback, --admin-port, default 8772) -- not the public 8770
+curl -X POST http://127.0.0.1:8772/v1/admin/reload-law
+# with HUB_OPERATOR_AUTH=token, add: -H "X-Operator-Token: <token>"
 # {"reloaded":true,"version":"1.0.0","law_integrity":"ok"}
 ```
+
+Reload-law answers only on the operator plane. On the public port it is a 404.
 
 **Read `law_integrity`, not `reloaded`.** `reloaded: true` only means the file
 parsed. If it says `mismatch`, the hub is still refusing writes.

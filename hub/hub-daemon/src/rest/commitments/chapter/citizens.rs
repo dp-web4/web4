@@ -9,8 +9,15 @@
 //! - **nothing is stored until the address confirms.** A request waits in memory for 48 hours
 //!   and is then dropped. The contact book and the record learn of a person only when they
 //!   press the button in the mail they received;
-//! - **one waiting request per address**, a few per source per hour, and a cap per day;
-//! - **the form answers the same** whether or not the address is already known.
+//! - **one confirmation mail per address while its request waits** (48 hours, or until the
+//!   address confirms): asking again for that address sends nothing and spends no limit. A few
+//!   per source per hour, and a cap per day, spent only by mails to an address with nothing
+//!   waiting;
+//! - **the mail carries nothing the asker typed** but the address it goes to: it greets nobody
+//!   by name;
+//! - **the form answers the same** whether or not the address is already known or waiting. It
+//!   says so when the name or address doesn't read, or a limit is reached: neither says anything
+//!   about the address.
 //!
 //! **Preferences** (which messages, and whether by email at all) live in the operator's
 //! `chapter-prefs.json` (0600), beside the contact book and off the record. The record holds
@@ -147,7 +154,7 @@ fn plausible_address(s: &str) -> Option<String> {
 pub(crate) enum JoinHeld {
     /// The name or the address didn't read.
     Unreadable,
-    /// That address already has a request waiting.
+    /// That address already has a request waiting. Nothing more is sent, and no limit is spent.
     AlreadyWaiting,
     /// Too many from one source in the last hour.
     SourceLimit,
@@ -161,18 +168,26 @@ pub(crate) enum JoinHeld {
 /// surface: join request   act: queue one confirmation mail to an address someone typed
 /// S: low/reversible [construct: one mail; nothing on the record or in the contact book]
 /// R: n/a [construct: the public listener; anyone may ask]
-/// W: n/a [construct: no identity is claimed; the limits are the control: one waiting request per
-///    address, JOINS_PER_SOURCE_PER_HOUR per source, a daily cap the operator sets]
+/// W: n/a [construct: no identity is claimed; the limits are the control: one mail per address while
+///    its request waits, JOINS_PER_SOURCE_PER_HOUR per source, a daily cap the operator sets, spent
+///    only by a mail actually queued]
 /// O: pass [construct: the limits are checked before the request is kept]
 /// A: n/a [construct: nothing is recorded until the address confirms]
 /// V: present [construct: the daily cap; the operator can set it to 0]
 /// verdict: PASS
 pub(crate) fn request_join(state: &HubState, body: &JoinBody, source: &str, now: DateTime<Utc>) -> Result<String, JoinHeld> {
+    request_join_within(state, body, source, now, joins_per_day())
+}
+
+fn request_join_within(state: &HubState, body: &JoinBody, source: &str, now: DateTime<Utc>, per_day: usize)
+    -> Result<String, JoinHeld>
+{
     let (Some(name), Some(address)) = (plain_line(&body.name, MAX_NAME_LEN), plausible_address(&body.address)) else {
         return Err(JoinHeld::Unreadable);
     };
     let mut joins = JOINS.lock().expect("joins");
     joins.retain(|_, j| j.expires > now);
+    // Checked before any limit is spent: a repeat sends nothing, so it costs nothing.
     if joins.values().any(|j| j.address == address) {
         return Err(JoinHeld::AlreadyWaiting);
     }
@@ -185,7 +200,7 @@ pub(crate) fn request_join(state: &HubState, body: &JoinBody, source: &str, now:
         }
         let mut day = JOIN_DAY.lock().expect("day");
         day.retain(|t| *t > now - chrono::Duration::hours(24));
-        if day.len() >= joins_per_day() {
+        if day.len() >= per_day {
             return Err(JoinHeld::DayLimit);
         }
         seen.push(now);
@@ -211,10 +226,11 @@ pub(crate) fn join_notices(hub_name: &str, base: Option<&str>, key: Option<&[u8;
         serde_json::json!({
             "notice_id": format!("join:{id}"), "address": j.address, "for_role": "chapter_leads",
             "subject": format!("Confirm you want to hear from {hub_name}"),
-            "body": format!("Hi {},\n\nSomeone, probably you, asked to hear from {hub_name} at this address.\n\n\
+            // No greeting by name: the name is whatever the asker typed, and this mail goes to an
+            // address nobody has confirmed. It carries only the hub's own words and the link.
+            "body": format!("Hello,\n\nSomeone, probably you, asked to hear from {hub_name} at this address.\n\n\
                 To confirm, open this link and press the button:\n\n  {base}/join/confirm/{token}\n\n\
-                If it wasn't you, do nothing. This request is dropped in {JOIN_TTL_HOURS} hours and nothing is kept.",
-                j.name.split_whitespace().next().unwrap_or("there")),
+                If it wasn't you, do nothing. This request is dropped in {JOIN_TTL_HOURS} hours and nothing is kept."),
         })
     }).collect()
 }
@@ -253,14 +269,35 @@ pub(crate) async fn join_page(State(s): State<RestState>) -> axum::response::Res
 
 /// Where a request came from, for the per-source limit: the forwarding header when the hub sits
 /// behind its tunnel (every request then arrives from this machine), else the peer.
-async fn take_join(s: &RestState, body: JoinBody, source: String) {
+async fn take_join(s: &RestState, body: JoinBody, source: String) -> Result<(), JoinHeld> {
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
-    if let Err(why) = request_join(&state, &body, &source, Utc::now()) {
-        tracing::info!(?why, "a join request was not taken up");
+    match request_join(&state, &body, &source, Utc::now()) {
+        Ok(_) => Ok(()),
+        // The same answer as a new request: a confirmation for this address is already out.
+        Err(JoinHeld::AlreadyWaiting) => Ok(()),
+        Err(why) => {
+            tracing::info!(?why, "a join request was not taken up");
+            Err(why)
+        }
     }
 }
 
-/// `POST /join`: the form. The answer is the same whatever happened.
+/// What the asker is told when a request isn't taken up. None of these depends on the address.
+fn join_held_answer(why: JoinHeld) -> (StatusCode, &'static str, &'static str) {
+    match why {
+        JoinHeld::Unreadable => (StatusCode::BAD_REQUEST, "unreadable",
+            "That name or email address didn't read. A name is one line of up to 80 characters."),
+        JoinHeld::SourceLimit => (StatusCode::TOO_MANY_REQUESTS, "too_many_from_here",
+            "Too many join requests have come from here in the last hour. Please try again later."),
+        JoinHeld::DayLimit => (StatusCode::SERVICE_UNAVAILABLE, "daily_limit",
+            "The chapter has sent as many confirmation emails as it can today. Please try again tomorrow."),
+        // Not a refusal: [`take_join`] answers it as taken up. Here only so the match is whole.
+        JoinHeld::AlreadyWaiting => (StatusCode::ACCEPTED, "check_your_email", "A confirmation email is on its way."),
+    }
+}
+
+/// `POST /join`: the form. A request taken up and a repeat for a waiting address get the same
+/// page; a name or address that doesn't read, or a limit, is said plainly.
 pub(crate) async fn join_post(
     State(s): State<RestState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: axum::http::HeaderMap,
     axum::extract::Form(form): axum::extract::Form<HashMap<String, String>>,
@@ -272,20 +309,30 @@ pub(crate) async fn join_post(
         announcements: on("announcements"), recaps: on("recaps"),
         committees: form.keys().filter_map(|k| k.strip_prefix("committee_")).map(str::to_string).collect(),
     };
-    take_join(&s, body, source_of(&headers, &peer)).await;
-    public_page(StatusCode::OK, "Check your email", JOIN_THANKS)
+    match take_join(&s, body, source_of(&headers, &peer)).await {
+        Ok(()) => public_page(StatusCode::OK, "Check your email", JOIN_THANKS),
+        Err(why) => {
+            let (status, _, said) = join_held_answer(why);
+            public_page(status, "Not sent", &format!("<h1>Not sent</h1><p>{}</p><p><a href=\"/join\">Back to the form</a></p>", esc(said)))
+        }
+    }
 }
 
 /// `POST /app/v1/join`: the same, for a client. It needs no session, and answers the same
-/// whatever happened.
+/// whether or not the address is known or waiting.
 pub(crate) async fn app_join(
     State(s): State<RestState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: axum::http::HeaderMap,
     Json(body): Json<JoinBody>,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
-    take_join(&s, body, source_of(&headers, &peer)).await;
-    (StatusCode::ACCEPTED, [(axum::http::header::CACHE_CONTROL, "no-store")],
-        Json(serde_json::json!({ "result": "check_your_email" }))).into_response()
+    let (status, result) = match take_join(&s, body, source_of(&headers, &peer)).await {
+        Ok(()) => (StatusCode::ACCEPTED, serde_json::json!({ "result": "check_your_email" })),
+        Err(why) => {
+            let (status, result, said) = join_held_answer(why);
+            (status, serde_json::json!({ "result": result, "message": said }))
+        }
+    };
+    (status, [(axum::http::header::CACHE_CONTROL, "no-store")], Json(result)).into_response()
 }
 
 fn read_join(s: &RestState, token: &str, now: DateTime<Utc>) -> Result<(String, [u8; 32]), axum::response::Response> {
@@ -744,7 +791,8 @@ mod tests {
         let mails = join_notices(&s.hub_name, Some("https://hub.example"), Some(&key), now);
         let mail = mails.iter().find(|m| m["address"] == "ada@join.example").expect("ada's mail");
         assert_eq!(mail["for_role"], "chapter_leads");
-        assert!(mail["body"].as_str().unwrap().starts_with("Hi Ada,"));
+        assert!(mail["body"].as_str().unwrap().starts_with("Hello,"));
+        assert!(!mail["body"].as_str().unwrap().contains("Ada"), "the mail carries nothing the asker typed");
         let token = mail["body"].as_str().unwrap().split("/join/confirm/").nth(1).unwrap().split_whitespace().next().unwrap().to_string();
 
         // Opening the link shows a button and joins nobody.
@@ -877,6 +925,72 @@ mod tests {
         // The epoch is under the MAC.
         let (status, _) = text(prefs_page(State(s.clone()), Path(fresh.replacen(".1.", ".2.", 1))).await).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    /// The name is one line of at most MAX_NAME_LEN characters; the form says so when it isn't.
+    #[tokio::test]
+    async fn a_join_name_is_bounded_and_the_form_says_when_it_does_not_read() {
+        let (_dir, s) = fresh_rest_state(None).await;
+        let state = state_of(&s);
+        let now = Utc::now();
+        let at_limit = "N".repeat(MAX_NAME_LEN);
+        assert!(request_join(&state, &join(&at_limit, "bound-at@join.example"), "src-bound", now).is_ok(), "at the limit");
+        assert_eq!(request_join(&state, &join(&"N".repeat(MAX_NAME_LEN + 1), "bound-over@join.example"), "src-bound", now),
+            Err(JoinHeld::Unreadable), "one over");
+        assert_eq!(request_join(&state, &join("Bo\nBcc: x", "bound-ctl@join.example"), "src-bound", now),
+            Err(JoinHeld::Unreadable), "a control character");
+        assert!(join_held_answer(JoinHeld::Unreadable).2.contains(&MAX_NAME_LEN.to_string()), "the page states the real limit");
+
+        // The form and the client are told, and nothing waits.
+        let peer: SocketAddr = "203.0.113.9:1".parse().unwrap();
+        let form: HashMap<String, String> = [("name".to_string(), "N".repeat(MAX_NAME_LEN + 1)),
+            ("address".to_string(), "bound-form@join.example".to_string())].into();
+        let r = join_post(State(s.clone()), ConnectInfo(peer), axum::http::HeaderMap::new(), axum::extract::Form(form)).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        let r = app_join(State(s.clone()), ConnectInfo(peer), axum::http::HeaderMap::new(),
+            Json(join(&"N".repeat(MAX_NAME_LEN + 1), "bound-app@join.example"))).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        let v: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap()).unwrap();
+        assert_eq!(v["result"], "unreadable");
+        assert!(JOINS.lock().unwrap().values().all(|j| !j.address.starts_with("bound-form") && !j.address.starts_with("bound-app")));
+    }
+
+    /// One confirmation mail per address while its request waits: a repeat sends nothing and
+    /// spends no limit; the day cap is answered truthfully.
+    #[tokio::test]
+    async fn an_address_gets_one_confirmation_while_it_waits_and_repeats_spend_no_limit() {
+        let (_dir, s) = fresh_rest_state(None).await;
+        let key = { let _serial = COMMITMENT_LOCK.lock().await; link_key_or_create(&s.paths.root).unwrap() };
+        let state = state_of(&s);
+        let now = Utc::now();
+        let mails_to = |addr: &str, at| join_notices(&s.hub_name, Some("https://hub.example"), Some(&key), at)
+            .into_iter().filter(|m| m["address"] == addr).count();
+
+        let id = request_join(&state, &join("Dee", "dee@dedupe.example"), "src-dedupe", now).expect("taken");
+        assert_eq!(mails_to("dee@dedupe.example", now), 1);
+        // A repeat while it waits, from anywhere: nothing more is sent.
+        assert_eq!(request_join(&state, &join("Dee", "DEE@dedupe.example"), "src-dedupe-2", now), Err(JoinHeld::AlreadyWaiting));
+        assert_eq!(mails_to("dee@dedupe.example", now), 1);
+        // Still nothing more a day later, while the first waits.
+        let later = now + chrono::Duration::hours(24);
+        assert_eq!(request_join(&state, &join("Dee", "dee@dedupe.example"), "src-dedupe-3", later), Err(JoinHeld::AlreadyWaiting));
+        assert_eq!(mails_to("dee@dedupe.example", later), 1);
+
+        // A repeat is held before any limit is spent: with the day cap at zero, and from a source
+        // that has used its hour, it still answers as a repeat, not as a limit.
+        for i in 0..JOINS_PER_SOURCE_PER_HOUR {
+            request_join(&state, &join("Flo", &format!("flo{i}@dedupe.example")), "src-dedupe-full", now).expect("taken");
+        }
+        assert_eq!(request_join_within(&state, &join("Flo", "flo0@dedupe.example"), "src-dedupe-full", now, 0),
+            Err(JoinHeld::AlreadyWaiting));
+        // A new address at the cap is refused, and the answer says why.
+        assert_eq!(request_join_within(&state, &join("Gus", "gus@dedupe.example"), "src-dedupe-4", now, 0), Err(JoinHeld::DayLimit));
+        assert_eq!(join_held_answer(JoinHeld::DayLimit).0, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(join_held_answer(JoinHeld::SourceLimit).0, StatusCode::TOO_MANY_REQUESTS);
+
+        // Once the address confirms, the confirm flow is unchanged and that link is used.
+        { let _serial = COMMITMENT_LOCK.lock().await; confirm_join(&s, &id, now).await.expect("confirm"); }
+        assert_eq!(mails_to("dee@dedupe.example", now), 0);
     }
 
     #[tokio::test]

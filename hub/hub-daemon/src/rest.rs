@@ -148,11 +148,13 @@ pub struct RestState {
     pub constellations: Arc<hub_lib::constellation::ConstellationGate>,
     /// Outstanding OID4VP presentation requests (single-use nonce → request),
     /// minted at `/vp/request`, consumed at `/vp/response`. The hub as relying
-    /// party (EUDI Phase 2, society scale).
-    pub vp_requests: Arc<Mutex<std::collections::HashMap<String, web4_core::oid4vc::PresentationRequest>>>,
+    /// party (EUDI Phase 2, society scale). Each expires after
+    /// [`OID_PENDING_TTL_SECS`]; at most [`MAX_OID_PENDING`] wait at once.
+    pub vp_requests: Arc<Mutex<OidPending<web4_core::oid4vc::PresentationRequest>>>,
     /// Outstanding OID4VCI `c_nonce`s minted at `/nonce`, consumed at
     /// `/credential` (the hub as society-scale *issuer* of membership creds).
-    pub vci_nonces: Arc<Mutex<std::collections::HashSet<String>>>,
+    /// Same expiry and cap as `vp_requests`.
+    pub vci_nonces: Arc<Mutex<OidPending<()>>>,
     /// Rate limiter for the unlock slot (`POST /unlock`). The passphrase is
     /// still required; this caps online guessing (min interval + max
     /// consecutive failures + lockout), since anyone who can reach the unlock
@@ -498,7 +500,7 @@ impl RestState {
             law,
             constellations: Arc::new(hub_lib::constellation::ConstellationGate::new()),
             vp_requests: Arc::new(Mutex::new(std::collections::HashMap::new())),
-            vci_nonces: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            vci_nonces: Arc::new(Mutex::new(std::collections::HashMap::new())),
             unlock_gate: Arc::new(UnlockGate::default_policy()),
             ignition: Arc::new(HeldIgnition::default()),
             tier2_enabled: unlock::tier2_enabled_from_env(),
@@ -651,7 +653,7 @@ impl RestState {
             law,
             constellations: Arc::new(hub_lib::constellation::ConstellationGate::new()),
             vp_requests: Arc::new(Mutex::new(std::collections::HashMap::new())),
-            vci_nonces: Arc::new(Mutex::new(std::collections::HashSet::new())),
+            vci_nonces: Arc::new(Mutex::new(std::collections::HashMap::new())),
             unlock_gate: Arc::new(UnlockGate::default_policy()),
             ignition: Arc::new(HeldIgnition::default()),
             tier2_enabled: unlock::tier2_enabled_from_env(),
@@ -2766,7 +2768,8 @@ pub fn router(state: RestState) -> Router {
         // PAIRED-CHANNELS Sprint D: message relay on a confirmed pair.
         .route("/v1/hubs/:hub_id/pairs/:pair_id/messages",
                post(post_pair_message).get(get_pair_messages))
-        .route("/v1/admin/reload-law", post(reload_law))
+        // `/v1/admin/reload-law` is NOT here: it is an operator act and is served
+        // only by `admin_api_router` on the loopback operator plane (audit SEC-03).
         // Browser access to the contract and the token route: answered only for an origin a
         // registered client names (PRD_CHAPTER_LEADS_ASKS §4.6). Every other path passes untouched.
         .layer(axum::middleware::from_fn_with_state(state.clone(), commitments::app_cors))
@@ -3851,6 +3854,40 @@ async fn read_public_decisions(
 // auth — the member's identity key both authenticates to the hub and signs the
 // credentials it issues, so the hub already holds the verification key.
 
+/// How long a minted OID4VP request or OID4VCI `c_nonce` stays answerable. Twice the 300 s
+/// freshness window the proofs themselves are checked against, so a wallet that mints its
+/// proof at the last moment is still answered.
+pub(crate) const OID_PENDING_TTL_SECS: i64 = 600;
+/// At most this many requests (and, separately, this many nonces) wait at once. Minting is
+/// unauthenticated, so the cap is what bounds the memory; at the cap, expired entries are
+/// dropped first and, if none are, the new one is refused (503) rather than evicting a live one.
+pub(crate) const MAX_OID_PENDING: usize = 10_000;
+/// Bounds on what a caller may put in an OID4VP request it asks the hub to hold.
+const MAX_VP_VCT_LEN: usize = 256;
+const MAX_VP_CLAIMS: usize = 32;
+const MAX_VP_CLAIM_LEN: usize = 128;
+
+/// Single-use pending state keyed by nonce, each entry with its expiry.
+pub type OidPending<V> = std::collections::HashMap<String, (V, DateTime<Utc>)>;
+
+/// Hold a new single-use entry: expired ones go first, and at the cap the new one is refused.
+fn oid_pending_insert<V>(map: &mut OidPending<V>, nonce: String, v: V, now: DateTime<Utc>) -> Result<(), ApiError> {
+    map.retain(|_, (_, expires)| *expires > now);
+    if map.len() >= MAX_OID_PENDING {
+        return Err(ApiError {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            message: "too many requests are waiting; try again in a few minutes".to_string(),
+        });
+    }
+    map.insert(nonce, (v, now + chrono::Duration::seconds(OID_PENDING_TTL_SECS)));
+    Ok(())
+}
+
+/// Consume a single-use entry. An expired one is consumed too, and answers as unknown.
+fn oid_pending_take<V>(map: &mut OidPending<V>, nonce: &str, now: DateTime<Utc>) -> Option<V> {
+    map.remove(nonce).filter(|(_, expires)| *expires > now).map(|(v, _)| v)
+}
+
 #[derive(Deserialize)]
 struct VpRequestBody {
     vct: String,
@@ -3876,6 +3913,14 @@ async fn vp_request(
     if hub_id != s.hub_id {
         return Err(ApiError::not_found(format!("unknown hub {hub_id}")));
     }
+    if body.vct.chars().count() > MAX_VP_VCT_LEN
+        || body.required_claims.len() > MAX_VP_CLAIMS
+        || body.required_claims.iter().any(|c| c.chars().count() > MAX_VP_CLAIM_LEN)
+    {
+        return Err(ApiError::bad_request(format!(
+            "vct is at most {MAX_VP_VCT_LEN} characters, and at most {MAX_VP_CLAIMS} required_claims of {MAX_VP_CLAIM_LEN} each"
+        )));
+    }
     let host = public_host(&headers);
     let client_id = web4_core::did::did_web4(&host, s.hub_id);
     let response_uri = format!("{}/v1/hubs/{}/vp/response", public_origin(&headers), s.hub_id);
@@ -3885,7 +3930,7 @@ async fn vp_request(
     if !claims.is_empty() {
         req = req.requiring(&claims);
     }
-    s.vp_requests.lock().await.insert(nonce, req.clone());
+    oid_pending_insert(&mut *s.vp_requests.lock().await, nonce, req.clone(), Utc::now())?;
     Ok(Json(req))
 }
 
@@ -3901,7 +3946,7 @@ async fn vp_response(
     // Which outstanding request does this answer? Consume it (single-use).
     let nonce = web4_core::oid4vc::unverified_nonce(&resp.vp_token)
         .ok_or_else(|| ApiError::bad_request("presentation missing Key-Binding nonce".to_string()))?;
-    let req = s.vp_requests.lock().await.remove(&nonce)
+    let req = oid_pending_take(&mut *s.vp_requests.lock().await, &nonce, Utc::now())
         .ok_or_else(|| ApiError::unauthorized("unknown or already-used presentation nonce".to_string()))?;
     // Resolve the credential issuer's did:web4 LCT to its pinned member pubkey.
     let iss = web4_core::oid4vc::unverified_issuer(&resp.vp_token)
@@ -3991,7 +4036,7 @@ async fn vci_nonce(
         return Err(ApiError::not_found(format!("unknown hub {hub_id}")));
     }
     let nonce = web4_core::oid4vc::opaque_token(Uuid::new_v4().as_bytes());
-    s.vci_nonces.lock().await.insert(nonce.clone());
+    oid_pending_insert(&mut *s.vci_nonces.lock().await, nonce.clone(), (), Utc::now())?;
     Ok(Json(serde_json::json!({ "c_nonce": nonce })))
 }
 
@@ -4018,7 +4063,7 @@ async fn vci_credential(
     // 1. Consume the c_nonce the proof bound to (single-use).
     let nonce = web4_core::oid4vc::proof_nonce(&req.proof_jwt)
         .ok_or_else(|| ApiError::bad_request("holder proof missing nonce".to_string()))?;
-    if !s.vci_nonces.lock().await.remove(&nonce) {
+    if oid_pending_take(&mut *s.vci_nonces.lock().await, &nonce, Utc::now()).is_none() {
         return Err(ApiError::unauthorized("unknown or already-used c_nonce".to_string()));
     }
 
@@ -6549,6 +6594,10 @@ async fn request_citizenship(
     let pubkey_hex = caller_pubkey_hex.ok_or_else(|| ApiError::bad_request(
         "request_citizenship requires the channel to carry caller_pubkey_hex".to_string(),
     ))?;
+    check_join_text(
+        args.get("name").and_then(|v| v.as_str()),
+        args.get("message").and_then(|v| v.as_str()),
+    )?;
     // Idempotency: collapse repeat applications from the same LCT — already a
     // member, or an already-pending request, short-circuits without queuing a dup.
     match admission_state(s, caller_lct_id).await {
@@ -7037,6 +7086,36 @@ async fn pin_member_key(s: &RestState, member_lct_id: Uuid, pubkey_hex: &str) ->
 /// obvious abuse (a paragraph, or a name that IS the ledger). Titles and post
 /// bodies already carry their own bounds nearby.
 const MAX_MEMBER_NAME_LEN: usize = 64;
+
+/// Upper bound on the free-text note an applicant leaves for the operator. A join request that
+/// escalates is written to the record for good, so what the applicant typed is bounded before
+/// anything is decided.
+const MAX_JOIN_MESSAGE_LEN: usize = 2_000;
+
+/// The applicant-supplied text of a join request (the plaintext `/members/join` and the sealed
+/// channel's `request_citizenship`): the name as a rename would take it, and a bounded note.
+/// Checked before any side effect; a refusal leaves state untouched.
+fn check_join_text(name: Option<&str>, message: Option<&str>) -> Result<(), ApiError> {
+    if let Some(name) = name {
+        let n = name.chars().count();
+        if n > MAX_MEMBER_NAME_LEN {
+            return Err(ApiError::bad_request(format!("name is {n} characters; the maximum is {MAX_MEMBER_NAME_LEN}")));
+        }
+        if name.chars().any(|c| c.is_control()) {
+            return Err(ApiError::bad_request("name must not contain control characters".to_string()));
+        }
+    }
+    if let Some(message) = message {
+        let n = message.chars().count();
+        if n > MAX_JOIN_MESSAGE_LEN {
+            return Err(ApiError::bad_request(format!("message is {n} characters; the maximum is {MAX_JOIN_MESSAGE_LEN}")));
+        }
+        if message.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) {
+            return Err(ApiError::bad_request("message must not contain control characters".to_string()));
+        }
+    }
+    Ok(())
+}
 
 /// Rename a member **through the daemon**: witness `MemberRenamed`, carrying the
 /// previous name so the ledger row reads "X → Y" without a replay. Nothing about
@@ -8410,6 +8489,12 @@ async fn admin_ledger_tail(
 
 pub fn admin_api_router(state: RestState) -> Router {
     Router::new()
+        // Re-reads law and the full ledger under the ledger lock, and activates
+        // whatever law `hub set-law` staged on disk. An operator act: it lives on
+        // the operator plane (loopback + operator auth), never the public one
+        // (audit SEC-03). The `/v1/admin/` path is kept so existing operator
+        // tooling changes only its port.
+        .route("/v1/admin/reload-law", post(reload_law))
         .route("/admin/api/admission-limits", post(admin_set_admission_limits))
         .route("/admin/api/ledger", get(admin_ledger_tail))
         .route("/admin/api/joins", get(admin_list_joins))
@@ -8602,6 +8687,7 @@ async fn submit_join(
             payload.action
         )));
     }
+    check_join_text(payload.name.as_deref(), payload.message.as_deref())?;
     if payload.member_lct_id != envelope.signer_lct_id {
         return Err(ApiError::bad_request(format!(
             "envelope.signer_lct_id ({}) must match payload.member_lct_id ({})",
@@ -15030,6 +15116,105 @@ norms:
         submit_join(State(state.clone()), Path(state.hub_id), Json(env))
             .await
             .expect("join call completes")
+    }
+
+    /// `post_join` with the applicant's own name and note.
+    async fn post_join_text(state: &RestState, name: &str, message: &str) -> Result<axum::response::Response, ApiError> {
+        let kp = KeyPair::generate();
+        let lct = Uuid::new_v4();
+        let challenge = state.nonces.issue(lct, Utc::now());
+        let mut env = hub_lib::envelope::SignedEnvelope {
+            challenge_nonce: challenge.nonce.clone(),
+            payload: serde_json::json!({
+                "action": "member_join_request", "member_lct_id": lct,
+                "member_pubkey_hex": kp.verifying_key().to_hex(), "name": name, "message": message,
+            }),
+            signature: String::new(),
+            signer_lct_id: lct,
+        };
+        let bytes = env.signing_bytes().expect("signing bytes");
+        env.signature = kp.sign(&bytes).to_hex();
+        submit_join(State(state.clone()), Path(state.hub_id), Json(env)).await
+    }
+
+    /// A join request's name and note are bounded on BOTH join surfaces, before anything is
+    /// written: one over is refused and the record is untouched; at the limit is queued.
+    #[tokio::test]
+    async fn join_name_and_message_are_bounded_on_both_join_surfaces() {
+        let (_tmp, state) = fresh_rest_state(None).await; // no law: a join escalates to the record
+        let at_name = "n".repeat(MAX_MEMBER_NAME_LEN);
+        let at_msg = "m".repeat(MAX_JOIN_MESSAGE_LEN);
+        let over: Vec<(String, String, &str)> = vec![
+            ("n".repeat(MAX_MEMBER_NAME_LEN + 1), "hi".into(), "name is"),
+            ("Ok Name".into(), "m".repeat(MAX_JOIN_MESSAGE_LEN + 1), "message is"),
+            ("bad\u{1b}name".into(), "hi".into(), "control"),
+            ("Ok Name".into(), "bad\u{0}note".into(), "control"),
+        ];
+        let before = state.ledger.lock().await.entries().len();
+        for (name, message, expect) in &over {
+            let err = post_join_text(&state, name, message).await.err().expect("refused");
+            assert_eq!(err.status, StatusCode::BAD_REQUEST, "{expect}");
+            assert!(err.message.contains(expect), "{expect}: {}", err.message);
+            let err = request_citizenship(&state, Uuid::new_v4(), Some(KeyPair::generate().verifying_key().to_hex()),
+                &serde_json::json!({ "name": name, "message": message })).await.err().expect("refused");
+            assert_eq!(err.status, StatusCode::BAD_REQUEST, "channel: {expect}");
+        }
+        assert_eq!(state.ledger.lock().await.entries().len(), before, "no refusal reached the record");
+
+        // At the limit (and a note with line breaks): queued on both.
+        let at_msg_lines = format!("{}\n{}", "m".repeat(10), "m".repeat(MAX_JOIN_MESSAGE_LEN - 11));
+        let r = post_join_text(&state, &at_name, &at_msg).await.expect("taken");
+        assert_eq!(r.status(), StatusCode::ACCEPTED);
+        let out = request_citizenship(&state, Uuid::new_v4(), Some(KeyPair::generate().verifying_key().to_hex()),
+            &serde_json::json!({ "name": at_name, "message": at_msg_lines })).await.expect("taken");
+        assert_eq!(out["status"], "pending_review");
+        let queued: Vec<(Option<String>, Option<String>)> = state.ledger.lock().await.entries().iter()
+            .filter_map(|e| match &e.event {
+                HubEvent::MemberJoinRequested { name, message, .. } => Some((name.clone(), message.clone())),
+                _ => None,
+            }).collect();
+        assert_eq!(queued, vec![(Some(at_name.clone()), Some(at_msg)), (Some(at_name), Some(at_msg_lines))]);
+    }
+
+    /// OID4VP requests and OID4VCI nonces expire, and at most MAX_OID_PENDING wait at once:
+    /// expired ones are dropped first, and a live one is never evicted for a new one.
+    #[tokio::test]
+    async fn oid_pending_state_expires_and_is_capped() {
+        let now = Utc::now();
+        let ttl = chrono::Duration::seconds(OID_PENDING_TTL_SECS);
+        let mut m: OidPending<()> = Default::default();
+        oid_pending_insert(&mut m, "a".into(), (), now).unwrap();
+        oid_pending_insert(&mut m, "b".into(), (), now).unwrap();
+        assert_eq!(oid_pending_take(&mut m, "a", now + ttl - chrono::Duration::seconds(1)), Some(()), "inside the window");
+        assert_eq!(oid_pending_take(&mut m, "a", now), None, "single use");
+        assert_eq!(oid_pending_take(&mut m, "b", now + ttl), None, "expired answers as unknown");
+        assert!(m.is_empty(), "and is consumed");
+
+        for i in 0..MAX_OID_PENDING {
+            oid_pending_insert(&mut m, format!("n{i}"), (), now).unwrap();
+        }
+        let err = oid_pending_insert(&mut m, "over".into(), (), now + chrono::Duration::seconds(1)).unwrap_err();
+        assert_eq!(err.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(m.len(), MAX_OID_PENDING, "no live entry was evicted");
+        assert!(m.contains_key("n0"));
+        // Once they expire, room is made from them.
+        oid_pending_insert(&mut m, "later".into(), (), now + ttl + chrono::Duration::seconds(1)).unwrap();
+        assert_eq!(m.len(), 1);
+
+        // The handlers hold their entries with an expiry, and an over-long request is refused.
+        let (_tmp, state) = fresh_rest_state(None).await;
+        vci_nonce(State(state.clone()), Path(state.hub_id)).await.unwrap();
+        let held = state.vci_nonces.lock().await.values().next().unwrap().1;
+        assert!(held > now && held <= Utc::now() + ttl);
+        let ask = |claims: usize, vct: usize| VpRequestBody { vct: "v".repeat(vct), required_claims: vec!["c".into(); claims] };
+        assert!(vp_request(State(state.clone()), Path(state.hub_id), axum::http::HeaderMap::new(),
+            Json(ask(MAX_VP_CLAIMS, MAX_VP_VCT_LEN))).await.is_ok(), "at the limit");
+        for (claims, vct) in [(MAX_VP_CLAIMS + 1, 8), (1, MAX_VP_VCT_LEN + 1)] {
+            let err = vp_request(State(state.clone()), Path(state.hub_id), axum::http::HeaderMap::new(),
+                Json(ask(claims, vct))).await.err().expect("refused");
+            assert_eq!(err.status, StatusCode::BAD_REQUEST);
+        }
+        assert_eq!(state.vp_requests.lock().await.len(), 1);
     }
 
     // ---- F0.2 (R7b): the asserted-asker rule, enforced on BOTH surfaces ----

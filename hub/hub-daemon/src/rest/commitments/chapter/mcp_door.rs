@@ -108,7 +108,7 @@ fn tools() -> Vec<Tool> {
         read("visitor_chapter", Role::Visitor, "The chapter",
             "The public chapter: what it is, upcoming and recent events, committees, what it has written up.", none()),
         write("visitor_join", Role::Visitor, "Ask to hear from the chapter",
-            "Ask to hear from the chapter by email. Nothing is kept until the address confirms; the answer is the same whatever happened.",
+            "Ask to hear from the chapter by email. Nothing is kept until the address confirms; the answer is the same whether or not the address is known or waiting.",
             obj(&["name", "address"], json!({ "name": s(), "address": s(), "announcements": { "type": "boolean" },
                 "recaps": { "type": "boolean" }, "committees": { "type": "array", "items": s() } })), None),
         read("member_me", Role::Member, "Who I act for", "Who the hub takes the caller to be, their roles, what they showed, and what needs them.", none()),
