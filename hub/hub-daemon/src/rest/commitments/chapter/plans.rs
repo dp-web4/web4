@@ -104,12 +104,13 @@ pub(crate) async fn add_milestone(
         backup,
         leads_role: ch::committee_role(&k.committee_id),
         ladder: vec![hours, BACKUP_WINDOW_HOURS],
-        // The date the lead gave. The window above is capped, so a milestone more than a month
-        // off is asked after before its date: its backup hears if a month passes in silence.
-        due_at: Some(by_when),
+        due_at: None,
         recorded_by: s.sovereign_lct_id,
         basis: if owner.party_id == by { Basis::TakenBySelf } else { Basis::NamedByOther },
         group: Some(ch::plan_group(&k.committee_id, &period)),
+        // The date the lead gave. The window above is capped, so a milestone more than a month
+        // off is asked after before its date: its backup hears if a month passes in silence.
+        target_at: Some(by_when),
     }).await?;
     Ok(serde_json::json!({ "job_id": commitment_id, "period": period, "record_index": index }))
 }
@@ -591,6 +592,8 @@ mod tests {
         let (far, near) = (&state.commitments[far["job_id"].as_str().unwrap()], &state.commitments[near["job_id"].as_str().unwrap()]);
         assert_eq!(far.ladder[0], commitments::MAX_WINDOW_HOURS, "the silence window is still capped at a month");
         assert!(near.ladder[0] < commitments::MAX_WINDOW_HOURS);
+        // The date is what the job aims for, not a deadline.
+        assert!(far.due_at.is_none() && near.due_at.is_none() && far.target_at.is_some() && near.target_at.is_some());
 
         let book = load_book(&s).unwrap();
         let now = Utc::now();
@@ -607,6 +610,46 @@ mod tests {
         let v = committee_view(&state, &book, &state.chapter.committees[&partners], &Viewer::Person { party_id: pat.party_id.clone() }, later);
         let far_then = v.people.as_ref().unwrap().milestones.iter().find(|j| j.item.title == "Spring venue signed").unwrap();
         assert!(!far_then.item.late, "a milestone is late when its date passes, not when its window does");
+    }
+
+    /// A milestone's date is not a deadline. When it passes in silence the job climbs its ladder
+    /// to the backup and then the committee's leads, and stays open: a late venue still needs a
+    /// venue. The sweep closes a job as missed only on `due_at`, which a milestone never has.
+    #[tokio::test]
+    async fn a_milestone_past_its_date_climbs_its_ladder_and_is_never_closed_as_missed() {
+        let (_dir, s) = fresh_rest_state(None).await;
+        let (pat, quinn) = (contact(&s, "Pat Partner").await, contact(&s, "Quinn Q").await);
+        let partners = committee(&s, "Partnerships", vec![pat.clone()], vec![quinn.clone()], false).await;
+        let m = {
+            let _serial = COMMITMENT_LOCK.lock().await;
+            add_milestone(&s, &partners, MilestoneBody { title: "Shortlist of venues".into(), date: day(3),
+                owner: quinn.party_id.clone(), backup: pat.party_id.clone() }, &pat.party_id).await.expect("milestone")
+        };
+        let job = m["job_id"].as_str().unwrap().to_string();
+        let date = state_of(&s).commitments[&job].target_at.expect("dated");
+
+        // A day past its date: with the backup, open, and nothing missed.
+        let r = crate::rest::commitments::sweep_once(&s, date + chrono::Duration::days(1)).await.expect("sweep");
+        assert_eq!(r.commitments_missed, 0, "{r:?}");
+        assert!(r.escalated >= 1, "{r:?}");
+        let state = state_of(&s);
+        let c = &state.commitments[&job];
+        assert!(c.is_open() && c.resolved.is_none());
+        assert_eq!(c.queue, commitments::QueuePos::Backup);
+        // A fortnight past: with the leads, still open, still not missed.
+        let r = crate::rest::commitments::sweep_once(&s, date + chrono::Duration::days(14)).await.expect("sweep");
+        assert_eq!(r.commitments_missed, 0, "{r:?}");
+        let state = state_of(&s);
+        let c = &state.commitments[&job];
+        assert!(c.is_open() && c.resolved.is_none());
+        assert_eq!(c.queue, commitments::QueuePos::Leads);
+        // And the committee's page shows it late, on its real date.
+        let book = load_book(&s).unwrap();
+        let v = committee_view(&state, &book, &state.chapter.committees[&partners], &Viewer::Person { party_id: pat.party_id.clone() },
+            date + chrono::Duration::days(14));
+        let people = v.people.as_ref().unwrap();
+        assert_eq!(people.milestones.len(), 1);
+        assert!(people.milestones[0].item.late && people.milestones[0].item.target_at == Some(date));
     }
 
     /// The done-when of slice 3: a lead sets a goal and a milestone; someone outside the

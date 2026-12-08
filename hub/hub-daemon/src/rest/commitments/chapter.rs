@@ -427,12 +427,16 @@ fn job_status(state: &HubState, book: &ContactBook, c: &Commitment) -> String {
     }
 }
 
-/// The date an item aims for: the date recorded on it. A silence window is capped at
-/// [`commitments::MAX_WINDOW_HOURS`], so a date further off than that can't be read back from
-/// the window; a job recorded without a date (an email's job, and every job opened before dates
-/// were recorded) aims for the end of its owner's first window, as before.
+/// The date an item aims for: the one recorded on it (`target_at`). A silence window is capped
+/// at [`commitments::MAX_WINDOW_HOURS`], so a date further off than that can't be read back from
+/// the window; a job recorded without one (an email's job, and every job opened before the date
+/// was recorded) aims for the end of its owner's first window, as before.
+///
+/// This is never `due_at`. A due date means "missed" when it passes, and the sweep closes the
+/// job; a chapter job has none, so a late one stays open and climbs its ladder
+/// (`PRD_CHAPTER_PRODUCT.md` §4).
 fn target_of(c: &Commitment) -> Option<DateTime<Utc>> {
-    c.due_at.or_else(|| c.ladder.first().map(|h| c.opened_at + chrono::Duration::hours(i64::from(*h))))
+    c.target_at.or_else(|| c.ladder.first().map(|h| c.opened_at + chrono::Duration::hours(i64::from(*h))))
 }
 
 pub(crate) fn is_event_item(c: &Commitment) -> bool {
@@ -868,11 +872,12 @@ pub(crate) async fn plan_event(
             backup: item_backup,
             leads_role: ch::committee_role(&item_committee),
             ladder: vec![hours, BACKUP_WINDOW_HOURS],
-            // The step's own date. The window above is capped, so for an event far off it ends first.
-            due_at: Some(target),
+            due_at: None,
             recorded_by: s.sovereign_lct_id,
             basis,
             group: Some(ch::event_group(&event_id)),
+            // The step's own date. The window above is capped, so for an event far off it ends first.
+            target_at: Some(target),
         }).await?;
         opened.push(serde_json::json!({ "commitment_id": commitment_id, "title": label, "entry_index": index }));
     }
@@ -911,6 +916,7 @@ pub(crate) async fn add_todo(
         recorded_by: s.sovereign_lct_id,
         basis: if owner.party_id == by { Basis::TakenBySelf } else { Basis::NamedByOther },
         group: None,
+        target_at: Some(by_when),
     }).await?;
     Ok(serde_json::json!({ "opened": true, "commitment_id": commitment_id, "entry_index": index }))
 }
@@ -1184,6 +1190,7 @@ pub(crate) async fn pass_request(
         recorded_by: s.sovereign_lct_id,
         basis: Basis::NamedByOther,
         group: Some(ch::request_group(&r.request_id)),
+        target_at: None,
     }).await?;
     let index = chapter_witness(s, passed).await?;
     Ok(serde_json::json!({ "passed": true, "to": to.name, "commitment_id": new_id, "entry_index": index }))
@@ -1390,6 +1397,7 @@ pub(crate) async fn intake(s: &RestState, body: IntakeBody) -> Result<serde_json
         recorded_by: s.sovereign_lct_id,
         basis: Basis::NamedByOther,
         group: Some(ch::request_group(&request_id)),
+        target_at: None,
     }).await?;
     let index = chapter_witness(s, HubEvent::RequestReceived {
         request_id: request_id.clone(), commitment_id: commitment_id.clone(),
@@ -2094,9 +2102,11 @@ mod tests {
         // The venue item aims 21 days out: its owner window is about 9 days from now.
         let venue = items.iter().find(|c| c.title.ends_with("Venue and sponsors confirmed")).unwrap();
         assert!((200..=240).contains(&venue.ladder[0]), "venue window {:?}", venue.ladder);
-        // Its date is the end of that window, and is recorded on the job.
+        // Its date is the end of that window, and is recorded on the job as what it aims for,
+        // never as a deadline: a due date would have the sweep close a late step as missed.
         let aims = target_of(venue).expect("dated");
-        assert_eq!(venue.due_at, Some(aims));
+        assert_eq!((venue.target_at, venue.due_at), (Some(aims), None));
+        assert!(items.iter().all(|c| c.due_at.is_none() && c.target_at.is_some()));
         assert!((aims - (venue.opened_at + chrono::Duration::hours(i64::from(venue.ladder[0])))).num_minutes().abs() <= 60);
 
 
