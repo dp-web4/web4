@@ -23,6 +23,21 @@ use hub_lib::chapter::{self as chx, ActProposal};
 use hub_lib::law::{Decision, Operator, R6Request};
 use serde::{Deserialize, Serialize};
 
+/// What the caller showed the hub, and how the hub reads its strength. The rank is the class's
+/// own unless something lowers it: a session a person got by showing only a link is a session,
+/// and ranks as a link (§4.7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Evidence {
+    pub via: AckVia,
+    pub rank: u8,
+}
+
+impl From<AckVia> for Evidence {
+    fn from(via: AckVia) -> Self {
+        Evidence { via, rank: via.evidence_rank() }
+    }
+}
+
 /// What became of an act the hub was asked to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ActOutcome {
@@ -81,17 +96,21 @@ fn law_names_action(law: &hub_lib::law::Law, action: &str) -> bool {
 const FLOOR_NORM: &str = "built-in floor: this needs stronger evidence, or a second person";
 
 /// What the chapter's law says about `event`, done in `role` on evidence `via`.
-pub(crate) async fn evidence_law_says(s: &RestState, role: &str, event: &HubEvent, via: AckVia) -> Result<LawSays, ApiError> {
+pub(crate) async fn evidence_law_says(
+    s: &RestState, role: &str, event: &HubEvent, ev: impl Into<Evidence>,
+) -> Result<LawSays, ApiError> {
+    let ev: Evidence = ev.into();
+    let via = ev.via;
     let action = event.kind();
     let floor_says = || match builtin_floor(action) {
-        Some(min) if via.evidence_rank() < min || via == AckVia::AgentLink => LawSays::Escalate(FLOOR_NORM.to_string()),
+        Some(min) if ev.rank < min || via == AckVia::AgentLink => LawSays::Escalate(FLOOR_NORM.to_string()),
         _ => LawSays::Allow,
     };
     let guard = s.law.read().await;
     let Some(law) = guard.as_ref() else { return Ok(floor_says()) };
     let mut resource = std::collections::BTreeMap::new();
     resource.insert("evidence".to_string(), serde_yaml::Value::String(via.evidence().to_string()));
-    resource.insert("evidence_rank".to_string(), serde_yaml::Value::Number(u64::from(via.evidence_rank()).into()));
+    resource.insert("evidence_rank".to_string(), serde_yaml::Value::Number(u64::from(ev.rank).into()));
     let req = R6Request {
         role: role.to_string(),
         action: action.to_string(),
@@ -154,9 +173,11 @@ fn waiting_act(file: &WaitingFile, sha256: &str) -> Option<HubEvent> {
 /// V: present [construct: escalate: the act waits for a second holder of the role]
 /// verdict: PASS
 pub(crate) async fn governed_act(
-    s: &RestState, role: &str, event: HubEvent, by: &str, via: AckVia, digest: Option<String>,
+    s: &RestState, role: &str, event: HubEvent, by: &str, ev: impl Into<Evidence>, digest: Option<String>,
 ) -> Result<ActOutcome, ApiError> {
-    match evidence_law_says(s, role, &event, via).await? {
+    let ev: Evidence = ev.into();
+    let via = ev.via;
+    match evidence_law_says(s, role, &event, ev).await? {
         LawSays::Allow => Ok(ActOutcome::Recorded { index: chapter_witness(s, event).await? }),
         LawSays::Deny(norm) => Err(ApiError { status: StatusCode::FORBIDDEN,
             message: format!("the chapter's rules don't allow this ({norm})") }),
@@ -182,7 +203,7 @@ pub(crate) async fn governed_act(
                 by: by.to_string(), via, norm: norm.clone(), link_digest: digest,
             }).await?;
             // Could this person do it alone with the key in their own browser?
-            let can_step_up = via.evidence_rank() < AckVia::MemberAct.evidence_rank()
+            let can_step_up = ev.rank < AckVia::MemberAct.evidence_rank()
                 && evidence_law_says(s, role, &event, AckVia::MemberAct).await? == LawSays::Allow;
             Ok(ActOutcome::Waiting { proposal_id, norm, can_step_up })
         }

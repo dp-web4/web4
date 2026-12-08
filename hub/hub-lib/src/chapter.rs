@@ -48,6 +48,38 @@ pub const MAX_GOAL_LEN: usize = 280;
 pub const MAX_NEED_LEN: usize = 200;
 /// Open needs a committee may have at once. A list longer than this stops being read.
 pub const MAX_OPEN_NEEDS: usize = 12;
+pub const MAX_CLIENT_NAME_LEN: usize = 60;
+pub const MAX_CLIENT_URLS: usize = 5;
+
+/// A web origin: a scheme, a host and an optional port, and nothing after. `https` anywhere;
+/// `http` only for this machine, so a front end can be built locally.
+pub fn valid_origin(origin: &str) -> bool {
+    let (scheme, rest) = match origin.split_once("://") {
+        Some(p) => p,
+        None => return false,
+    };
+    if rest.is_empty() || rest.len() > 200 || rest.contains(['/', '?', '#', '@', ' ']) || rest.chars().any(char::is_control) {
+        return false;
+    }
+    let host = rest.rsplit_once(':').filter(|(_, port)| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(rest, |(h, _)| h);
+    match scheme {
+        "https" => !host.is_empty(),
+        "http" => host == "localhost" || host == "127.0.0.1",
+        _ => false,
+    }
+}
+
+/// A redirect address: an origin plus a path, with no fragment. Matched exactly when used.
+pub fn valid_redirect(uri: &str) -> bool {
+    if uri.len() > 300 || uri.contains(['#', ' ']) || uri.chars().any(char::is_control) {
+        return false;
+    }
+    let Some((scheme, rest)) = uri.split_once("://") else { return false };
+    let authority = rest.split(['/', '?']).next().unwrap_or("");
+    valid_origin(&format!("{scheme}://{authority}"))
+}
+
 /// How long an act waits for a second hand before it can no longer be confirmed.
 pub const ACT_PROPOSAL_TTL_DAYS: i64 = 7;
 /// The acts that can wait for a second hand: each carries `proposal_id` and `confirmed_by`.
@@ -244,6 +276,18 @@ impl Need {
     }
 }
 
+/// A front end the operator registered.
+#[derive(Clone, Debug, Serialize)]
+pub struct Client {
+    pub client_id: String,
+    pub name: String,
+    pub redirect_uris: Vec<String>,
+    pub origins: Vec<String>,
+    pub revoked: bool,
+    pub at: DateTime<Utc>,
+    pub index: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActProposalEnd {
@@ -434,6 +478,10 @@ pub struct Chapter {
     pub needs: BTreeMap<String, Need>,
     /// Every act that waited for a second hand, by proposal id.
     pub act_proposals: BTreeMap<String, ActProposal>,
+    /// Every client ever registered, live or revoked, by id.
+    pub clients: BTreeMap<String, Client>,
+    /// Each person's credential epoch. Absent is zero.
+    pub epochs: BTreeMap<String, u64>,
 }
 
 impl Chapter {
@@ -446,6 +494,21 @@ impl Chapter {
     }
 
     /// The request a commitment currently carries, if any.
+    /// A registered client that hasn't been revoked.
+    pub fn live_client(&self, client_id: &str) -> Option<&Client> {
+        self.clients.get(client_id).filter(|c| !c.revoked)
+    }
+
+    /// Whether pages on `origin` may call the contract from a browser: a live client names it.
+    pub fn origin_allowed(&self, origin: &str) -> bool {
+        self.clients.values().any(|c| !c.revoked && c.origins.iter().any(|o| o == origin))
+    }
+
+    /// A person's credential epoch: the number of times they have signed out everywhere.
+    pub fn epoch(&self, party_id: &str) -> u64 {
+        self.epochs.get(party_id).copied().unwrap_or(0)
+    }
+
     /// A committee's plan for a period, if it has set one.
     pub fn plan(&self, committee_id: &str, period: &str) -> Option<&Plan> {
         self.plans.get(&format!("{committee_id}:{period}"))
@@ -606,6 +669,39 @@ pub fn check(chapter: &Chapter, event: &HubEvent) -> Result<(), Refusal> {
         return Err(Refusal::Invalid("a confirmation names the waiting act it confirms".into()));
     }
     match event {
+        HubEvent::ClientRegistered { client_id, name, redirect_uris, origins, .. } => {
+            if client_id.is_empty() {
+                return Err(Refusal::Invalid("a client has an id".into()));
+            }
+            if chapter.clients.contains_key(client_id) {
+                return Err(Refusal::Conflict(format!("client {client_id} already exists")));
+            }
+            plain(name, MAX_CLIENT_NAME_LEN, "the client's name")?;
+            if redirect_uris.is_empty() || redirect_uris.len() > MAX_CLIENT_URLS || origins.len() > MAX_CLIENT_URLS {
+                return Err(Refusal::Invalid(format!("a client has 1 to {MAX_CLIENT_URLS} redirect addresses and at most {MAX_CLIENT_URLS} origins")));
+            }
+            if let Some(bad) = redirect_uris.iter().find(|u| !valid_redirect(u)) {
+                return Err(Refusal::Invalid(format!("{bad} isn't a redirect address: https, or http on this machine, with no fragment")));
+            }
+            if let Some(bad) = origins.iter().find(|o| !valid_origin(o)) {
+                return Err(Refusal::Invalid(format!("{bad} isn't an origin: a scheme, a host and an optional port, nothing after")));
+            }
+            Ok(())
+        }
+        HubEvent::ClientRevoked { client_id, .. } => match chapter.clients.get(client_id) {
+            None => Err(Refusal::Unknown(format!("no client {client_id}"))),
+            Some(c) if c.revoked => Err(Refusal::Conflict("that client is already revoked".into())),
+            Some(_) => Ok(()),
+        },
+        HubEvent::PartyCredentialsVoided { party_id, epoch, by, .. } => {
+            if party_id.is_empty() || by.is_empty() {
+                return Err(Refusal::Invalid("signing out everywhere names the person and who asked".into()));
+            }
+            if *epoch != chapter.epoch(party_id) + 1 {
+                return Err(Refusal::Conflict("that was already done; try again".into()));
+            }
+            Ok(())
+        }
         HubEvent::ChapterActProposed { proposal_id, action, sha256, role, by, norm, .. } => {
             if proposal_id.is_empty() || by.is_empty() || role.is_empty() || norm.is_empty() {
                 return Err(Refusal::Invalid("a waiting act names its id, who asked, in what role, and the norm".into()));
@@ -906,6 +1002,20 @@ pub fn fold(chapter: &mut Chapter, event: &HubEvent, ts: DateTime<Utc>, index: u
         }
     }
     match event {
+        HubEvent::ClientRegistered { client_id, name, redirect_uris, origins, .. } => {
+            chapter.clients.insert(client_id.clone(), Client {
+                client_id: client_id.clone(), name: name.trim().to_string(), redirect_uris: redirect_uris.clone(),
+                origins: origins.clone(), revoked: false, at: ts, index,
+            });
+        }
+        HubEvent::ClientRevoked { client_id, .. } => {
+            if let Some(c) = chapter.clients.get_mut(client_id) {
+                c.revoked = true;
+            }
+        }
+        HubEvent::PartyCredentialsVoided { party_id, epoch, .. } => {
+            chapter.epochs.insert(party_id.clone(), *epoch);
+        }
         HubEvent::ChapterActProposed { proposal_id, action, sha256, role, by, via, norm, .. } => {
             chapter.act_proposals.insert(proposal_id.clone(), ActProposal {
                 proposal_id: proposal_id.clone(), action: action.clone(), sha256: sha256.clone(), role: role.clone(),
@@ -1143,6 +1253,11 @@ pub fn rebind(chapter: &mut Chapter, party_id: &str, member: &str) {
         if p.by == party_id {
             p.by = member.to_string();
         }
+    }
+    // A contact who joins keeps their epoch: sessions issued to the contact stay as they were.
+    if let Some(e) = chapter.epochs.remove(party_id) {
+        let m = chapter.epochs.entry(member.to_string()).or_insert(0);
+        *m = (*m).max(e);
     }
     for p in chapter.act_proposals.values_mut() {
         if p.by == party_id {
@@ -1421,6 +1536,53 @@ mod tests {
         assert!(!AgentLink.is_persons_own() && !Operator.is_persons_own());
         assert_eq!(serde_json::to_string(&AgentLink).unwrap(), "\"agent_link\"");
         assert_eq!(serde_json::to_string(&Session).unwrap(), "\"session\"");
+    }
+
+    #[test]
+    fn a_client_is_registered_with_exact_addresses_and_revoked_once() {
+        let mut c = Chapter::default();
+        let reg = |id: &str, redirects: &[&str], origins: &[&str]| HubEvent::ClientRegistered { client_id: id.into(),
+            name: "Chapter site".into(), redirect_uris: redirects.iter().map(|s| s.to_string()).collect(),
+            origins: origins.iter().map(|s| s.to_string()).collect(), registered_by: Uuid::nil() };
+        for ok in ["https://site.example.org", "https://site.example.org:8443", "http://localhost:3000", "http://127.0.0.1:13000"] {
+            assert!(valid_origin(ok), "{ok}");
+        }
+        for bad in ["http://site.example.org", "https://site.example.org/", "https://a.example/path", "site.example.org",
+            "https://", "ftp://a.example", "https://user@a.example", "https://a.example?x", "*", "null"] {
+            assert!(!valid_origin(bad), "{bad}");
+        }
+        assert!(valid_redirect("https://site.example.org/auth/callback?x=1"));
+        assert!(valid_redirect("http://localhost:3000/cb"));
+        assert!(!valid_redirect("https://site.example.org/cb#frag"));
+        assert!(!valid_redirect("http://evil.example/cb"));
+        assert!(!valid_redirect("javascript:alert(1)"));
+
+        assert!(check(&c, &reg("c1", &[], &[])).is_err(), "a client needs somewhere to send people back to");
+        assert!(check(&c, &reg("c1", &["https://a.example/cb"], &["https://a.example/"])).is_err());
+        fold(&mut c, &reg("c1", &["https://a.example/cb"], &["https://a.example"]), Utc::now(), 1);
+        assert!(check(&c, &reg("c1", &["https://a.example/cb"], &[])).is_err(), "an id is used once");
+        assert!(c.live_client("c1").is_some() && c.origin_allowed("https://a.example"));
+        assert!(!c.origin_allowed("https://b.example") && !c.origin_allowed("https://a.example:444"));
+        let revoke = HubEvent::ClientRevoked { client_id: "c1".into(), revoked_by: Uuid::nil() };
+        fold(&mut c, &revoke, Utc::now(), 2);
+        assert!(c.live_client("c1").is_none() && !c.origin_allowed("https://a.example"));
+        assert!(check(&c, &revoke).is_err());
+    }
+
+    #[test]
+    fn signing_out_everywhere_moves_a_person_s_epoch_one_step() {
+        let mut c = Chapter::default();
+        let void = |epoch: u64| HubEvent::PartyCredentialsVoided { party_id: "p".into(), epoch, by: "p".into(),
+            via: AckVia::Link, link_digest: None };
+        assert_eq!(c.epoch("p"), 0);
+        assert!(check(&c, &void(2)).is_err() && check(&c, &void(0)).is_err());
+        fold(&mut c, &void(1), Utc::now(), 1);
+        assert_eq!(c.epoch("p"), 1);
+        assert!(check(&c, &void(1)).is_err(), "the same step twice is refused, so two clicks are one sign-out");
+        fold(&mut c, &void(2), Utc::now(), 2);
+        assert_eq!((c.epoch("p"), c.epoch("someone-else")), (2, 0));
+        rebind(&mut c, "p", "member");
+        assert_eq!((c.epoch("member"), c.epoch("p")), (2, 0));
     }
 
 }

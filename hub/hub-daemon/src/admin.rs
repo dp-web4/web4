@@ -1463,6 +1463,16 @@ fn event_summary(event: &HubEvent) -> String {
             "✔ need <code>{}</code> closed: {}", html_escape(need_id),
             if *outcome == hub_lib::chapter::NeedOutcome::Filled { "filled" } else { "withdrawn" },
         ),
+        HubEvent::ClientRegistered { client_id, name, redirect_uris, origins, .. } => format!(
+            "🔌 client “{}” <code>{}</code> registered: {} redirect address(es), {} origin(s)",
+            html_escape(name), html_escape(client_id), redirect_uris.len(), origins.len(),
+        ),
+        HubEvent::ClientRevoked { client_id, .. } => format!(
+            "🔌 client <code>{}</code> revoked", html_escape(client_id),
+        ),
+        HubEvent::PartyCredentialsVoided { party_id, epoch, .. } => format!(
+            "🚪 <code>{}</code> signed out everywhere (epoch {})", html_escape(party_id), epoch,
+        ),
         HubEvent::ChapterActProposed { proposal_id, action, by, norm, .. } => format!(
             "⏳ <code>{}</code> by <code>{}</code> waits for a second hand as <code>{}</code> (norm {})",
             html_escape(action), html_escape(by), html_escape(proposal_id), html_escape(norm),

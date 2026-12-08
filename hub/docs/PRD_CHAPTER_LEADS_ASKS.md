@@ -272,6 +272,9 @@ This is what any front end builds against. The hub's own pages move onto it too,
   - `refused`, with a reason in plain words and the field at fault.
 - **Writes take an `Idempotency-Key`.** A repeat with the same key returns the first answer and records nothing new.
 - **Every write runs the same check as the button that does it today:** the law request, then the role re-check under `COMMITMENT_LOCK`, then the record. The app route and the link route call one function.
+  - Built in slice 5: the job answers, planning and closing an event, a committee's goal, milestones and needs, confirm and discard, and signing out everywhere. Not yet: adding one item to an event, listing an event, recaps, broadcasts, preferences and joining; each arrives with its own slice.
+  - A waiting answer is `202`. A refusal carries the HTTP status that says what kind: `401`, `403`, `404`, `409`.
+  - The idempotency key is per person, kept for 24 hours in memory.
 - **Auth is a bearer token** from §4.7, or none. The API never reads a cookie, so a page on another origin can't ride a person's browser session.
   - A person's chapter link token is also accepted as the bearer, and is weighed as what it is: a link (§3.2). That is how the contract works before the sign-in tool exists, and how a link-only person's client keeps working after.
 - **CORS** is answered only for a registered client's origins, and never with credentials allowed.
@@ -298,6 +301,13 @@ A hub tool that issues OAuth tokens. It is a way to carry evidence to a client, 
   - rotating the link key still voids everything.
 - **Links mailed before this ships** carry no epoch. They keep working until their own expiry (at most 45 days) and are then replaced by ones that do.
 - **External sign-in** ("continue with Google", or the forked site's own accounts) is a later basis, `external:<issuer>`, added through this same tool. It is evidence like the others, and law decides what it's worth.
+
+**As built (slice 5):**
+- Routes: `GET /oauth/authorize`, `POST /oauth/token`, and `GET /.well-known/oauth-authorization-server` to find them.
+- Two ways to show the hub it's you: a one-time link mailed to the address the chapter holds (basis `email`, 15 minutes, at most three an hour to one address, and the page never says whether an address is known), or pasting your chapter link (basis `link`).
+- Opening the mailed link shows the consent page and issues nothing, so a mail scanner signs nobody in. A consent is used once. The code is good for a minute, is used once, and a failed exchange spends it.
+- **Not built yet:** the browser key as a basis, and the step-up page that goes with it. They need the person's key on a hub page, and arrive together.
+- **Not built yet:** an epoch on mailed chapter links. Signing out everywhere ends every session; the links in a person's email still work until they expire or the link key is rotated. The chapter page says so.
 
 ### 4.8 The MCP door
 

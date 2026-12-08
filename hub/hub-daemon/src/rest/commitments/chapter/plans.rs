@@ -45,14 +45,16 @@ fn lead_of_committee<'a>(state: &'a HubState, committee_id: &str, me: &str) -> R
 /// V: n/a (reversible)
 /// verdict: PASS
 pub(crate) async fn set_plan(
-    s: &RestState, committee_id: &str, period: &str, goal: &str, by: &str, via: AckVia, digest: Option<String>,
+    s: &RestState, committee_id: &str, period: &str, goal: &str, by: &str, via: impl Into<Evidence>, digest: Option<String>,
 ) -> Result<ActOutcome, ApiError> {
+    let ev: Evidence = via.into();
+    let via = ev.via;
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
     let k = lead_of_committee(&state, committee_id, by)?;
     governed_act(s, LEAD_ROLE, HubEvent::CommitteePlanSet {
         committee_id: k.committee_id.clone(), period: period.trim().to_string(), goal: goal.trim().to_string(),
         by: by.to_string(), via, link_digest: digest.clone(), proposal_id: None, confirmed_by: None, confirmed_via: None,
-    }, by, via, digest).await
+    }, by, ev, digest).await
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -119,15 +121,17 @@ pub(crate) async fn add_milestone(
 /// V: n/a
 /// verdict: PASS
 pub(crate) async fn post_need(
-    s: &RestState, committee_id: &str, text: &str, public: bool, by: &str, via: AckVia, digest: Option<String>,
+    s: &RestState, committee_id: &str, text: &str, public: bool, by: &str, via: impl Into<Evidence>, digest: Option<String>,
 ) -> Result<(String, ActOutcome), ApiError> {
+    let ev: Evidence = via.into();
+    let via = ev.via;
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
     let k = lead_of_committee(&state, committee_id, by)?;
     let need_id = ch::new_id();
     let outcome = governed_act(s, LEAD_ROLE, HubEvent::CommitteeNeedPosted {
         need_id: need_id.clone(), committee_id: k.committee_id.clone(), text: text.trim().to_string(), public,
         by: by.to_string(), via, link_digest: digest.clone(), proposal_id: None, confirmed_by: None, confirmed_via: None,
-    }, by, via, digest).await?;
+    }, by, ev, digest).await?;
     Ok((need_id, outcome))
 }
 
@@ -140,15 +144,17 @@ pub(crate) async fn post_need(
 /// A: pass [construct: by, via, digest on the entry]   V: n/a
 /// verdict: PASS
 pub(crate) async fn offer_need(
-    s: &RestState, need_id: &str, by: &str, via: AckVia, digest: Option<String>,
+    s: &RestState, need_id: &str, by: &str, via: impl Into<Evidence>, digest: Option<String>,
 ) -> Result<ActOutcome, ApiError> {
+    let ev: Evidence = via.into();
+    let via = ev.via;
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
     if !knows(&state, by) {
         return Err(ApiError { status: StatusCode::FORBIDDEN, message: "only someone in the chapter can offer here".into() });
     }
     governed_act(s, PERSON_ROLE, HubEvent::CommitteeNeedOffered {
         need_id: need_id.to_string(), by: by.to_string(), via, link_digest: digest.clone(),
-    }, by, via, digest).await
+    }, by, ev, digest).await
 }
 
 /// Close a need: filled, or withdrawn.
@@ -159,15 +165,17 @@ pub(crate) async fn offer_need(
 /// O: pass [construct: ch::check: it exists and is open]   A: pass   V: n/a
 /// verdict: PASS
 pub(crate) async fn close_need(
-    s: &RestState, need_id: &str, outcome: NeedOutcome, by: &str, via: AckVia, digest: Option<String>,
+    s: &RestState, need_id: &str, outcome: NeedOutcome, by: &str, via: impl Into<Evidence>, digest: Option<String>,
 ) -> Result<ActOutcome, ApiError> {
+    let ev: Evidence = via.into();
+    let via = ev.via;
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
     let need = state.chapter.needs.get(need_id).ok_or_else(|| ApiError::not_found("that need isn't here"))?;
     lead_of_committee(&state, &need.committee_id, by)?;
     governed_act(s, LEAD_ROLE, HubEvent::CommitteeNeedClosed {
         need_id: need_id.to_string(), outcome, by: by.to_string(), via, link_digest: digest.clone(),
         proposal_id: None, confirmed_by: None, confirmed_via: None,
-    }, by, via, digest).await
+    }, by, ev, digest).await
 }
 
 // ---------------------------------------------------------------------------------------------

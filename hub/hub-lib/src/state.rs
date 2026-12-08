@@ -1666,6 +1666,9 @@ impl HubState {
             | HubEvent::CommitteeNeedClosed { .. }
             | HubEvent::ChapterActProposed { .. }
             | HubEvent::ChapterActDiscarded { .. }
+            | HubEvent::ClientRegistered { .. }
+            | HubEvent::ClientRevoked { .. }
+            | HubEvent::PartyCredentialsVoided { .. }
             | HubEvent::ChapterMaintainerAppointed { .. }
             | HubEvent::ChapterMaintainerRevoked { .. }
             | HubEvent::ChapterPageSet { .. }

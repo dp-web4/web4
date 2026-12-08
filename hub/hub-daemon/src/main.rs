@@ -3515,6 +3515,13 @@ mod tests {
             // form, is driven end-to-end through ask_agent by the tests in
             // rest/commitments/chapter/front_page/page_agent.rs.
             "/a/:token/page",
+            // The client contract's writes (PRD_CHAPTER_LEADS_ASKS §4.6): JSON bodies, driven
+            // end-to-end by the tests in rest/commitments/chapter/app_writes.rs.
+            "/app/v1/committees/:id/milestones",
+            "/app/v1/committees/:id/needs",
+            "/app/v1/committees/:id/plan",
+            "/app/v1/events",
+            "/app/v1/needs/:need_id/close",
             "/g/:token",
             "/h/:token/agent/ask",
             "/h/:token/committees/add",
@@ -3533,6 +3540,13 @@ mod tests {
             // rest/commitments/me.rs.
             "/me/act",
             "/me/session",
+            // The sign-in tool (PRD_CHAPTER_LEADS_ASKS §4.7): form bodies, driven end-to-end by the
+            // tests in rest/commitments/chapter/signin.rs.
+            // (`/oauth/authorize` takes a query naming a registered client; without one it answers 400.)
+            "/oauth/authorize",
+            "/oauth/authorize/:id/link",
+            "/oauth/authorize/:id/mail",
+            "/oauth/token",
             "/v1/auth/challenge",
             "/v1/hubs/:hub_id/channel",
             "/v1/hubs/:hub_id/constellation/enroll",

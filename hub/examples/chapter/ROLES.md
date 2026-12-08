@@ -51,6 +51,8 @@ sent in their welcome email and refreshed in each notice or nudge.
 | Hand off a job | The job's owner, or a lead | Yes |
 | Pass an email to another committee | The job's owner or backup, or a lead | Yes |
 | Leave | Anyone, except the last chapter lead | Yes (their contact entry is erased) |
+| Sign in to another site or app through the hub; sign out of every app | Anyone in the chapter, for themselves | Signing out: yes. Signing in: no, until they act. |
+| Confirm or discard something waiting for a second lead | Another lead of the same committee, or a chapter lead. Never the person who asked. | Yes |
 | Appoint or stop a page maintainer | Chapter lead (any chapter lead can stop any assistant) | Yes |
 | Ask the chapter assistant for a change | Chapter lead, up to 30 asks a day | Yes |
 | Publish or discard a draft | Chapter lead | Yes |
@@ -73,6 +75,7 @@ These have no button on a chapter page today. A chapter lead asks the host.
 - Change the hub's law, for example whether a page maintainer's changes wait for a co-lead.
 - Ledger roles, the council, the charter, keyed members and `/j/` invites.
 - Run the hub's helpers: nudges, email intake and the chapter assistant.
+- Register or revoke a **client**: another site or app that may sign people in through the hub and call it from a browser. See [`CLIENTS.md`](CLIENTS.md).
 
 **How the host does it:** through the operator plane, `127.0.0.1:8782`, on the hub's own machine.
 It refuses every request that doesn't come from that machine, and on a public hub every request
