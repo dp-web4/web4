@@ -495,7 +495,6 @@ impl Chapter {
         self.live_committees().find(|c| c.inbox)
     }
 
-    /// The request a commitment currently carries, if any.
     /// A registered client that hasn't been revoked.
     pub fn live_client(&self, client_id: &str) -> Option<&Client> {
         self.clients.get(client_id).filter(|c| !c.revoked)
@@ -524,6 +523,7 @@ impl Chapter {
         v.into_iter()
     }
 
+    /// The request a commitment currently carries, if any.
     pub fn request_of_commitment(&self, commitment_id: &str) -> Option<&Request> {
         self.requests.values().find(|r| r.commitment_id == commitment_id)
     }
@@ -929,7 +929,10 @@ pub fn check(chapter: &Chapter, event: &HubEvent) -> Result<(), Refusal> {
                 None => Err(Refusal::Unknown(format!("no need {need_id}"))),
                 Some(n) if !n.is_open() => Err(Refusal::Conflict("that need is closed".into())),
                 Some(n) if n.offers.iter().any(|o| o.by == *by) => Err(Refusal::Conflict("you already offered".into())),
-                Some(_) => Ok(()),
+                // A retired committee has no leads to hear an offer: refuse it, so nobody is thanked
+                // for an offer that reaches no one (review of web4 PR 1030).
+                Some(n) => live_committee(chapter, &n.committee_id).map(|_| ())
+                    .map_err(|_| Refusal::Conflict("that committee has been retired, so nobody would hear the offer".into())),
             }
         }
         HubEvent::CommitteeNeedClosed { need_id, by, .. } => {
@@ -1495,6 +1498,11 @@ mod tests {
         assert!(check(&c, &offer("n1", "mem")).is_err(), "one offer per person");
         fold(&mut c, &offer("n1", "other"), Utc::now(), 4);
         assert_eq!(c.needs["n1"].offers.len(), 2);
+        // Once the committee is retired, an offer would reach nobody, so it is refused.
+        let mut retired = c.clone();
+        fold(&mut retired, &HubEvent::CommitteeSet { committee_id: "k1".into(), name: "Events".into(), purpose: String::new(),
+            leads: vec![party("lead")], members: vec![], inbox: false, retired: true, set_by: Uuid::nil() }, Utc::now(), 9);
+        assert!(check(&retired, &offer("n1", "third")).is_err());
         assert_eq!(c.open_needs("k1").count(), 1);
         fold(&mut c, &close("n1"), Utc::now(), 5);
         assert!(check(&c, &close("n1")).is_err());
