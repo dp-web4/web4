@@ -345,6 +345,8 @@ pub enum BroadcastKind {
     Announcement,
     /// A published recap, to people who asked for recaps.
     Recap,
+    /// New details for an event that was already announced, to the people announcements go to.
+    Correction,
 }
 
 /// A public part of an event, by the digest of its words: its listing, or its recap.
@@ -752,9 +754,26 @@ pub fn check(chapter: &Chapter, event: &HubEvent) -> Result<(), Refusal> {
         HubEvent::ChapterBroadcastSent { broadcast_id, broadcast_kind: kind, event_id, content_sha256, by, .. } => {
             let e = chapter.events.get(event_id).ok_or_else(|| Refusal::Unknown(format!("no event {event_id}")))?;
             let current = match kind {
-                BroadcastKind::Announcement => e.listing.as_ref(),
+                BroadcastKind::Announcement | BroadcastKind::Correction => e.listing.as_ref(),
                 BroadcastKind::Recap => e.recap.as_ref(),
             }.map(|p| p.sha256.as_str());
+            if *kind == BroadcastKind::Correction {
+                // A correction follows an announcement, and says something the list hasn't been sent.
+                let sent: Vec<&Broadcast> = chapter.broadcasts.values()
+                    .filter(|b| b.event_id == *event_id && b.kind != BroadcastKind::Recap).collect();
+                if !sent.iter().any(|b| b.kind == BroadcastKind::Announcement) {
+                    return Err(Refusal::Conflict(format!("{} hasn't been announced, so there is nothing to correct", e.title)));
+                }
+                if e.listing.is_none() || e.closed.is_some() {
+                    return Err(Refusal::Conflict(format!("{} isn't on the front page", e.title)));
+                }
+                if sent.iter().any(|b| b.content_sha256 == *content_sha256) {
+                    return Err(Refusal::Conflict(format!("those details for {} were already sent", e.title)));
+                }
+                return if current == Some(content_sha256.as_str()) { Ok(()) } else {
+                    Err(Refusal::Conflict(format!("what {} shows has changed since this was asked; send it again", e.title)))
+                };
+            }
             if broadcast_id.is_empty() || by.is_empty() {
                 return Err(Refusal::Invalid("a broadcast has an id and names who sent it".into()));
             }
@@ -1814,6 +1833,19 @@ mod tests {
         assert!(check(&c, &cast("b2", BroadcastKind::Announcement)).is_err(), "an announcement is sent once");
         assert!(check(&c, &cast("b2", BroadcastKind::Recap)).is_err(), "no recap to send yet");
 
+        // A correction: only after an announcement, only for words the list hasn't been sent.
+        let correct = |id: &str, sha: &str| HubEvent::ChapterBroadcastSent { broadcast_id: id.into(), broadcast_kind: BroadcastKind::Correction,
+            event_id: "e1".into(), content_sha256: sha.into(), audience_count: 3, by: "lead".into(), via: AckVia::MemberAct,
+            link_digest: None, proposal_id: None, confirmed_by: None, confirmed_via: None };
+        let sha2 = format!("sha256:{}", "c".repeat(64));
+        assert!(check(&c, &correct("c1", &sha)).is_err(), "the announced words are not a correction");
+        assert!(check(&c, &correct("c1", &sha2)).is_err(), "not what the event shows");
+        fold(&mut c, &list(true, Some(&sha2)), Utc::now(), 40);
+        assert!(check(&c, &correct("c1", &sha2)).is_ok());
+        fold(&mut c, &correct("c1", &sha2), Utc::now(), 41);
+        assert!(check(&c, &correct("c2", &sha2)).is_err(), "the same correction isn't sent twice");
+        fold(&mut c, &list(true, Some(&sha)), Utc::now(), 42);
+        assert!(check(&c, &correct("c3", &sha)).is_err(), "back to the announced words: they were sent");
         fold(&mut c, &list(false, None), Utc::now(), 5);
         assert!(c.events["e1"].listing.is_none());
         fold(&mut c, &HubEvent::ChapterEventClosed { event_id: "e1".into(), by: "lead".into(), via: AckVia::Link, link_digest: None,
@@ -1821,7 +1853,7 @@ mod tests {
         assert!(check(&c, &list(true, Some(&sha))).is_err(), "an event that is over isn't listed as coming");
         fold(&mut c, &recap(true, Some(&sha)), Utc::now(), 7);
         fold(&mut c, &cast("b2", BroadcastKind::Recap), Utc::now(), 8);
-        assert_eq!(c.broadcasts.len(), 2);
+        assert_eq!(c.broadcasts.len(), 3, "the announcement, its correction and the recap");
         fold(&mut c, &recap(false, None), Utc::now(), 9);
         assert!(c.events["e1"].recap.is_none());
         // A broadcast can wait for a second hand.

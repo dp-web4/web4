@@ -356,7 +356,11 @@ fn act_summary(state: &HubState, event: &HubEvent) -> String {
         HubEvent::ChapterBroadcastSent { event_id, broadcast_kind, audience_count, .. } => {
             let title = state.chapter.events.get(event_id).map(|e| e.title.as_str()).unwrap_or("an event");
             format!("Send the {} for {title} to {audience_count} {}",
-                if *broadcast_kind == chx::BroadcastKind::Recap { "recap" } else { "announcement" },
+                match broadcast_kind {
+                    chx::BroadcastKind::Recap => "recap",
+                    chx::BroadcastKind::Announcement => "announcement",
+                    chx::BroadcastKind::Correction => "new details",
+                },
                 if *audience_count == 1 { "person" } else { "people" })
         }
         other => other.kind().replace('_', " "),

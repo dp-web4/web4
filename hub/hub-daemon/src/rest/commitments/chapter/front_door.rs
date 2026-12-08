@@ -234,7 +234,8 @@ pub(crate) async fn unpublish_recap(s: &RestState, event_id: &str, by: &str, via
 
 fn kind_of(kind: BroadcastKind) -> MessageKind {
     match kind {
-        BroadcastKind::Announcement => MessageKind::Announcement,
+        // A correction goes to the people an announcement goes to.
+        BroadcastKind::Announcement | BroadcastKind::Correction => MessageKind::Announcement,
         BroadcastKind::Recap => MessageKind::Recap,
     }
 }
@@ -264,7 +265,7 @@ pub(crate) async fn send_broadcast(
     if !leads_it {
         return Err(ApiError { status: StatusCode::FORBIDDEN, message: "only a lead can send to the chapter's list".into() });
     }
-    if kind == BroadcastKind::Announcement && e.starts_at <= Utc::now() {
+    if kind != BroadcastKind::Recap && e.starts_at <= Utc::now() {
         return Err(ApiError::conflict(format!("{} has already started: there's nothing left to announce", e.title)));
     }
     let book = load_book(s)?;
@@ -272,7 +273,7 @@ pub(crate) async fn send_broadcast(
     let audience_count = audience(&state, &book, &prefs, kind_of(kind), &e.committee_id).len() as u32;
     // The words this sends, by digest. They are part of the act: a second lead confirms these.
     let content_sha256 = match kind {
-        BroadcastKind::Announcement => e.listing.as_ref(),
+        BroadcastKind::Announcement | BroadcastKind::Correction => e.listing.as_ref(),
         BroadcastKind::Recap => e.recap.as_ref(),
     }.map(|p| p.sha256.clone()).unwrap_or_default();
     let broadcast_id = ch::new_id();
@@ -310,14 +311,14 @@ pub(crate) fn broadcast_notices(
     for b in recent {
         let Some(e) = state.chapter.events.get(&b.event_id) else { continue };
         let shown = match b.kind {
-            BroadcastKind::Announcement => e.listing.as_ref(),
+            BroadcastKind::Announcement | BroadcastKind::Correction => e.listing.as_ref(),
             BroadcastKind::Recap => e.recap.as_ref(),
         }.map(|p| p.sha256.as_str());
-        if shown != Some(b.content_sha256.as_str()) || (b.kind == BroadcastKind::Announcement && e.starts_at <= now) {
+        if shown != Some(b.content_sha256.as_str()) || (b.kind != BroadcastKind::Recap && e.starts_at <= now) {
             continue;
         }
         let (subject, text) = match b.kind {
-            BroadcastKind::Announcement => {
+            BroadcastKind::Announcement | BroadcastKind::Correction => {
                 let Some(d) = listing_of(&file, e) else { continue };
                 let mut t = format!("{}\n{}", e.title, local_time(e.starts_at));
                 for line in [&d.place, &d.address] {
@@ -331,7 +332,12 @@ pub(crate) fn broadcast_notices(
                 if !d.url.is_empty() {
                     t.push_str(&format!("\n\nDetails and sign-up: {}", d.url));
                 }
-                (format!("{}: {}", s.hub_name, e.title), t)
+                if b.kind == BroadcastKind::Correction {
+                    (format!("{}: new details for {}", s.hub_name, e.title),
+                        format!("The details for this event have changed. These are the current ones.\n\n{t}"))
+                } else {
+                    (format!("{}: {}", s.hub_name, e.title), t)
+                }
             }
             BroadcastKind::Recap => {
                 let Some(r) = recap_of(&file, e) else { continue };
@@ -438,16 +444,32 @@ pub(crate) fn event_controls(state: &HubState, book: &ContactBook, file: &FrontF
             // An edit after sending stops the rest of the deliveries (broadcast_notices). Say so:
             // otherwise a lead who fixes a typo never learns the mail stopped.
             let shown = match kind {
-                BroadcastKind::Announcement => e.listing.as_ref(),
+                BroadcastKind::Announcement | BroadcastKind::Correction => e.listing.as_ref(),
                 BroadcastKind::Recap => e.recap.as_ref(),
             }.map(|p| p.sha256.as_str());
             let stopped = state.chapter.broadcasts.values()
                 .any(|b| b.event_id == e.event_id && b.kind == kind && shown != Some(b.content_sha256.as_str()));
             if stopped {
+                // For an announcement there is a way to send the new words: a correction, unless
+                // these very details were already sent as one.
+                let corrected = kind == BroadcastKind::Announcement && state.chapter.broadcasts.values()
+                    .any(|b| b.event_id == e.event_id && b.kind == BroadcastKind::Correction && shown == Some(b.content_sha256.as_str()));
+                if corrected {
+                    return "<p class=\"ok\">The announcement and the new details were sent to the chapter's list.</p>".to_string();
+                }
+                let again = if kind == BroadcastKind::Announcement && leads_it && e.starts_at > Utc::now() {
+                    let n = count(kind);
+                    format!("<form method=\"post\" action=\"/h/{t}/e/{id}/broadcast\"><input type=\"hidden\" name=\"kind\" value=\"correction\">\
+                        <button>Send the new details to {n} {}</button></form>\
+                        <p class=\"muted\">It says the details changed and gives the current ones. It can't be unsent, \
+                        and may need a second lead to confirm it.</p>", if n == 1 { "person" } else { "people" })
+                } else {
+                    "<p class=\"muted\">Nobody is mailed the new ones: tell people another way, or put the details back as \
+                     they were and it carries on.</p>".to_string()
+                };
                 return format!("<p class=\"ok\">The {what} was sent to the chapter's list.</p>\
                     <p class=\"muted\">It stopped going out when the details changed. People who already got it have the \
-                    earlier words. Nobody is mailed the new ones: tell people another way, or put the details back as \
-                    they were and it carries on.</p>");
+                    earlier words.</p>{again}");
             }
             return format!("<p class=\"ok\">The {what} was sent to the chapter's list.</p>");
         }
@@ -581,7 +603,11 @@ pub(crate) async fn home_event_broadcast(
     State(s): State<RestState>, Path((token, event_id)): Path<(String, String)>, axum::extract::Form(form): Form,
 ) -> axum::response::Response {
     event_form(s, token, event_id, |s, me, id, digest| async move {
-        let kind = if form.get("kind").map(String::as_str) == Some("recap") { BroadcastKind::Recap } else { BroadcastKind::Announcement };
+        let kind = match form.get("kind").map(String::as_str) {
+            Some("recap") => BroadcastKind::Recap,
+            Some("correction") => BroadcastKind::Correction,
+            _ => BroadcastKind::Announcement,
+        };
         let (_, out) = send_broadcast(&s, &id, kind, &me, AckVia::Link, Some(digest)).await?;
         Ok(out.words("Sent. It goes out with the next round of mail."))
     }).await
@@ -721,9 +747,32 @@ mod tests {
         let controls = |s: &RestState| event_controls(&state_of(s), &book, &load_front(&s.paths.root).unwrap(),
             &load_prefs(&s.paths.root).unwrap(), "tok", &event_id, &pat.party_id);
         assert!(controls(&s).contains("stopped going out when the details changed"));
+        assert!(controls(&s).contains("value=\"correction\""), "a lead is offered a way to send the new details");
+        // The correction: from a link it waits like any broadcast; with the lead's key it goes, to
+        // the people announcements go to, saying the details changed and giving the current ones.
+        let (_, out) = send_broadcast(&s, &event_id, BroadcastKind::Correction, &pat.party_id, AckVia::Link, None).await.expect("waits");
+        let ActOutcome::Waiting { proposal_id: cp, .. } = out else { panic!("a correction from a link must wait: {out:?}") };
+        assert!(mails(&s).is_empty());
+        discard_act(&s, &cp, &pat.party_id, AckVia::Link, None).await.expect("discard");
+        let (_, out) = send_broadcast(&s, &event_id, BroadcastKind::Correction, &pat.party_id, AckVia::MemberAct, None).await.expect("sent");
+        assert!(matches!(out, ActOutcome::Recorded { .. }));
+        let fixed = mails(&s);
+        assert_eq!(fixed.len(), 1, "{fixed:?}");
+        assert_eq!(fixed[0].1.party_id, bo);
+        assert!(fixed[0].2.contains("new details for Winter demo night"));
+        assert!(fixed[0].3.contains("have changed") && fixed[0].3.contains("Somewhere else entirely"));
+        assert!(controls(&s).contains("the new details were sent") && !controls(&s).contains("value=\"correction\""));
+        assert_eq!(send_broadcast(&s, &event_id, BroadcastKind::Correction, &pat.party_id, AckVia::MemberAct, None).await
+            .unwrap_err().status, StatusCode::CONFLICT, "the same details aren't sent twice");
         list_event(&s, &event_id, &details(), &quinn.party_id, AckVia::Link, None).await.expect("list as before");
-        assert_eq!(mails(&s).len(), 1);
+        // Put back as first announced: the announcement carries on, the correction stops, and
+        // the announced words can't be sent again as a "correction".
+        let back = mails(&s);
+        assert_eq!(back.len(), 1);
+        assert!(back[0].0.starts_with("bcast:") && !back[0].2.contains("new details"));
         assert!(!controls(&s).contains("stopped going out"));
+        assert_eq!(send_broadcast(&s, &event_id, BroadcastKind::Correction, &pat.party_id, AckVia::MemberAct, None).await
+            .unwrap_err().status, StatusCode::CONFLICT);
         assert_eq!(header_safe("Hub: a\r\nBcc: x"), "Hub: a  Bcc: x");
         // Sent once.
         assert_eq!(send_broadcast(&s, &event_id, BroadcastKind::Announcement, &pat.party_id, AckVia::MemberAct, None).await
