@@ -858,18 +858,22 @@ mod tests {
     async fn the_per_source_join_limit_is_the_hosts_to_set() {
         let (_dir, s) = fresh_rest_state(None).await;
         let state = state_of(&s);
-        let now = Utc::now();
-        let room = JoinLimits { per_source_per_hour: 40, per_day: 100 };
-        for i in 0..40 {
+        // The waiting requests and the day's count are shared by every test in the process. This
+        // test asks three days ago, so what it leaves has already lapsed for all the others, and
+        // its own daily cap is far above anything they add.
+        let now = Utc::now() - chrono::Duration::days(3);
+        let over_default = DEFAULT_JOINS_PER_SOURCE_PER_HOUR + 3;
+        let room = JoinLimits { per_source_per_hour: over_default, per_day: 100_000 };
+        for i in 0..over_default {
             assert!(request_join_within(&state, &join("Guest", &format!("guest{i}@room.example")), "src-room", now, room).is_ok(), "{i}");
         }
-        assert_eq!(request_join_within(&state, &join("Guest", "guest40@room.example"), "src-room", now, room),
+        assert_eq!(request_join_within(&state, &join("Guest", "guest-over@room.example"), "src-room", now, room),
             Err(JoinHeld::SourceLimit), "one over the setting");
         // Another network is another source.
         assert!(request_join_within(&state, &join("Guest", "guest@elsewhere.example"), "src-elsewhere", now, room).is_ok());
         // Zero closes joining from anywhere, as the daily cap's zero does.
         assert_eq!(request_join_within(&state, &join("Guest", "shut@room.example"), "src-shut", now,
-            JoinLimits { per_source_per_hour: 0, per_day: 100 }), Err(JoinHeld::SourceLimit));
+            JoinLimits { per_source_per_hour: 0, per_day: 100_000 }), Err(JoinHeld::SourceLimit));
 
         // The setting is read from the environment; what doesn't read as a number is the default.
         let env = |pairs: &'static [(&'static str, &'static str)]| move |name: &str|
