@@ -14,7 +14,7 @@
 //! file is checked against it.
 
 use super::*;
-use hub_lib::chapter::{BroadcastKind, ChapterEvent};
+use hub_lib::chapter::{Broadcast, BroadcastKind, ChapterEvent};
 use hub_lib::chapter_page as cp;
 use serde::{Deserialize, Serialize};
 
@@ -290,6 +290,14 @@ fn header_safe(s: &str) -> String {
     s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
 }
 
+/// Whether a broadcast would still be going out at `now` if its words were unchanged: inside the
+/// delivery window and, for an announcement or a correction, before the event starts. The words test is separate,
+/// so the event page can tell "an edit stopped it" from "it had finished anyway".
+pub(crate) fn in_flight(b: &Broadcast, e: &ChapterEvent, now: DateTime<Utc>) -> bool {
+    b.at > now - chrono::Duration::days(BROADCAST_WINDOW_DAYS)
+        && (b.kind == BroadcastKind::Recap || e.starts_at > now)
+}
+
 /// The broadcast mails the carrier should send now: for each broadcast of the last few days,
 /// one message to each person who (still) asked for that kind. A person who left or changed
 /// their mind since is not written to.
@@ -314,7 +322,7 @@ pub(crate) fn broadcast_notices(
             BroadcastKind::Announcement | BroadcastKind::Correction => e.listing.as_ref(),
             BroadcastKind::Recap => e.recap.as_ref(),
         }.map(|p| p.sha256.as_str());
-        if shown != Some(b.content_sha256.as_str()) || (b.kind != BroadcastKind::Recap && e.starts_at <= now) {
+        if shown != Some(b.content_sha256.as_str()) || !in_flight(b, e, now) {
             continue;
         }
         let (subject, text) = match b.kind {
@@ -429,8 +437,8 @@ pub(crate) async fn recaps_page(State(s): State<RestState>) -> axum::response::R
 }
 
 /// What someone who runs an event sees on its page: list it, recap it, tell people.
-pub(crate) fn event_controls(state: &HubState, book: &ContactBook, file: &FrontFile, prefs: &PrefsFile, token: &str, event_id: &str, me: &str)
-    -> String
+pub(crate) fn event_controls(state: &HubState, book: &ContactBook, file: &FrontFile, prefs: &PrefsFile, token: &str, event_id: &str, me: &str,
+    now: DateTime<Utc>) -> String
 {
     let Some(e) = state.chapter.events.get(event_id).filter(|e| runs_event(state, e, me)) else { return String::new() };
     let t = esc(token);
@@ -442,13 +450,16 @@ pub(crate) fn event_controls(state: &HubState, book: &ContactBook, file: &FrontF
     let tell = |kind: BroadcastKind, what: &str| -> String {
         if sent(kind) {
             // An edit after sending stops the rest of the deliveries (broadcast_notices). Say so:
-            // otherwise a lead who fixes a typo never learns the mail stopped.
+            // otherwise a lead who fixes a typo never learns the mail stopped. Only while it would
+            // otherwise still be going out: a recap fixed after the window, or a listing edited
+            // after the start, stopped nothing, and "put the details back" would change nothing.
             let shown = match kind {
                 BroadcastKind::Announcement | BroadcastKind::Correction => e.listing.as_ref(),
                 BroadcastKind::Recap => e.recap.as_ref(),
             }.map(|p| p.sha256.as_str());
             let stopped = state.chapter.broadcasts.values()
-                .any(|b| b.event_id == e.event_id && b.kind == kind && shown != Some(b.content_sha256.as_str()));
+                .any(|b| b.event_id == e.event_id && b.kind == kind && in_flight(b, e, now)
+                    && shown != Some(b.content_sha256.as_str()));
             if stopped {
                 // For an announcement there is a way to send the new words: a correction, unless
                 // these very details were already sent as one.
@@ -457,7 +468,7 @@ pub(crate) fn event_controls(state: &HubState, book: &ContactBook, file: &FrontF
                 if corrected {
                     return "<p class=\"ok\">The announcement and the new details were sent to the chapter's list.</p>".to_string();
                 }
-                let again = if kind == BroadcastKind::Announcement && leads_it && e.starts_at > Utc::now() {
+                let again = if kind == BroadcastKind::Announcement && leads_it && e.starts_at > now {
                     let n = count(kind);
                     format!("<form method=\"post\" action=\"/h/{t}/e/{id}/broadcast\"><input type=\"hidden\" name=\"kind\" value=\"correction\">\
                         <button>Send the new details to {n} {}</button></form>\
@@ -745,7 +756,7 @@ mod tests {
         assert!(mails(&s).is_empty(), "the changed listing is not mailed under the old confirmation");
         // The event page tells whoever runs it that the mail stopped.
         let controls = |s: &RestState| event_controls(&state_of(s), &book, &load_front(&s.paths.root).unwrap(),
-            &load_prefs(&s.paths.root).unwrap(), "tok", &event_id, &pat.party_id);
+            &load_prefs(&s.paths.root).unwrap(), "tok", &event_id, &pat.party_id, Utc::now());
         assert!(controls(&s).contains("stopped going out when the details changed"));
         assert!(controls(&s).contains("value=\"correction\""), "a lead is offered a way to send the new details");
         // The correction: from a link it waits like any broadcast; with the lead's key it goes, to
@@ -838,6 +849,27 @@ mod tests {
         assert_eq!(before.len(), 1);
         assert_eq!(before[0].1.party_id, bo);
         assert!(at(starts + chrono::Duration::minutes(1)).is_empty(), "nothing is announced after it has begun");
+        // Re-listed: the page says the edit stopped it only while it would otherwise still go out.
+        let moved = EventDetails { place: "Somewhere else entirely".into(), ..details() };
+        list_event(&s, &event_id, &moved, &pat.party_id, AckVia::Link, None).await.expect("re-list");
+        let controls = |when: DateTime<Utc>| event_controls(&state_of(&s), &book, &load_front(&s.paths.root).unwrap(),
+            &load_prefs(&s.paths.root).unwrap(), "tok", &event_id, &pat.party_id, when);
+        assert!(controls(starts - chrono::Duration::minutes(1)).contains("stopped going out"));
+        let after = controls(starts + chrono::Duration::minutes(1));
+        assert!(after.contains("was sent") && !after.contains("stopped going out"), "after the start the edit stopped nothing");
+        // The window, apart from the start: an event far off, a broadcast older than the window.
+        let b = state_of(&s).chapter.broadcasts.values().next().unwrap().clone();
+        // A correction stops at the start as an announcement does; a recap doesn't.
+        let ev = state_of(&s).chapter.events[&event_id].clone();
+        let (mut fix, mut recap) = (b.clone(), b.clone());
+        fix.kind = BroadcastKind::Correction;
+        recap.kind = BroadcastKind::Recap;
+        assert!(in_flight(&fix, &ev, starts - chrono::Duration::minutes(1)) && !in_flight(&fix, &ev, starts + chrono::Duration::minutes(1)));
+        assert!(in_flight(&recap, &ev, starts + chrono::Duration::minutes(1)));
+        let mut later = state_of(&s).chapter.events[&event_id].clone();
+        later.starts_at = b.at + chrono::Duration::days(30);
+        assert!(in_flight(&b, &later, b.at + chrono::Duration::days(BROADCAST_WINDOW_DAYS) - chrono::Duration::minutes(1)));
+        assert!(!in_flight(&b, &later, b.at + chrono::Duration::days(BROADCAST_WINDOW_DAYS) + chrono::Duration::minutes(1)));
     }
 
     async fn contact_in_lock(s: &RestState, name: &str) -> String {
