@@ -17,9 +17,13 @@
 //!
 //! **An agent never sends a message to other people alone**, and can't be the second hand that
 //! confirms a waiting act. Both are refused below this module, in the evidence gate. For the
-//! same reason an assistant holding only its person's link can't plan an event or add a
-//! milestone: each puts other people on jobs and mails them. Those two tools aren't offered to
-//! it, and the contract refuses them.
+//! same reason an assistant can't plan an event or add a milestone: each puts other people on
+//! jobs and mails them. Those two tools aren't offered, and the contract refuses them.
+//!
+//! **Everyone at this door is an agent.** A hosted assistant reaches it with a session from the
+//! sign-in tool, not an agent link, and a person can paste their own link into a client. The
+//! door is an agent's door by definition, so whatever arrives is weighed as `agent_link`: the
+//! record, the rules above and what people are told all say "assistant".
 //!
 //! **Listing is a forecast; the call decides.** To list, the law is asked about a tool's act
 //! with only the action, the caller and their evidence filled in. A norm that keys on the
@@ -193,7 +197,8 @@ async fn tools_for(s: &RestState, state: &HubState, caller: &Caller) -> Vec<Valu
         if !roles.contains(&t.role) || (t.name == "visitor_join" && roles.len() > 1) {
             continue;
         }
-        // An assistant on an agent link isn't offered what it can't do alone (not_an_assistant_alone).
+        // An agent isn't offered what it can't do alone (not_an_assistant_alone). Every caller
+        // at this door is weighed as an agent.
         if caller.evidence.is_some_and(|e| e.via == AckVia::AgentLink) && ASSIGNS_PEOPLE.contains(&t.name) {
             continue;
         }
@@ -215,6 +220,8 @@ async fn tools_for(s: &RestState, state: &HubState, caller: &Caller) -> Vec<Valu
 
 fn auth_headers(headers: &axum::http::HeaderMap) -> axum::http::HeaderMap {
     let mut h = axum::http::HeaderMap::new();
+    // The contract weighs this call as an agent's: it came through the agent's door.
+    h.insert(AGENT_DOOR, axum::http::HeaderValue::from_static("1"));
     if let Some(v) = headers.get(axum::http::header::AUTHORIZATION) {
         h.insert(axum::http::header::AUTHORIZATION, v.clone());
     }
@@ -328,6 +335,9 @@ pub(crate) async fn mcp_post(
     State(s): State<RestState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: axum::http::HeaderMap, body: axum::body::Bytes,
 ) -> axum::response::Response {
     use axum::http::header;
+    // Whoever comes through this door is an agent, whatever credential it holds (caller_of).
+    let mut headers = headers;
+    headers.insert(AGENT_DOOR, axum::http::HeaderValue::from_static("1"));
     // A browser page may drive this door only from a registered client's origin.
     if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
         let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
@@ -590,9 +600,23 @@ mod tests {
         // milestone mails each of them. Neither tool is offered to it, neither can be called, and
         // the contract refuses the same link directly. The person's own link is offered both.
         assert!(!lead.contains(&"lead_event_plan".to_string()) && !lead.contains(&"lead_milestone_add".to_string()), "{lead:?}");
+        // The same holds for any credential used at this door: a person's own link pasted into
+        // a client, or a session a hosted assistant signed in for, is an agent here.
         let pat_link = mint_home(&key, &pat.party_id, now);
         let own = names(&s, Some(&pat_link)).await;
-        assert!(own.contains(&"lead_event_plan".to_string()) && own.contains(&"lead_milestone_add".to_string()), "{own:?}");
+        assert!(!own.contains(&"lead_event_plan".to_string()) && !own.contains(&"lead_milestone_add".to_string()), "{own:?}");
+        let client_id = { let _serial = COMMITMENT_LOCK.lock().await;
+            register_client(&s, ClientBody { name: "Hosted assistant".into(), redirect_uris: vec!["https://assistant.example/cb".into()], origins: vec![] })
+                .await.unwrap()["client_id"].as_str().unwrap().to_string() };
+        let pat_session = signin::testing::session_for(&key, &pat.party_id, &client_id, SignInBasis::Email, 0);
+        let hosted = names(&s, Some(&pat_session)).await;
+        assert!(hosted.contains(&"lead_need_post".to_string()) && !hosted.contains(&"lead_event_plan".to_string()), "{hosted:?}");
+        let me = tool(&s, &pat_session, "member_me", json!({})).await;
+        assert_eq!(me["structuredContent"]["evidence"], "agent_link", "a session at this door is an agent's: {me}");
+        // Off this door, the person's own link plans as before (the contract, called directly).
+        let state = state_of(&s);
+        assert_eq!(caller_of(&s, &state, &headers(Some(&pat_link), &[])).unwrap().evidence, Some(Evidence::from(AckVia::Link)));
+        assert_eq!(caller_of(&s, &state, &headers(Some(&pat_session), &[])).unwrap().evidence.map(|e| e.via), Some(AckVia::Session));
         let day = (now + chrono::Duration::days(30)).with_timezone(&chapter_offset()).format("%Y-%m-%d").to_string();
         let plan_args = json!({ "title": "An assistant's idea", "date": day, "committee_id": partners,
             "owner": quinn.party_id, "backup": pat.party_id });
