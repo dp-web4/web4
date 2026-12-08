@@ -16,6 +16,7 @@ by the hub's own Sovereign key, with the person who acted named in the record.
 | **Chapter lead** (co-lead) | A lead of the committee that answers the chapter's email (the "Chapter leads" inbox committee). | Another chapter lead makes them a lead of that committee, or the host does at setup. |
 | **Committee lead** | A lead of any other committee. | A chapter lead makes them one. |
 | **Committee member** | Anyone on a live committee. | A chapter lead adds them, or a committee lead adds them to their own committee. |
+| **Citizen** | Someone who joined from the front page to hear from the chapter. They receive what they asked for and can't act through the hub. | They join at `/join` and confirm their address. |
 | **Job owner / backup** | Whoever holds a job: an email to answer, an event step, a to-do. | Assigned when the job is opened or handed off. |
 | **Page maintainer** | A co-lead's own AI assistant, appointed to keep the front page. | A chapter lead appoints it from their chapter page. |
 | **Chapter assistant** | The hub's built-in assistant (`hub-page-agent`). It drafts front-page changes when a co-lead asks. | Runs on the host if the host starts it. |
@@ -51,6 +52,7 @@ sent in their welcome email and refreshed in each notice or nudge.
 | Hand off a job | The job's owner, or a lead | Yes |
 | Pass an email to another committee | The job's owner or backup, or a lead | Yes |
 | Leave | Anyone, except the last chapter lead | Yes (their contact entry is erased) |
+| Choose what the chapter emails them about; a citizen leaving the list | Anyone, for themselves, from their own preferences link | That it changed: yes. What it changed to: no. |
 | Sign in to another site or app through the hub; sign out of every app | Anyone in the chapter, for themselves | Signing out: yes. Signing in: no, until they act. |
 | Confirm or discard something waiting for a second lead | Another lead of the same committee, or a chapter lead. Never the person who asked. | Yes |
 | Appoint or stop a page maintainer | Chapter lead (any chapter lead can stop any assistant) | Yes |

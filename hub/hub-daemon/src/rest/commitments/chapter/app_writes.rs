@@ -296,9 +296,19 @@ pub(crate) async fn app_signout(State(s): State<RestState>, headers: axum::http:
     }).await
 }
 
+/// `POST /app/v1/prefs`: change the caller's own preferences.
+pub(crate) async fn app_prefs_set(
+    State(s): State<RestState>, headers: axum::http::HeaderMap, Json(prefs): Json<Prefs>,
+) -> axum::response::Response {
+    write(s, headers, true, |s, a| async move {
+        let index = set_prefs(&s, &a.me, prefs, a.ev.via, None).await?;
+        Ok(recorded(index, serde_json::json!({})))
+    }).await
+}
+
 /// The contract's writes, as OpenAPI names them: path, operation id, what it does, and the
 /// schema of its body (empty: no body).
-pub(crate) const APP_WRITES: [(&str, &str, &str, &str); 10] = [
+pub(crate) const APP_WRITES: [(&str, &str, &str, &str); 12] = [
     ("/app/v1/jobs/{job_id}/{act}", "JobAnswer", "Say where a job stands: ack, update, done, stuck, handoff or take.", ""),
     ("/app/v1/events", "PlanEvent", "Plan an event. A lead of its committee.", "PlanEventBody"),
     ("/app/v1/events/{event_id}/close", "CloseEvent", "Close an event. Its owner, its backup, or a committee lead.", ""),
@@ -309,6 +319,9 @@ pub(crate) const APP_WRITES: [(&str, &str, &str, &str); 10] = [
     ("/app/v1/needs/{need_id}/close", "CloseNeed", "Close a need as filled or withdrawn.", "NeedCloseBody"),
     ("/app/v1/proposals/{proposal_id}/{what}", "ProposalAct", "Confirm or discard something that is waiting for a second person.", ""),
     ("/app/v1/me/signout", "SignOutEverywhere", "End every session issued for the caller.", ""),
+    ("/app/v1/prefs", "SetPrefs", "Change how, and about what, the chapter reaches the caller.", "Prefs"),
+    ("/app/v1/join", "Join", "Ask to hear from the chapter. No session needed. Nothing is kept until the address confirms; \
+        the answer is the same whatever happened.", "JoinBody"),
 ];
 
 /// The schemas of the write bodies and of the answer, for the contract's description.
@@ -343,6 +356,17 @@ pub(crate) fn write_schemas() -> serde_json::Value {
         } },
         "NeedCloseBody": { "type": "object", "required": ["outcome"], "properties": {
             "outcome": { "type": "string", "enum": ["filled", "withdrawn"] },
+        } },
+        "Prefs": { "type": "object", "properties": {
+            "email": { "type": "boolean", "description": "Reach me by email. Someone holding a job can't turn this off." },
+            "announcements": { "type": "boolean", "description": "Upcoming events." },
+            "recaps": { "type": "boolean", "description": "What happened at events." },
+            "committees": { "type": "array", "items": s(), "description": "Committees whose news I asked for, by id." },
+        } },
+        "JoinBody": { "type": "object", "required": ["name", "address"], "properties": {
+            "name": { "type": "string", "maxLength": 80 }, "address": { "type": "string", "format": "email" },
+            "announcements": { "type": "boolean" }, "recaps": { "type": "boolean" },
+            "committees": { "type": "array", "items": s() },
         } },
     })
 }

@@ -885,7 +885,7 @@ pub(crate) async fn app_openapi() -> axum::response::Response {
 
 /// The routes of the contract, as OpenAPI names them. The router and the description are both
 /// checked against this list (see the tests), so a route can't ship undescribed.
-pub(crate) const APP_ROUTES: [(&str, &str, &str); 10] = [
+pub(crate) const APP_ROUTES: [(&str, &str, &str); 11] = [
     ("/app/v1/openapi.json", "Contract", "This description."),
     ("/app/v1/chapter", "Chapter", "The public chapter: front page content, events, committees."),
     ("/app/v1/me", "Me", "Who the hub takes the caller to be, their roles, and what needs them."),
@@ -896,6 +896,7 @@ pub(crate) const APP_ROUTES: [(&str, &str, &str); 10] = [
     ("/app/v1/jobs", "Jobs", "Jobs with people, dates and state. Chapter people only."),
     ("/app/v1/people", "People", "The roster. Chapter people only."),
     ("/app/v1/proposals", "Proposals", "What is waiting for a second person: what the caller asked for, and what they can confirm."),
+    ("/app/v1/prefs", "Prefs", "How, and about what, the chapter reaches the caller."),
 ];
 
 fn openapi() -> serde_json::Value {
@@ -918,6 +919,7 @@ fn openapi() -> serde_json::Value {
         ("/app/v1/jobs", list("Job")),
         ("/app/v1/people", list("PersonRow")),
         ("/app/v1/proposals", list("Waiting")),
+        ("/app/v1/prefs", r("Prefs")),
     ].into_iter().collect();
     let refusal = |what: &str| json!({ "description": what,
         "content": { "application/json": { "schema": r("Refusal") } } });
