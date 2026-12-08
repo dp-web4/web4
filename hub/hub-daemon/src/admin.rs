@@ -1463,6 +1463,13 @@ fn event_summary(event: &HubEvent) -> String {
             "✔ need <code>{}</code> closed: {}", html_escape(need_id),
             if *outcome == hub_lib::chapter::NeedOutcome::Filled { "filled" } else { "withdrawn" },
         ),
+        HubEvent::ChapterActProposed { proposal_id, action, by, norm, .. } => format!(
+            "⏳ <code>{}</code> by <code>{}</code> waits for a second hand as <code>{}</code> (norm {})",
+            html_escape(action), html_escape(by), html_escape(proposal_id), html_escape(norm),
+        ),
+        HubEvent::ChapterActDiscarded { proposal_id, by, .. } => format!(
+            "🗑 waiting act <code>{}</code> discarded by <code>{}</code>", html_escape(proposal_id), html_escape(by),
+        ),
         HubEvent::CommitteeSet { committee_id, name, leads, members, inbox, retired, .. } => format!(
             "👥 committee “{}” <code>{}</code> {}: {} lead(s), {} member(s){}",
             html_escape(name), html_escape(committee_id), if *retired { "retired" } else { "set" },

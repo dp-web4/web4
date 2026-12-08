@@ -1250,6 +1250,16 @@ pub enum HubEvent {
         via: crate::commitments::AckVia,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         link_digest: Option<String>,
+        /// Set when this act waited for a second hand (`chapter_act_proposed`) and was then
+        /// confirmed: the proposal it carries out, and who confirmed it. Left out otherwise, so
+        /// entries written without them hash as they always did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proposal_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirmed_by: Option<String>,
+        /// What the confirmer showed the hub.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirmed_via: Option<crate::commitments::AckVia>,
     },
     /// A committee asked for something anyone might be able to help with ("a venue for 60 in
     /// February"). `public` puts it on the chapter's front door; otherwise only chapter people
@@ -1264,6 +1274,16 @@ pub enum HubEvent {
         via: crate::commitments::AckVia,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         link_digest: Option<String>,
+        /// Set when this act waited for a second hand (`chapter_act_proposed`) and was then
+        /// confirmed: the proposal it carries out, and who confirmed it. Left out otherwise, so
+        /// entries written without them hash as they always did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proposal_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirmed_by: Option<String>,
+        /// What the confirmer showed the hub.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirmed_via: Option<crate::commitments::AckVia>,
     },
     /// A chapter person said "I can help" on a need. It assigns nothing: the committee's leads
     /// are told who offered, and a lead decides.
@@ -1278,6 +1298,40 @@ pub enum HubEvent {
     CommitteeNeedClosed {
         need_id: String,
         outcome: crate::chapter::NeedOutcome,
+        by: String,
+        via: crate::commitments::AckVia,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link_digest: Option<String>,
+        /// Set when this act waited for a second hand (`chapter_act_proposed`) and was then
+        /// confirmed: the proposal it carries out, and who confirmed it. Left out otherwise, so
+        /// entries written without them hash as they always did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proposal_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirmed_by: Option<String>,
+        /// What the confirmer showed the hub.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirmed_via: Option<crate::commitments::AckVia>,
+    },
+    /// The chapter's law sent an act to a second person (`PRD_CHAPTER_LEADS_ASKS.md` §3.3): it
+    /// waits here, by `proposal_id`, until another holder of the role confirms it (the act's own
+    /// event, carrying this `proposal_id` and `confirmed_by`) or someone discards it
+    /// (`chapter_act_discarded`). `sha256` names the exact act that waits; its content is in the
+    /// operator's proposals file. `norm` is the norm that said so; `role` the role it was asked in.
+    ChapterActProposed {
+        proposal_id: String,
+        action: String,
+        sha256: String,
+        role: String,
+        by: String,
+        via: crate::commitments::AckVia,
+        norm: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link_digest: Option<String>,
+    },
+    /// A waiting act was discarded. Nothing it proposed happened.
+    ChapterActDiscarded {
+        proposal_id: String,
         by: String,
         via: crate::commitments::AckVia,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1545,6 +1599,8 @@ impl HubEvent {
         "committee_need_posted",
         "committee_need_offered",
         "committee_need_closed",
+        "chapter_act_proposed",
+        "chapter_act_discarded",
         "chapter_maintainer_appointed",
         "chapter_maintainer_revoked",
         "chapter_page_set",
@@ -1665,6 +1721,8 @@ impl HubEvent {
             Self::CommitteeNeedPosted { .. } => "committee_need_posted",
             Self::CommitteeNeedOffered { .. } => "committee_need_offered",
             Self::CommitteeNeedClosed { .. } => "committee_need_closed",
+            Self::ChapterActProposed { .. } => "chapter_act_proposed",
+            Self::ChapterActDiscarded { .. } => "chapter_act_discarded",
             Self::ChapterMaintainerAppointed { .. } => "chapter_maintainer_appointed",
             Self::ChapterMaintainerRevoked { .. } => "chapter_maintainer_revoked",
             Self::ChapterPageSet { .. } => "chapter_page_set",

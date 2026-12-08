@@ -14,6 +14,12 @@ use super::*;
 use hub_lib::chapter::NeedOutcome;
 use serde::Serialize;
 
+/// The role a committee's plan and needs are changed in, as the chapter's law sees it
+/// (`r6.role`). A chapter lead acting on a committee acts in this role too.
+pub(crate) const LEAD_ROLE: &str = "committee_lead";
+/// The role any chapter person acts in when they offer to help.
+pub(crate) const PERSON_ROLE: &str = "chapter_person";
+
 /// The plan's quarter right now, in the chapter's own time.
 pub(crate) fn current_period(now: DateTime<Utc>) -> String {
     ch::period_of(now.with_timezone(&chapter_offset()).date_naive())
@@ -40,13 +46,13 @@ fn lead_of_committee<'a>(state: &'a HubState, committee_id: &str, me: &str) -> R
 /// verdict: PASS
 pub(crate) async fn set_plan(
     s: &RestState, committee_id: &str, period: &str, goal: &str, by: &str, via: AckVia, digest: Option<String>,
-) -> Result<u64, ApiError> {
+) -> Result<ActOutcome, ApiError> {
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
     let k = lead_of_committee(&state, committee_id, by)?;
-    chapter_witness(s, HubEvent::CommitteePlanSet {
+    governed_act(s, LEAD_ROLE, HubEvent::CommitteePlanSet {
         committee_id: k.committee_id.clone(), period: period.trim().to_string(), goal: goal.trim().to_string(),
-        by: by.to_string(), via, link_digest: digest,
-    }).await
+        by: by.to_string(), via, link_digest: digest.clone(), proposal_id: None, confirmed_by: None, confirmed_via: None,
+    }, by, via, digest).await
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -114,15 +120,15 @@ pub(crate) async fn add_milestone(
 /// verdict: PASS
 pub(crate) async fn post_need(
     s: &RestState, committee_id: &str, text: &str, public: bool, by: &str, via: AckVia, digest: Option<String>,
-) -> Result<(String, u64), ApiError> {
+) -> Result<(String, ActOutcome), ApiError> {
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
     let k = lead_of_committee(&state, committee_id, by)?;
     let need_id = ch::new_id();
-    let index = chapter_witness(s, HubEvent::CommitteeNeedPosted {
+    let outcome = governed_act(s, LEAD_ROLE, HubEvent::CommitteeNeedPosted {
         need_id: need_id.clone(), committee_id: k.committee_id.clone(), text: text.trim().to_string(), public,
-        by: by.to_string(), via, link_digest: digest,
-    }).await?;
-    Ok((need_id, index))
+        by: by.to_string(), via, link_digest: digest.clone(), proposal_id: None, confirmed_by: None, confirmed_via: None,
+    }, by, via, digest).await?;
+    Ok((need_id, outcome))
 }
 
 /// "I can help." Any chapter person may offer; it assigns nothing.
@@ -135,14 +141,14 @@ pub(crate) async fn post_need(
 /// verdict: PASS
 pub(crate) async fn offer_need(
     s: &RestState, need_id: &str, by: &str, via: AckVia, digest: Option<String>,
-) -> Result<u64, ApiError> {
+) -> Result<ActOutcome, ApiError> {
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
     if !knows(&state, by) {
         return Err(ApiError { status: StatusCode::FORBIDDEN, message: "only someone in the chapter can offer here".into() });
     }
-    chapter_witness(s, HubEvent::CommitteeNeedOffered {
-        need_id: need_id.to_string(), by: by.to_string(), via, link_digest: digest,
-    }).await
+    governed_act(s, PERSON_ROLE, HubEvent::CommitteeNeedOffered {
+        need_id: need_id.to_string(), by: by.to_string(), via, link_digest: digest.clone(),
+    }, by, via, digest).await
 }
 
 /// Close a need: filled, or withdrawn.
@@ -154,13 +160,14 @@ pub(crate) async fn offer_need(
 /// verdict: PASS
 pub(crate) async fn close_need(
     s: &RestState, need_id: &str, outcome: NeedOutcome, by: &str, via: AckVia, digest: Option<String>,
-) -> Result<u64, ApiError> {
+) -> Result<ActOutcome, ApiError> {
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
     let need = state.chapter.needs.get(need_id).ok_or_else(|| ApiError::not_found("that need isn't here"))?;
     lead_of_committee(&state, &need.committee_id, by)?;
-    chapter_witness(s, HubEvent::CommitteeNeedClosed {
-        need_id: need_id.to_string(), outcome, by: by.to_string(), via, link_digest: digest,
-    }).await
+    governed_act(s, LEAD_ROLE, HubEvent::CommitteeNeedClosed {
+        need_id: need_id.to_string(), outcome, by: by.to_string(), via, link_digest: digest.clone(),
+        proposal_id: None, confirmed_by: None, confirmed_via: None,
+    }, by, via, digest).await
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -476,8 +483,8 @@ pub(crate) async fn home_plan_set(
     let k = committee_id.clone();
     committee_form(s, token, Some(committee_id), |s, me, digest| async move {
         let period = form.get("period").filter(|p| !p.trim().is_empty()).cloned().unwrap_or_else(|| current_period(Utc::now()));
-        set_plan(&s, &k, &period, form.get("goal").map_or("", String::as_str), &me, AckVia::Link, digest).await?;
-        Ok("The goal is saved.".to_string())
+        let out = set_plan(&s, &k, &period, form.get("goal").map_or("", String::as_str), &me, AckVia::Link, digest).await?;
+        Ok(out.words("The goal is saved."))
     }).await
 }
 
@@ -500,8 +507,8 @@ pub(crate) async fn home_need_post(
 ) -> axum::response::Response {
     let k = committee_id.clone();
     committee_form(s, token, Some(committee_id), |s, me, digest| async move {
-        post_need(&s, &k, form.get("text").map_or("", String::as_str), checked(&form, "public"), &me, AckVia::Link, digest).await?;
-        Ok("Posted. Everyone in the chapter can see it.".to_string())
+        let (_, out) = post_need(&s, &k, form.get("text").map_or("", String::as_str), checked(&form, "public"), &me, AckVia::Link, digest).await?;
+        Ok(out.words("Posted. Everyone in the chapter can see it."))
     }).await
 }
 
@@ -521,8 +528,8 @@ pub(crate) async fn home_need_close(
 ) -> axum::response::Response {
     committee_form(s, token, None, |s, me, digest| async move {
         let outcome = if form.get("outcome").map(String::as_str) == Some("withdrawn") { NeedOutcome::Withdrawn } else { NeedOutcome::Filled };
-        close_need(&s, &need_id, outcome, &me, AckVia::Link, digest).await?;
-        Ok("Closed.".to_string())
+        let out = close_need(&s, &need_id, outcome, &me, AckVia::Link, digest).await?;
+        Ok(out.words("Closed."))
     }).await
 }
 
@@ -589,8 +596,9 @@ mod tests {
             backup: pat.party_id.clone() }, &out.party_id).await.unwrap_err().status, StatusCode::FORBIDDEN);
 
         // A need, and an offer from someone on another committee.
-        let (need_id, _) = post_need(&s, &partners, "A venue for 60 in February", true, &pat.party_id, AckVia::Link, None)
+        let (need_id, posted) = post_need(&s, &partners, "A venue for 60 in February", true, &pat.party_id, AckVia::Link, None)
             .await.expect("need");
+        assert!(matches!(posted, ActOutcome::Recorded { .. }), "with no law about evidence, a link posts alone");
         assert_eq!(post_need(&s, &partners, "x", false, &out.party_id, AckVia::Link, None).await.unwrap_err().status,
             StatusCode::FORBIDDEN);
         offer_need(&s, &need_id, &out.party_id, AckVia::Link, None).await.expect("offer");

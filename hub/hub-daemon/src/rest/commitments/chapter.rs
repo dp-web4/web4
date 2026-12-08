@@ -30,6 +30,8 @@ mod app;
 pub(crate) use app::*;
 mod plans;
 pub(crate) use plans::*;
+mod second_hand;
+pub(crate) use second_hand::*;
 
 const HOME_LABEL: &[u8] = b"web4-hub chapter home v1\n";
 const HOME_TTL_DAYS: i64 = 45;
@@ -488,6 +490,11 @@ pub(crate) async fn home_page(State(s): State<RestState>, Path(token): Path<Stri
             html.push_str("</ul>");
         }
         html.push_str("</section>");
+    }
+
+    // Acts the chapter's rules sent to a second lead: what I asked for, and what I can confirm.
+    if let Ok(file) = load_waiting(&s.paths.root) {
+        html.push_str(&waiting_section(&claim.token, &waiting_view(&state, &book, &file, &me, now)));
     }
 
     // The front page, for a chapter lead: hand it to their own assistant, and see what changed.

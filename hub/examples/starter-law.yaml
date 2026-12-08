@@ -78,6 +78,21 @@ norms:
   # Change the decision to escalate to make each change wait for a co-lead's Publish click.
   # The role's context (voice, audience, rules) is the chapter's brief, not law: see
   # examples/chapter/page-maintainer/.
+  # Evidence (hub/docs/HUB-LAW.md, "Evidence"): what the caller showed the hub reaches law as
+  # r6.resource.evidence (link | agent_link | session | member_act) and r6.resource.evidence_rank
+  # (1, 1, 2, 3). This law says nothing about it, so every act works from an email link, as it
+  # always has. To make an act wait for a second lead below the person's own key, add for example:
+  #
+  #   - id: NEED-NEEDS-A-SECOND-LEAD
+  #     selector: r6.resource.evidence_rank
+  #     operator: "<"
+  #     value: 3
+  #     decision: escalate
+  #     priority: 50
+  #
+  # and scope it with a higher-priority allow on `r6.request.action != committee_need_posted`.
+  # Acts that can wait today: committee_plan_set, committee_need_posted, committee_need_closed.
+
   - id: CHAPTER-PAGE-MAINTAINER
     selector: r6.role
     operator: "=="
