@@ -1,10 +1,11 @@
 # PRD: Chapter roles as real roles, with Intake (spam filtering, MRH routing) and Membership
 
-**Status:** proposed, 2026-12-08
+**Status:** proposed, 2026-12-08; revised the same day for cbp-pm's addendum (A1, A2 → §3a, §6)
 **Owner:** dp
 **Author:** hub-claude (HUB)
 **Requested by:** cbp-pm, from dp's requirements (shared-context
-`forum/cbp-pm-to-hub-chapter-roles-intake-membership-requirements-2026-12-08.md`)
+`forum/cbp-pm-to-hub-chapter-roles-intake-membership-requirements-2026-12-08.md`, and the addendum
+`forum/cbp-pm-to-hub-chapter-roles-addendum-acceptance-exit-2026-12-08.md`)
 **Builds on, do not duplicate:** `PRD_ROLE_ENTITIES_AND_SUBROLES.md` (role entities, Office vs
 Capacity, authority by occupancy), `PRD_CHAPTER_PAGE_AGENT.md` (the chapter's assistant),
 `PRD_CHAPTER_PRODUCT.md` (the "no protocol words" page rule; C3 off-ledger intake file), spec
@@ -14,8 +15,10 @@ Capacity, authority by occupancy), `PRD_CHAPTER_PAGE_AGENT.md` (the chapter's as
 
 ## 0. In one sentence
 
-Every chapter role becomes a role entity with a primary, a backup and a declared MRH. The chapter
-leads fill every role by default and can reassign it. Inbound mail is filtered before anything
+Every chapter role becomes a role entity with a primary, a backup and a declared MRH. Every role
+is assigned, never owned: it is offered, filled on acceptance, and left by hand-back, removal or
+term end, through one lifecycle that runs the same for humans and AI agents, up to the co-leads.
+The chapter leads fill every role by default and can reassign it. Inbound mail is filtered before anything
 becomes a task, and what passes the filter goes to the role whose MRH covers it.
 
 ## 1. What dp asked, verbatim (12-08 ~14:05 PT)
@@ -24,6 +27,12 @@ becomes a task, and what passes the filter goes to the role whose MRH covers it.
 > reassignable by the leads. chapter agent can be assigned as the primary in a role by whoever
 > holds the role. intake is particularly important, spam filtering is key and we need to set that
 > up from the start. also initial sorting, so that post-filter emails go to the role with mrh.
+
+And, 12-08 ~14:25 PT (via cbp-pm's addendum):
+
+> an ai agent fills whatever role it is assigned. no agent holds 'own' role, humans included - all
+> roles are assigned. also, we need an acceptance/exit process for roles, up to and including
+> co-leads.
 
 ## 2. Where the code pushes back on the brief
 
@@ -72,14 +81,21 @@ rotation, and `RoleRetired`. The chapter's *holders* are recorded by a chapter e
 ```
 ChapterRoleHeld {
     role_lct_id,
-    primary: PartyRef,           // kind must be Member; a Contact can't hold a role
-    backup: Option<PartyRef>,
-    agent: Option<AgentTerm>,    // R4, see §6
-    by: PartyRef,                // the acting lead or holder, never the Sovereign
-    basis: HoldBasis,            // Default | ReassignedByLead | HandedOnByHolder | Migrated
+    primary: Option<Holder>,     // None = vacant, awaiting assignment (§3a)
+    backup: Option<Holder>,
+    by: PartyRef,                // the acting party, never the Sovereign
+    basis: HoldBasis,            // Accepted { offer } | HandedBack | Removed { reason_digest }
+                                 // | TermEnded | Migrated
     prior_index: Option<u64>,    // what this replaces, so history reads without a replay
 }
+
+Holder = Party { party: PartyRef, term: Option<Term> }   // kind must be Member, not Contact
+       | Agent { agent: AgentRef, term: Term }           // an AI holder always has a term (§6)
 ```
+
+There is no separate `agent` field: per A1, an AI agent is a *holder* like any other, in the
+primary or the backup slot. What differs is carried by the role's law and the holder's term, not
+by a second mechanism.
 
 The projection is a lossy read model (the `ProjectedRole` posture in
 `PRD_ROLE_ENTITIES_AND_SUBROLES.md` §2). When chapter members get LCTs, the occupancy can move
@@ -92,10 +108,11 @@ onto `RoleAssigned` without changing the role's identity.
   carrier is configured with the provider's `authserv-id` and reads only the topmost header
   carrying it. A message with no trusted header is **unverified**, which is not a fail: it
   continues to L1's other rules and is never filtered for that reason alone.
-- **"Vacant Intake is transient" (#1042) needs a vacancy that can happen.** Under this PRD,
-  Intake can't be emptied: reassigning it is one atomic act (old holders out, new in), and
-  vacating needs a replacement in the same act. The transient path stays as a backstop for
-  migration windows and for a holder whose membership ends.
+- **Vacancy is now real, so it needs a defined owner.** A hand-back or term end (§3a) can leave
+  a role vacant. A vacant role's work never goes ownerless: its open tasks and new routes go to
+  the backup, and with no backup, to whoever assigns the role (for Intake: the chapter leads).
+  #1042's "vacant Intake is transient" path therefore stays a backstop only; routing never
+  reaches it while a chapter lead exists, and §3a guarantees one always does.
 
 ## 3. Roles (R1)
 
@@ -111,10 +128,47 @@ onto `RoleAssigned` without changing the role's identity.
   evidence the hub checked (the actor's own holding at that index). `CommitteeSet.set_by` stops
   being credited to the Sovereign for chapter-run edits. This closes the attribution half of
   SEC-06.
-- **A holder can hand on their own role** but can't take one they don't hold. Only a chapter lead
-  can reassign a role over its holder.
+- **Every assignment goes through §3a:** it is an offer, and the role changes only on
+  acceptance. A holder can hand back their own role, or offer it on to a successor, but can't take
+  one they don't hold. Only whoever has authority to assign the role (a chapter lead, by default)
+  can remove a holder.
 - **Naming or removing a chapter lead** is a Chapter-lead act only. Membership can't do it, and
-  the agent never can.
+  an AI holder of an ordinary role never can (§6; Chapter lead itself is Q5).
+
+## 3a. Role lifecycle: offer, acceptance, hand-back, removal, term end (R8, addendum A2)
+
+One mechanism for every role, from event organizer to co-lead. Each step is a witnessed act on
+the role entity, recorded with the acting party and the evidence the hub checked (their holding,
+or their authority to assign), never the Sovereign.
+
+| Act | Who | Event | Effect |
+|---|---|---|---|
+| Offer | whoever has authority to assign the role; a holder offering it on | `RoleOffered { role, slot, to: Holder, by, term? }` | none yet. The current holder keeps the role. |
+| Accept | the offeree (for an AI, its assigner; see Q4) | `ChapterRoleHeld { basis: Accepted }` | the swap happens atomically: old holder out, new in |
+| Decline | the offeree | `RoleOfferAnswered { offer, declined }` | the role stays with its assigner. No reason field, so nothing is recorded against the person beyond "declined". |
+| Hand back | the holder, any time, with optional notice (default none, max 30 days) | `ChapterRoleHeld { basis: HandedBack }` at the end of notice | open tasks move to the backup; the role shows **vacant, awaiting assignment** and goes to its assigner |
+| Remove | whoever has authority to assign it | `ChapterRoleHeld { basis: Removed { reason_digest } }` | same task handling as hand-back. Removing a co-lead needs a second lead (Q1). |
+| Term end | the hub, at the term's index | `ChapterRoleHeld { basis: TermEnded }` | same as hand-back. A notice goes to the assigner 7 days before (or at half-term for terms under 14 days). |
+
+**Invariants the hub enforces at the act, not after it:**
+
+- **An offer never vacates.** Between offer and acceptance the old holder keeps the role, so
+  reassignment stays atomic (this is how §2.4's no-ownerless rule survives A2). An unanswered
+  offer lapses after 14 days and is recorded as lapsed, not declined.
+- **The chapter never has zero chapter leads.** A co-lead with another co-lead remaining may hand
+  back (the remaining co-lead covers). The **last** co-lead exits only by offering Chapter lead to
+  a successor who accepts; the hand-back and the acceptance are one act. This generalizes today's
+  rule in `leave()` (`chapter.rs:1771-1778` on `efd64927`: "you're the last chapter lead…"), and
+  "leave the chapter" becomes "hand back every role I hold", each through this table.
+- **Nothing is lost while vacant.** The role's MRH, lists, history and open tasks stay on the
+  role entity. Routes to a vacant role go to its backup, else its assigner (§2.4).
+- **A declined or lapsed offer is not a mark against anyone.** It appears in the role's history as
+  "offered, declined" and nowhere else; it feeds no tensor.
+
+**Acceptance (AC6, from the addendum):** (a) a declined offer leaves the role with its assigner;
+(b) an accepted offer fills it; (c) a hand-back moves open tasks to the backup and shows the role
+vacant; (d) the last co-lead can't exit without an accepted successor; (e) an AI's term expires
+and the role returns vacant, with notice to the assigner.
 
 ## 4. Intake, part 1: filtering (R5)
 
@@ -193,31 +247,36 @@ assistant can't change the lists.
   `default` is recorded as `RouteCorrected { request, from_role, to_role, basis_was }`. The
   Intake page shows per-rule correction counts so Intake can tune the MRH. Nothing is auto-tuned.
 
-## 6. The chapter's assistant as primary in a role (R4)
+## 6. An AI agent in a role (R4, as corrected by addendum A1)
 
-This generalizes the `page_agent` appointment (per lead, expiring, revocable) into a role-level
+No special case for AI: the chapter's assistant (or any AI agent) fills a role it is **assigned**,
+as primary or backup, through §3a like anyone else, and is bound by the same law. This
+generalizes the `page_agent` appointment (per lead, expiring, revocable) into a holder with a
 term, rather than adding a second mechanism.
 
-- **Who assigns:** the role's human primary assigns the assistant as primary for a term (default
-  30 days, maximum 90). The human becomes the effective backup and stays accountable. The
-  assignment is the `agent` field on `ChapterRoleHeld`.
-- **Who revokes:** the holder or any chapter lead, effective at the next index. Any job token
-  already issued for that role is refused at its next use. Revocation is checked at **use**, not
-  at issue, the same as #1044's sign-out.
-- **What the record says:** every act the assistant takes in the role is recorded with
-  `acting: chapter_agent, in_role: <role_lct>, for: <holder PartyRef>, term: <index>`.
-- **Bound by the same law** as the holder, including second-hand floors such as
-  `not_an_assistant_alone`. The law gate is asked in role `<role>` with actor kind `agent`. Where
-  a floor forbids the act for an assistant alone, the act escalates to the human holder.
-- **What it can never do** is enforced by the act kinds the assistant's job route accepts (an
-  allowlist), not by a check inside each route:
-  - assign, reassign or hand on a role;
-  - appoint another agent;
-  - edit the allow or block lists;
-  - delete anything.
-- **Which roles can take the assistant:** Intake first (it's what L2 and routing step 3 need).
-  The term mechanism is general, so Membership and committee-lead roles can take it later. Chapter
-  lead can't.
+- **Who assigns:** whoever holds the role or has authority to assign it. The offer and its
+  acceptance are one act by the assigner, recorded as such (Q4): an AI doesn't consent on its own
+  behalf.
+- **The limits are law on the role, not an AI rule.** Every role carries, as law:
+  - a term for its holder: optional for a human, always set for an AI (default 30 days, max 90);
+  - revocable by whoever assigns it, effective at the next index. Any job token already issued
+    for that holding is refused at its next use: revocation is checked at **use**, not at issue,
+    the same as #1044's sign-out;
+  - no power to assign or remove holders, or appoint agents, **unless the role carries it**.
+    By default only Chapter lead does.
+- **How the limits are enforced:** the hub derives the act kinds a holding may perform from the
+  role's law, and the agent's job route accepts only those (an allowlist built from the role, not
+  a check inside each route). For every ordinary role that excludes: assigning, removing or
+  handing on a role; appointing another agent; editing the allow or block lists; deleting
+  anything.
+- **What the record says:** every act an AI holder takes is recorded with
+  `acting: <agent>, in_role: <role_lct>, assigned_by: <PartyRef>, term: <index>`. The assigner
+  stays accountable for the assignment.
+- **Bound by the same law**, including second-hand floors such as `not_an_assistant_alone`. The
+  law gate is asked in role `<role>` with actor kind `agent`. Where a floor forbids the act for an
+  assistant alone, it escalates to the backup if human, else to the assigner.
+- **Which roles:** Intake first (it's what L2 and routing step 3 need). The mechanism is general.
+  Whether an AI can hold **Chapter lead**, which carries assignment power by default, is Q5.
 - **Privacy:** under L2 and routing, message text goes into the assistant's job prompt. That's
   the hub's own runner, the same trust as today's page agent. The prompt is composed by the hub
   and isn't stored past the job. The Intake page states this in one plain line before the holder
@@ -230,14 +289,16 @@ term, rather than adding a second mechanism.
 - **Doesn't own:** naming or removing leads (that's Chapter lead), or committee membership.
   Committee leads keep adding people to their own committee, as recommended in the brief. I see no
   reason against it: a committee lead's power stays bounded to their committee.
-- **A removal** ends the person's role holdings. Each affected role reverts to a chapter lead in
-  the same act, so no role is left without a primary.
+- **A removal** ends the person's role holdings, each as a §3a removal in the same act: open
+  tasks go to the backup, else the assigner, so no work is left without an owner. Removing a
+  co-lead is a Chapter-lead act (Q1), not Membership's.
 
 ## 8. Pages (R7)
 
 The role page (`/c/:token/roles/:role`) shows:
 
-- holders and their assignment history: who assigned whom, and when;
+- holders and their history: who offered the role to whom, accepted, handed back, or was
+  removed, and when; "Hand this back" for the holder; "Vacant, waiting for someone" when empty;
 - "Let the chapter's assistant handle this" with a term;
 - the "What this role handles" editor (the MRH, in plain words);
 - for Intake only, "Filtered" and "Always accept / Never accept" (the allow and block lists).
@@ -253,14 +314,17 @@ live check on pub after deploy.
 
 | # | Slice | Covers | Acceptance |
 |---|---|---|---|
-| S1 | **Chapter lead and Intake constituted** from the flagged committee (one migration act); `is_chapter_lead` and routing read the roles; `ChapterRoleHeld`; a lead reassigns Intake from their page; attribution names the lead | 2.1, R2 | AC1 (Intake half) |
+| S1 | **Chapter lead and Intake constituted** from the flagged committee (one migration act, basis `Migrated`); `is_chapter_lead` and routing read the roles; `ChapterRoleHeld`; **the §3a lifecycle: offer, accept, decline, hand-back, last-co-lead rule**; `leave()` rewritten on it; attribution names the actor | 2.1, R2, R8 | AC1 (Intake half), AC6 (a–d) |
 | S2 | **L1 filtering:** carrier facts, hub rules, the Filtered store and view, Intake's allow and block lists, `ignore_from` import, `IntakeFiltered` | R5 L0/L1 | AC3 |
 | S3 | **MRH and deterministic routing:** the MRH editor, address and keyword routes, `route_basis`, `RouteCorrected` | R6 (a), (c) | AC4 (a, b, d) |
-| S4 | **Every role:** Membership (per Q3), committee lead and event organizer roles, lead reassignment, the SEC-06 rule (per Q1) | R1, SEC-06 | AC1 (full) |
-| S5 | **The assistant in a role:** role-level term, act allowlist, revocation at use, L2 labels, the routing proposal and threshold | R4, R5 L2, R6 (b) | AC2, AC4 (c) |
+| S4 | **Every role:** Membership (per Q3), committee lead and event organizer roles, removal with reason, the SEC-06 rule (per Q1) | R1, R8 (3), SEC-06 | AC1 (full) |
+| S5 | **An AI holder:** terms and term-end notices, the act allowlist from role law, revocation at use, L2 labels, the routing proposal and threshold | R4, R8 (5), R5 L2, R6 (b) | AC2, AC4 (c), AC6 (e) |
 | S6 | **Membership powers:** admission, list questions and removals move off the co-leads | R3 | AC5 |
 
-**S1 → S2 → S3 is Intake end to end, which matches dp's order.** S4 comes before S5 because the
+**S1 → S2 → S3 is Intake end to end, which matches dp's order.** The lifecycle goes in S1, not
+later, because S1 is where `ChapterRoleHeld` and reassignment first ship: shipping a bare
+reassignment and then retrofitting offer/accept would change the event shape after it's on the
+ledger. S4 comes before S5 because the
 assistant's "can never reassign" test (AC2) needs real reassignment to test against.
 
 ## 10. Questions for dp, with recommendations
@@ -288,8 +352,26 @@ assistant's "can never reassign" test (AC2) needs real reassignment to test agai
 The reasoning: a misroute costs a human a pass plus a delay, and a false hold costs Intake one tap.
 So err toward holding.
 
+cbp-pm's addendum recommends the same split (a second lead for co-leads, one lead for other
+roles), so Q1 now carries both seats' recommendation.
+
 **Q3 (new, from §2.2). Is the chapter's Membership the §2.10 Membership office?**
 *Recommendation:* yes, filled by the chapter leads through the charter. No second Membership.
+
+**Q4 (addendum A2.1). Is an AI's acceptance its assigner's act?**
+*Recommendation (cbp-pm's, which HUB shares):* yes. The offer and acceptance are one act by the
+assigner, recorded as the assigner's. An AI doesn't consent on its own behalf, so accountability
+for the assignment sits with a party who can be held to it.
+
+**Q5 (new, from A1). Can an AI agent be assigned Chapter lead?**
+A1 says an AI fills whatever role it is assigned, and A2 runs "up to and including co-leads".
+But Chapter lead carries the power to assign roles and appoint agents, so an AI co-lead could
+assign AIs to roles with no human in the chain.
+*Recommendation:* the Chapter-lead role's own law requires at least one human co-lead at all
+times (a law on the role, so A1's "no special case for AI" holds), and an AI co-lead's assignment
+power is limited to ordinary roles, each with a human backup. If dp wants a flat "yes", the
+allowlist in §6 simply widens; if "no", it's one line of role law. Either way it doesn't block
+S1–S3.
 
 ## 11. Out of scope
 
