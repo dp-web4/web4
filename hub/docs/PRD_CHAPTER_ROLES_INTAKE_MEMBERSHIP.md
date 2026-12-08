@@ -171,21 +171,44 @@ or their authority to assign), never the Sovereign.
 
 | Act | Who | Event | Effect |
 |---|---|---|---|
-| Offer | whoever has authority to assign the role; a holder offering it on | `RoleOffered { role, slot, to: Holder, by, term? }` | none yet. The current holder keeps the role. |
-| Accept | the offeree (for an AI, its assigner; see Q4) | `ChapterRoleHeld { basis: Accepted }` | the swap happens atomically: old holder out, new in |
-| Decline | the offeree | `RoleOfferAnswered { offer, declined }` | the role stays with its assigner. No reason field, so nothing is recorded against the person beyond "declined". |
+| Offer | whoever has authority to assign the role; a holder offering it on | `RoleOffered { role, slot, to: Holder, by, term?, outgoing, lapses_at }` | none yet. The current holder keeps the role. `outgoing` says, in advance, where the slot's current holder goes on acceptance (see below). |
+| Accept | the offeree (for an AI, its assigner; see Q4) | `ChapterRoleHeld { basis: Accepted { offer } }` | the swap happens atomically, as the offer's `outgoing` named it. The one event records both the incoming and the outgoing party. |
+| Decline | the offeree | `RoleOfferAnswered { offer, declined }` | the role stays as it was: with its holder, or, if it was vacant, with its assigner. No reason field, so nothing is recorded against the person beyond "declined". |
 | Hand back | the holder, any time, with optional notice (default none, max 30 days) | `ChapterRoleHeld { basis: HandedBack }` at the end of notice | open tasks move to the backup; the role shows **vacant, awaiting assignment** and goes to its assigner |
 | Remove | whoever has authority to assign it | `ChapterRoleHeld { basis: Removed { reason_digest } }` | same task handling as hand-back. Removing a co-lead needs a second lead (Q1). |
-| Term end | the hub, at the term's index | `ChapterRoleHeld { basis: TermEnded }` | same as hand-back. A notice goes to the assigner 7 days before (or at half-term for terms under 14 days). |
+| Term end | the hub's sweep, when the term's wall-clock end passes | `ChapterRoleHeld { basis: TermEnded }` | same as hand-back. A notice goes to the assigner 7 days before (or at half-term for terms under 14 days). |
 
 **Invariants the hub enforces at the act, not after it:**
 
 - **An offer never vacates.** Between offer and acceptance the old holder keeps the role, so
   reassignment stays atomic (this is how §2.4's no-ownerless rule survives A2). An unanswered
   offer lapses after 14 days and is recorded as lapsed, not declined.
+- **`outgoing` is fixed by the offer, never chosen at acceptance (cbp re-review, items 8 and 9).**
+  The values are:
+  - `Out`: the slot's holder leaves the role. This is the default for `Primary` and `Backup`.
+  - `ToBackup`: the primary moves down to backup, and is valid only for the `Primary` slot. If
+    the role already has a backup, that backup leaves the role, which is a removal. So only someone
+    with authority to assign the role may make this offer, never a holder offering its own slot
+    on. When an AI is offered the primary slot over a human, `ToBackup` is the default. That keeps
+    a human backup, which §6's escalation rule relies on. An offerer who can't make that offer
+    has to name `Out` explicitly. In that case §2.4 still fills a human second person for every
+    route.
+  - `Stays`: no one leaves. This is the default for adding a `Seat`.
+  - `OffererExits`: the offering co-lead's seat ends when the offer is accepted. This is how the
+    last co-lead exits.
+- **The clock is the sweep (cbp re-review, item 7).** The time-triggered writes are offer lapse,
+  the end of a hand-back's notice, the term-end notice and term end itself. Each one stores a
+  wall-clock deadline on the act that set it (`lapses_at`, `effective_at`, `ends_at`). The writer
+  is the hub's existing timer, `spawn_sweep` (`rest/commitments.rs:1341`, `sweep_once` at `:1387`
+  on `efd64927`), extended to write these events. There is no second timer. Each deadline is also
+  checked **at use**, like `page_agent`. A holding past `ends_at` is refused at its next act even
+  if the sweep hasn't run, and an offer past `lapses_at` can't be accepted. A late sweep delays
+  the record, but it never extends anyone's power.
 - **The chapter never has zero chapter leads.** A co-lead with another co-lead remaining may hand
   back (the remaining co-lead covers). The **last** co-lead exits only by offering Chapter lead to
-  a successor who accepts; the hand-back and the acceptance are one act. This generalizes today's
+  a successor who accepts. Their exit is carried on the offer (`outgoing: OffererExits`), so the
+  successor's acceptance is the single event that records both parties' acts: the offer by the
+  outgoing lead, and the acceptance by the successor. This generalizes today's
   rule in `leave()` (`chapter.rs:1771-1778` on `efd64927`: "you're the last chapter lead…"), and
   "leave the chapter" becomes "hand back every role I hold", each through this table.
 - **Nothing is lost while vacant.** The role's MRH, lists, history and open tasks stay on the
@@ -193,10 +216,14 @@ or their authority to assign), never the Sovereign.
 - **A declined or lapsed offer is not a mark against anyone.** It appears in the role's history as
   "offered, declined" and nowhere else; it feeds no tensor.
 
-**Acceptance (AC6, from the addendum):** (a) a declined offer leaves the role with its assigner;
+**Acceptance (AC6, from the addendum):** (a) a declined offer leaves the role as it was, tested
+both ways: a held role keeps its holder, and a vacant role stays with its assigner;
 (b) an accepted offer fills it; (c) a hand-back moves open tasks to the backup and shows the role
 vacant; (d) the last co-lead can't exit without an accepted successor; (e) an AI's term expires
-and the role returns vacant, with notice to the assigner.
+and the role returns vacant, with notice to the assigner; (f) an accepted `ToBackup` offer leaves
+the old primary as backup, and an accepted `OffererExits` offer ends the offerer's seat in the same
+event; (g) a holding past `ends_at`, or an offer past `lapses_at`, is refused at use before the
+sweep has run.
 
 ## 4. Intake, part 1: filtering (R5)
 
@@ -317,7 +344,9 @@ term, rather than adding a second mechanism.
   stays accountable for the assignment.
 - **Bound by the same law**, including second-hand floors such as `not_an_assistant_alone`. The
   law gate is asked in role `<role>` with actor kind `agent`. Where a floor forbids the act for an
-  assistant alone, it escalates to the backup if human, else to the assigner.
+  assistant alone, it escalates to the backup if human, else to the assigner. An AI taking the
+  primary slot over a human defaults to `outgoing: ToBackup` (§3a), so the usual case has a human
+  backup.
 - **Which roles:** Intake first (it's what L2 and routing step 3 need). The mechanism is general.
   Whether an AI can hold **Chapter lead**, which carries assignment power by default, is Q5.
 - **Privacy:** under L2 and routing, message text goes into the assistant's job prompt. That's
@@ -357,7 +386,7 @@ live check on pub after deploy.
 
 | # | Slice | Covers | Acceptance |
 |---|---|---|---|
-| S1 | **Chapter lead and Intake constituted** from the flagged committee (one migration act, basis `Migrated`); `is_chapter_lead` and routing read the roles; `ChapterRoleHeld`; **the §3a lifecycle: offer, accept, decline, hand-back, last-co-lead rule**; `leave()` rewritten on it; attribution names the actor | 2.1, R2, R8 | AC1 (Intake half), AC6 (a–d) |
+| S1 | **Chapter lead and Intake constituted** from the flagged committee (one migration act, basis `Migrated`); `is_chapter_lead` and routing read the roles; `ChapterRoleHeld`; **the §3a lifecycle: offer, accept, decline, hand-back, last-co-lead rule, `outgoing`**; `spawn_sweep` writes offer lapse and end of notice; `leave()` rewritten on it; attribution names the actor | 2.1, R2, R8 | AC1 (Intake half), AC6 (a–d, f, g for offers) |
 | S2 | **L1 filtering:** carrier facts, hub rules, the Filtered store and view, Intake's allow and block lists, `ignore_from` import, `IntakeFiltered` | R5 L0/L1 | AC3 |
 | S3 | **MRH and deterministic routing:** the MRH editor, address and keyword routes, `route_basis`, `RouteCorrected` | R6 (a), (c) | AC4 (a, b, d) |
 | S4 | **Every role:** Membership (per Q3), committee lead and event organizer roles, removal with reason, the SEC-06 rule (per Q1) | R1, R8 (3), SEC-06 | AC1 (full) |
