@@ -406,9 +406,9 @@ A chapter volunteer has prototyped a chapter website: a polished public site, ev
 - **Sign out of every app** ends the session at the hub.
 - With the hub's address unset the fork behaves as before; its own tests for the touched areas pass unchanged.
 
-It adds about 1,200 lines across 24 files, and changes no component of his.
+It adds about 1,350 lines across 25 files, and changes no component of his.
 
-**Not done: the data layer is not replaced.** His organizer studio (event authoring, needs, partners, budgets, social drafts) and admin area still read his own database, so they are **off** in hub mode. A lead's core work is on the new page above instead. Listing an event publicly, recaps and the broadcast are still done from the hub's own pages; partners, budgets and social drafts have no home on the hub. Porting those screens onto the contract is the rest of this slice, and it is the larger part: about sixty files call his database directly. It should follow the simplified UI the leads asked for, not reproduce every screen.
+**Not done: the data layer is not replaced.** His organizer studio (event authoring, needs, partners, budgets, social drafts) and admin area still read his own database, so they are **off** in hub mode. A lead's work is on the new pages instead: the whole chapter (goals, needs, milestones, planning) and each event's page (listing, closing, the recap, messages to the list). Partners, budgets and social drafts have no home on the hub, so they have none here. Porting those screens onto the contract is the rest of this slice, and it is the larger part: about sixty files call his database directly. It should follow the simplified UI the leads asked for, not reproduce every screen.
 
 **Still open, and not ours alone:**
 - **The license: done.** The volunteer's repository has carried an MIT license since 2026-12-07. The fork (§6) was made after that; nothing of his was copied before it.
