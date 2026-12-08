@@ -37,7 +37,7 @@ const JOIN_TTL_HOURS: i64 = 48;
 /// A preferences link rides in every message a citizen gets, so it is long-lived. It changes
 /// only that person's own preferences, and can erase only them.
 const PREFS_TTL_DAYS: i64 = 400;
-const JOINS_PER_SOURCE_PER_HOUR: usize = 5;
+const DEFAULT_JOINS_PER_SOURCE_PER_HOUR: usize = 5;
 const DEFAULT_JOINS_PER_DAY: usize = 50;
 const MAX_NAME_LEN: usize = 80;
 const MAX_ADDRESS_LEN: usize = 200;
@@ -123,8 +123,30 @@ static JOINS: LazyLock<Mutex<HashMap<String, PendingJoin>>> = LazyLock::new(Defa
 static JOIN_SOURCES: LazyLock<Mutex<HashMap<String, Vec<DateTime<Utc>>>>> = LazyLock::new(Default::default);
 static JOIN_DAY: LazyLock<Mutex<Vec<DateTime<Utc>>>> = LazyLock::new(Default::default);
 
-fn joins_per_day() -> usize {
-    std::env::var("HUB_CHAPTER_JOINS_PER_DAY").ok().and_then(|v| v.parse().ok()).unwrap_or(DEFAULT_JOINS_PER_DAY)
+/// The two limits on join requests that the host sets.
+///
+/// A source is the address a request came from, so a room of people on one network is one
+/// source. A chapter that asks a room to join raises the per-source limit for the evening
+/// (`HUB_CHAPTER_JOINS_PER_SOURCE_PER_HOUR`); the daily cap (`HUB_CHAPTER_JOINS_PER_DAY`) still
+/// bounds the mail the hub sends. A value that doesn't read as a number leaves the default.
+#[derive(Clone, Copy, Debug)]
+struct JoinLimits {
+    per_source_per_hour: usize,
+    per_day: usize,
+}
+
+impl JoinLimits {
+    fn from_env() -> Self {
+        Self::read(|name| std::env::var(name).ok())
+    }
+
+    fn read(var: impl Fn(&str) -> Option<String>) -> Self {
+        let number = |name: &str, default: usize| var(name).and_then(|v| v.trim().parse().ok()).unwrap_or(default);
+        Self {
+            per_source_per_hour: number("HUB_CHAPTER_JOINS_PER_SOURCE_PER_HOUR", DEFAULT_JOINS_PER_SOURCE_PER_HOUR),
+            per_day: number("HUB_CHAPTER_JOINS_PER_DAY", DEFAULT_JOINS_PER_DAY),
+        }
+    }
 }
 
 fn random_join_id() -> String {
@@ -166,17 +188,17 @@ pub(crate) enum JoinHeld {
 /// S: low/reversible [construct: one mail; nothing on the record or in the contact book]
 /// R: n/a [construct: the public listener; anyone may ask]
 /// W: n/a [construct: no identity is claimed; the limits are the control: one mail per address while
-///    its request waits, JOINS_PER_SOURCE_PER_HOUR per source, a daily cap the operator sets, spent
-///    only by a mail actually queued]
+///    its request waits, a limit per source per hour and a daily cap, both the operator's to set,
+///    spent only by a mail actually queued]
 /// O: pass [construct: the limits are checked before the request is kept]
 /// A: n/a [construct: nothing is recorded until the address confirms]
-/// V: present [construct: the daily cap; the operator can set it to 0]
+/// V: present [construct: the daily cap and the per-source limit; the operator can set either to 0]
 /// verdict: PASS
 pub(crate) fn request_join(state: &HubState, body: &JoinBody, source: &str, now: DateTime<Utc>) -> Result<String, JoinHeld> {
-    request_join_within(state, body, source, now, joins_per_day())
+    request_join_within(state, body, source, now, JoinLimits::from_env())
 }
 
-fn request_join_within(state: &HubState, body: &JoinBody, source: &str, now: DateTime<Utc>, per_day: usize)
+fn request_join_within(state: &HubState, body: &JoinBody, source: &str, now: DateTime<Utc>, limits: JoinLimits)
     -> Result<String, JoinHeld>
 {
     let (Some(name), Some(address)) = (plain_line(&body.name, MAX_NAME_LEN), plausible_address(&body.address)) else {
@@ -192,12 +214,12 @@ fn request_join_within(state: &HubState, body: &JoinBody, source: &str, now: Dat
         let mut sources = JOIN_SOURCES.lock().expect("sources");
         sources.retain(|_, v| { v.retain(|t| *t > now - chrono::Duration::hours(1)); !v.is_empty() });
         let seen = sources.entry(source.to_string()).or_default();
-        if seen.len() >= JOINS_PER_SOURCE_PER_HOUR {
+        if seen.len() >= limits.per_source_per_hour {
             return Err(JoinHeld::SourceLimit);
         }
         let mut day = JOIN_DAY.lock().expect("day");
         day.retain(|t| *t > now - chrono::Duration::hours(24));
-        if day.len() >= per_day {
+        if day.len() >= limits.per_day {
             return Err(JoinHeld::DayLimit);
         }
         seen.push(now);
@@ -285,7 +307,8 @@ fn join_held_answer(why: JoinHeld) -> (StatusCode, &'static str, &'static str) {
         JoinHeld::Unreadable => (StatusCode::BAD_REQUEST, "unreadable",
             "That name or email address didn't read. A name is one line of up to 80 characters."),
         JoinHeld::SourceLimit => (StatusCode::TOO_MANY_REQUESTS, "too_many_from_here",
-            "Too many join requests have come from here in the last hour. Please try again later."),
+            "Too many join requests have come from this network in the last hour. Please try again in an hour, \
+             or ask one of the chapter's leads to add you."),
         JoinHeld::DayLimit => (StatusCode::SERVICE_UNAVAILABLE, "daily_limit",
             "The chapter has sent as many confirmation emails as it can today. Please try again tomorrow."),
         // Not a refusal: [`take_join`] answers it as taken up. Here only so the match is whole.
@@ -726,7 +749,7 @@ mod tests {
         assert!(state_of(&s).chapter.citizens.is_empty());
 
         // One source gets a few an hour; an hour later it may ask again.
-        for i in 0..JOINS_PER_SOURCE_PER_HOUR {
+        for i in 0..DEFAULT_JOINS_PER_SOURCE_PER_HOUR {
             assert!(request_join(&state, &join("Bo", &format!("bo{i}@join.example")), "src-flood", now).is_ok(), "{i}");
         }
         assert_eq!(request_join(&state, &join("Bo", "bo-more@join.example"), "src-flood", now), Err(JoinHeld::SourceLimit));
@@ -829,6 +852,38 @@ mod tests {
     }
 
     /// The name is one line of at most MAX_NAME_LEN characters; the form says so when it isn't.
+    /// A source is a network, so a room of people is one source. The host sets how many may ask
+    /// from one source in an hour; the default is unchanged.
+    #[tokio::test]
+    async fn the_per_source_join_limit_is_the_hosts_to_set() {
+        let (_dir, s) = fresh_rest_state(None).await;
+        let state = state_of(&s);
+        let now = Utc::now();
+        let room = JoinLimits { per_source_per_hour: 40, per_day: 100 };
+        for i in 0..40 {
+            assert!(request_join_within(&state, &join("Guest", &format!("guest{i}@room.example")), "src-room", now, room).is_ok(), "{i}");
+        }
+        assert_eq!(request_join_within(&state, &join("Guest", "guest40@room.example"), "src-room", now, room),
+            Err(JoinHeld::SourceLimit), "one over the setting");
+        // Another network is another source.
+        assert!(request_join_within(&state, &join("Guest", "guest@elsewhere.example"), "src-elsewhere", now, room).is_ok());
+        // Zero closes joining from anywhere, as the daily cap's zero does.
+        assert_eq!(request_join_within(&state, &join("Guest", "shut@room.example"), "src-shut", now,
+            JoinLimits { per_source_per_hour: 0, per_day: 100 }), Err(JoinHeld::SourceLimit));
+
+        // The setting is read from the environment; what doesn't read as a number is the default.
+        let env = |pairs: &'static [(&'static str, &'static str)]| move |name: &str|
+            pairs.iter().find(|(k, _)| *k == name).map(|(_, v)| v.to_string());
+        let l = JoinLimits::read(env(&[]));
+        assert_eq!((l.per_source_per_hour, l.per_day), (DEFAULT_JOINS_PER_SOURCE_PER_HOUR, DEFAULT_JOINS_PER_DAY));
+        let l = JoinLimits::read(env(&[("HUB_CHAPTER_JOINS_PER_SOURCE_PER_HOUR", " 40 "), ("HUB_CHAPTER_JOINS_PER_DAY", "100")]));
+        assert_eq!((l.per_source_per_hour, l.per_day), (40, 100));
+        let l = JoinLimits::read(env(&[("HUB_CHAPTER_JOINS_PER_SOURCE_PER_HOUR", "lots")]));
+        assert_eq!(l.per_source_per_hour, DEFAULT_JOINS_PER_SOURCE_PER_HOUR);
+        // The refusal tells the person what to do next.
+        assert!(join_held_answer(JoinHeld::SourceLimit).2.contains("ask one of the chapter's leads"));
+    }
+
     #[tokio::test]
     async fn a_join_name_is_bounded_and_the_form_says_when_it_does_not_read() {
         let (_dir, s) = fresh_rest_state(None).await;
@@ -879,13 +934,15 @@ mod tests {
 
         // A repeat is held before any limit is spent: with the day cap at zero, and from a source
         // that has used its hour, it still answers as a repeat, not as a limit.
-        for i in 0..JOINS_PER_SOURCE_PER_HOUR {
+        for i in 0..DEFAULT_JOINS_PER_SOURCE_PER_HOUR {
             request_join(&state, &join("Flo", &format!("flo{i}@dedupe.example")), "src-dedupe-full", now).expect("taken");
         }
-        assert_eq!(request_join_within(&state, &join("Flo", "flo0@dedupe.example"), "src-dedupe-full", now, 0),
+        assert_eq!(request_join_within(&state, &join("Flo", "flo0@dedupe.example"), "src-dedupe-full", now,
+            JoinLimits { per_source_per_hour: DEFAULT_JOINS_PER_SOURCE_PER_HOUR, per_day: 0 }),
             Err(JoinHeld::AlreadyWaiting));
         // A new address at the cap is refused, and the answer says why.
-        assert_eq!(request_join_within(&state, &join("Gus", "gus@dedupe.example"), "src-dedupe-4", now, 0), Err(JoinHeld::DayLimit));
+        assert_eq!(request_join_within(&state, &join("Gus", "gus@dedupe.example"), "src-dedupe-4", now,
+            JoinLimits { per_source_per_hour: DEFAULT_JOINS_PER_SOURCE_PER_HOUR, per_day: 0 }), Err(JoinHeld::DayLimit));
         assert_eq!(join_held_answer(JoinHeld::DayLimit).0, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(join_held_answer(JoinHeld::SourceLimit).0, StatusCode::TOO_MANY_REQUESTS);
 
