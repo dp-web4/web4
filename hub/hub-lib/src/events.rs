@@ -1329,6 +1329,36 @@ pub enum HubEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         link_digest: Option<String>,
     },
+    /// The operator registered a client: a front end that may sign people in through the hub
+    /// and call its contract from a browser (`PRD_CHAPTER_LEADS_ASKS.md` §4.6, §4.7). Naming an
+    /// origin widens who can drive the hub from a browser, so it is a recorded act.
+    ClientRegistered {
+        client_id: String,
+        name: String,
+        /// Where the hub may send a person back to after they sign in. Matched exactly.
+        redirect_uris: Vec<String>,
+        /// The web origins whose pages may call the contract from a browser.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        origins: Vec<String>,
+        registered_by: Uuid,
+    },
+    /// The operator revoked a client. Its sessions stop working at once, and its origins lose
+    /// their browser access.
+    ClientRevoked {
+        client_id: String,
+        revoked_by: Uuid,
+    },
+    /// A person ended every session issued for them ("sign out everywhere"). Sessions carry the
+    /// person's epoch; a session from an earlier epoch is refused. `epoch` is the new one, always
+    /// the last plus one.
+    PartyCredentialsVoided {
+        party_id: String,
+        epoch: u64,
+        by: String,
+        via: crate::commitments::AckVia,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link_digest: Option<String>,
+    },
     /// A waiting act was discarded. Nothing it proposed happened.
     ChapterActDiscarded {
         proposal_id: String,
@@ -1601,6 +1631,9 @@ impl HubEvent {
         "committee_need_closed",
         "chapter_act_proposed",
         "chapter_act_discarded",
+        "client_registered",
+        "client_revoked",
+        "party_credentials_voided",
         "chapter_maintainer_appointed",
         "chapter_maintainer_revoked",
         "chapter_page_set",
@@ -1723,6 +1756,9 @@ impl HubEvent {
             Self::CommitteeNeedClosed { .. } => "committee_need_closed",
             Self::ChapterActProposed { .. } => "chapter_act_proposed",
             Self::ChapterActDiscarded { .. } => "chapter_act_discarded",
+            Self::ClientRegistered { .. } => "client_registered",
+            Self::ClientRevoked { .. } => "client_revoked",
+            Self::PartyCredentialsVoided { .. } => "party_credentials_voided",
             Self::ChapterMaintainerAppointed { .. } => "chapter_maintainer_appointed",
             Self::ChapterMaintainerRevoked { .. } => "chapter_maintainer_revoked",
             Self::ChapterPageSet { .. } => "chapter_page_set",

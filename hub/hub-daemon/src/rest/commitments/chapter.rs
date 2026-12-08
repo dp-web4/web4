@@ -32,6 +32,10 @@ mod plans;
 pub(crate) use plans::*;
 mod second_hand;
 pub(crate) use second_hand::*;
+mod signin;
+pub(crate) use signin::*;
+mod app_writes;
+pub(crate) use app_writes::*;
 
 const HOME_LABEL: &[u8] = b"web4-hub chapter home v1\n";
 const HOME_TTL_DAYS: i64 = 45;
@@ -609,6 +613,8 @@ pub(crate) async fn home_page(State(s): State<RestState>, Path(token): Path<Stri
             backups = options(&state, &book, &people, people.iter().map(|p| p.party_id.as_str()).find(|p| *p != me)),
         ));
     }
+    html.push_str(&format!("<form method=\"post\" action=\"/h/{}/signout\" class=\"row\"><span class=\"muted\">Signed in to the chapter \
+        from another app or site?</span><button>Sign out of every app</button></form>", esc(&claim.token)));
     html.push_str(&format!("<p class=\"muted\">This page is yours: it comes from your own link, so please don't forward it. \
         <a href=\"/h/{}/leave\">Not for you?</a></p>", esc(&claim.token)));
     link_page_response(StatusCode::OK, &s.hub_name, &html)
@@ -1437,6 +1443,12 @@ pub(crate) fn due_notices(
                     "{} on {} is finished; {closer} closed it.\n\nWhat happened:\n{}", e.title, local_day(e.starts_at),
                     lines.join("\n")));
             }
+        }
+    }
+    // A sign-in link someone asked for, to the address the chapter already holds for them.
+    for (id, party_id, subject, body) in signin_notices(base, now) {
+        if let Some(p) = chapter_people(state).into_iter().find(|p| p.party_id == state.invites.canonical_id(&party_id)) {
+            push(id, &p, subject, body);
         }
     }
     // Someone offered to help with a need: the committee's leads hear once each.

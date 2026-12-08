@@ -2616,7 +2616,16 @@ pub fn router(state: RestState) -> Router {
         .route("/app/v1/me", get(commitments::app_me))
         .route("/app/v1/committees", get(commitments::app_committees))
         .route("/app/v1/committees/:id", get(commitments::app_committee))
-        .route("/app/v1/events", get(commitments::app_events))
+        .route("/app/v1/events", get(commitments::app_events).post(commitments::app_event_plan))
+        .route("/app/v1/events/:event_id/close", post(commitments::app_event_close))
+        .route("/app/v1/jobs/:job_id/:act", post(commitments::app_job_act))
+        .route("/app/v1/committees/:id/plan", post(commitments::app_plan_set))
+        .route("/app/v1/committees/:id/milestones", post(commitments::app_milestone_add))
+        .route("/app/v1/committees/:id/needs", post(commitments::app_need_post))
+        .route("/app/v1/needs/:need_id/offer", post(commitments::app_need_offer))
+        .route("/app/v1/needs/:need_id/close", post(commitments::app_need_close))
+        .route("/app/v1/proposals/:proposal_id/:what", post(commitments::app_proposal_act))
+        .route("/app/v1/me/signout", post(commitments::app_signout))
         .route("/app/v1/events/:event_id", get(commitments::app_event))
         .route("/app/v1/jobs", get(commitments::app_jobs))
         .route("/app/v1/people", get(commitments::app_people))
@@ -2637,6 +2646,15 @@ pub fn router(state: RestState) -> Router {
         // The second hand (§3.3): confirm or discard an act the chapter's law sent to a second lead.
         .route("/h/:token/waiting/:proposal_id/confirm", post(commitments::home_waiting_confirm))
         .route("/h/:token/waiting/:proposal_id/discard", post(commitments::home_waiting_discard))
+        // The sign-in tool (§4.7): it carries evidence to a registered client. Not an identity service.
+        .route("/h/:token/signout", post(commitments::home_signout))
+        .route("/.well-known/oauth-authorization-server", get(commitments::oauth_metadata))
+        .route("/oauth/authorize", get(commitments::oauth_authorize))
+        .route("/oauth/authorize/:id/mail", post(commitments::oauth_mail))
+        .route("/oauth/authorize/:id/link", post(commitments::oauth_link))
+        .route("/oauth/continue/:token", get(commitments::oauth_continue))
+        .route("/oauth/consent/:token/allow", post(commitments::oauth_allow))
+        .route("/oauth/token", post(commitments::oauth_token))
         // The front page (PRD_CHAPTER_FRONT_PAGE): a lead's controls, and the page maintainer's link.
         .route("/h/:token/maintainers/add", post(commitments::home_maintainer_add))
         .route("/h/:token/maintainers/:maintainer_id/stop", post(commitments::home_maintainer_stop))
@@ -2728,6 +2746,11 @@ pub fn router(state: RestState) -> Router {
         .route("/v1/hubs/:hub_id/pairs/:pair_id/messages",
                post(post_pair_message).get(get_pair_messages))
         .route("/v1/admin/reload-law", post(reload_law))
+        // Browser access to the contract and the token route: answered only for an origin a
+        // registered client names (PRD_CHAPTER_LEADS_ASKS §4.6). Every other path passes untouched.
+        .layer(axum::middleware::from_fn_with_state(state.clone(), commitments::app_cors))
+        // A keyed write is held to the request its key was first used for (the digest of its route and body).
+        .layer(axum::middleware::from_fn(commitments::request_digest))
         .with_state(state)
 }
 
@@ -8401,6 +8424,8 @@ pub fn admin_api_router(state: RestState) -> Router {
         .route("/admin/api/contacts", get(commitments::admin_contacts_list).post(commitments::admin_contact_add))
         .route("/admin/api/chapter", get(commitments::admin_chapter))
         .route("/admin/api/chapter/committees", post(commitments::admin_committee_set))
+        .route("/admin/api/chapter/clients", get(commitments::admin_clients).post(commitments::admin_client_register))
+        .route("/admin/api/chapter/clients/:client_id/revoke", post(commitments::admin_client_revoke))
         .route("/admin/api/chapter/events", post(commitments::admin_plan_event))
         .route("/admin/api/chapter/intake", post(commitments::admin_intake))
         .route("/admin/api/chapter/notices", get(commitments::admin_notices_due))

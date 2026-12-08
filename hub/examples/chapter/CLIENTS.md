@@ -52,7 +52,49 @@ Each of these is a gap in the contract, not in the client. They are tracked agai
 | Event ids name words, not records | A front page event's `id` is stable while its title and date are. Edit either and links to it break. | Listed events have their own ids (PRD §4.3) |
 | One fixed time offset | The hub knows an offset from UTC, not a named zone. A client that wants daylight saving has to be told the zone itself. | Named time zones (PRD §7, still "not yet") |
 | No partners or sponsors | The second site shows an event's sponsors. The hub doesn't hold them. | Not planned; stays the site's own, or a later slice |
-| Nobody can sign in from the second site | Its accounts are its own, and the hub does not take a client's word for who someone is. | The sign-in tool (PRD §4.7) |
+| Nobody can sign in from the second site | Its accounts are its own, and the hub does not take a client's word for who someone is. | Built: the sign-in tool (above). Wiring the second site to it is part of the fork (PRD §6). |
+
+## Signing people in
+
+A client that wants a person's own view, or wants to act for them, sends them to the hub to sign in. The hub is **not an identity provider**: a session says only what the person showed the hub, and the hub weighs it as that on every call.
+
+1. **The host registers the client** on the operator plane, with the exact addresses it may send people back to, and the web origins whose pages may call the contract from a browser:
+   ```bash
+   curl -s -X POST http://127.0.0.1:8782/admin/api/chapter/clients -H 'content-type: application/json' \
+     -d '{"name":"Chapter site","redirect_uris":["https://site.example.org/auth/callback"],"origins":["https://site.example.org"]}'
+   ```
+   It answers with a `client_id`. `POST …/clients/<client_id>/revoke` ends every session it holds.
+
+   **If the hub sits behind a proxy or tunnel,** tell it which header carries the visitor's address, so its per-visitor limits count real visitors: set `HUB_CLIENT_IP_HEADER` (for example `cf-connecting-ip` behind Cloudflare). Unset, the hub uses the last `X-Forwarded-For` hop, the one the nearest proxy added. It never trusts the first hop, which is whatever the visitor wrote.
+2. **The client starts sign-in** with OAuth 2.1's authorization code and PKCE (S256). There is no client secret. `GET /.well-known/oauth-authorization-server` names the two routes.
+3. **The person shows the hub it's them**, on the hub's own page: the address the chapter has for them (the hub mails a one-time link), or their chapter link.
+4. **The client gets** an access token (one hour) and a refresh token (thirty days), and sends the access token as a bearer.
+
+Three things a client must do:
+
+- **Check `state`.** Send a fresh random `state` with each sign-in, keep it with the browser that started it, and refuse a callback whose `state` isn't that one. The hub's page asks the person to open their mailed link in the same browser but can't enforce it; your `state` check is what stops someone else's sign-in being finished in your user's browser.
+- **Use each refresh token once.** A refresh (`grant_type=refresh_token`, with your `client_id`) answers with a new access token **and a new refresh token**. Keep the new one and drop the old. If an old one is ever presented again, the hub ends that whole session, for whoever holds it: it can't tell a thief from you. Don't fire two refreshes at once.
+- **A started sign-in lasts 30 minutes.** The mailed link can take a few minutes to arrive.
+
+What a session can do is what the person can do from their own chapter page. `GET /app/v1/me` says who the hub takes the caller to be, what they showed (`evidence`), and through which app.
+
+A person ends every session from their chapter page ("Sign out of every app"), or a client does it for them with `POST /app/v1/me/signout`.
+
+## Writing
+
+Every write answers one of three ways:
+
+| `result` | Status | Meaning |
+|---|---|---|
+| `recorded` | 200 | Done. `record_index` says where it is on the chapter's record. |
+| `waiting` | 202 | The chapter's rules sent it to a second person. `proposal_id` names it; it shows on `GET /app/v1/proposals` for whoever can confirm it. |
+| `refused` | 401, 403, 404, 409 | Not done. `error` says why, in plain words. |
+
+Send an `Idempotency-Key` header with a write you may retry. A repeat with the same key returns the first answer and records nothing new.
+
+- **One key, one request.** The same key on a different route or body is refused (422). Make a new key for each new thing you ask.
+- **A repeat that arrives while the first is still running** is refused (409). Wait a moment and send it again; it then gets the first one's answer.
+- Keys are kept for a day, per person.
 
 ## Rules for a client
 
@@ -61,3 +103,5 @@ Each of these is a gap in the contract, not in the client. They are tracked agai
 - **Ask `GET /app/v1/me` first.** It answers `signed_in: false` for a visitor, without an error.
 - **A 401 means the credential wasn't accepted,** not that the person is a visitor. Don't fall back to the public view silently.
 - **Keep protocol words off the screen.** The contract uses none, so a client has none to leak.
+- **`mine`, `can_close` and `can_edit` are for drawing a screen.** The hub decides again on every write. Hide a button if you like; never treat it as permission.
+- **Show `waiting` as waiting.** The act hasn't happened. Say who can confirm it.

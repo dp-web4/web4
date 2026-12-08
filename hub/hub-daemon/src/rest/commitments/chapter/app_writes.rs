@@ -1,0 +1,740 @@
+//! The client contract's writes (`hub/docs/PRD_CHAPTER_LEADS_ASKS.md` §4.6).
+//!
+//! **Every write here calls the same function as the button that does it on the hub's own
+//! pages.** The route reads who is asking and what they showed, takes the same lock, and hands
+//! over. So a client can do exactly what the person can do from their chapter page: no more, and
+//! with the same checks. What a view called `mine`, `can_close` or `can_edit` is a hint for
+//! drawing a screen; nothing here trusts it.
+//!
+//! Every write answers one of three ways:
+//!
+//! - `recorded`, with `record_index` (where a reader finds the entry);
+//! - `waiting`, with `proposal_id`: the chapter's rules sent it to a second person (§3.3);
+//! - `refused`, with `error`: a reason in plain words. The HTTP status says what kind.
+//!
+//! A write may carry an `Idempotency-Key`. A repeat with the same key, by the same person,
+//! returns the first answer and records nothing new.
+
+use super::*;
+use hub_lib::chapter::NeedOutcome;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
+
+/// Who is acting, and what they showed.
+pub(crate) struct Acting {
+    pub me: String,
+    pub ev: Evidence,
+}
+
+/// What the hub holds for one `(person, Idempotency-Key)`.
+#[derive(Clone, Debug)]
+enum Slot {
+    /// The first request with this key is running. A second one doesn't act.
+    Running { until: DateTime<Utc> },
+    /// The first request's answer, and the digest of the request it answered.
+    Done { digest: String, status: StatusCode, body: serde_json::Value, until: DateTime<Utc> },
+}
+
+impl Slot {
+    fn until(&self) -> DateTime<Utc> {
+        match self { Slot::Running { until } | Slot::Done { until, .. } => *until }
+    }
+}
+
+static IDEMPOTENT: LazyLock<Mutex<HashMap<(String, String), Slot>>> = LazyLock::new(Default::default);
+const IDEMPOTENT_TTL_HOURS: i64 = 24;
+const IDEMPOTENT_RUNNING_SECS: i64 = 120;
+const MAX_IDEMPOTENT: usize = 5000;
+
+/// The header [`request_digest`] sets: a digest of the route and the body, so a key can be held
+/// to the request it was first used for. Never the client's word: the middleware removes any
+/// copy that arrives.
+pub(crate) const REQUEST_DIGEST: &str = "x-hub-request-digest";
+
+/// For a keyed write to the contract, read the body once and note a digest of the route and the
+/// body in [`REQUEST_DIGEST`]. Every other request passes untouched, apart from losing any such
+/// header it came with.
+pub(crate) async fn request_digest(req: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    use sha2::Digest;
+    let (mut parts, body) = req.into_parts();
+    parts.headers.remove(REQUEST_DIGEST);
+    let keyed = parts.method == axum::http::Method::POST && parts.uri.path().starts_with("/app/v1/")
+        && parts.headers.contains_key("idempotency-key");
+    if !keyed {
+        return next.run(axum::extract::Request::from_parts(parts, body)).await;
+    }
+    let Ok(bytes) = axum::body::to_bytes(body, 1 << 20).await else {
+        let (st, body) = refusal(ApiError { status: StatusCode::PAYLOAD_TOO_LARGE, message: "that request is too large".into() });
+        return json_answer(st, &body);
+    };
+    let mut h = sha2::Sha256::new();
+    h.update(parts.uri.path_and_query().map(|p| p.as_str()).unwrap_or("").as_bytes());
+    h.update([0u8]);
+    h.update(&bytes);
+    if let Ok(v) = axum::http::HeaderValue::from_str(&format!("{:x}", h.finalize())) {
+        parts.headers.insert(REQUEST_DIGEST, v);
+    }
+    next.run(axum::extract::Request::from_parts(parts, axum::body::Body::from(bytes))).await
+}
+
+/// Holds a key's `Running` mark. If the write ends without an answer (the request was dropped),
+/// the mark goes with it, so a retry isn't refused for two minutes.
+struct Claim(Option<(String, String)>);
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if let Some(k) = self.0.take() {
+            let mut map = IDEMPOTENT.lock().expect("idempotent");
+            if matches!(map.get(&k), Some(Slot::Running { .. })) {
+                map.remove(&k);
+            }
+        }
+    }
+}
+
+fn json_answer(status: StatusCode, body: &serde_json::Value) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    (status, [(axum::http::header::CACHE_CONTROL, "no-store")], Json(body.clone())).into_response()
+}
+
+fn refusal(e: ApiError) -> (StatusCode, serde_json::Value) {
+    let (status, message) = e.into_parts();
+    (status, serde_json::json!({ "result": "refused", "error": message }))
+}
+
+/// An act's outcome as the contract says it, with whatever else the client needs (`job_id`…).
+fn outcome_json(outcome: &ActOutcome, mut extra: serde_json::Value) -> serde_json::Value {
+    let obj = extra.as_object_mut().expect("extra is an object");
+    match outcome {
+        ActOutcome::Recorded { index } => {
+            obj.insert("result".into(), "recorded".into());
+            obj.insert("record_index".into(), (*index).into());
+        }
+        ActOutcome::Waiting { proposal_id, can_step_up, .. } => {
+            obj.insert("result".into(), "waiting".into());
+            obj.insert("proposal_id".into(), proposal_id.clone().into());
+            obj.insert("can_step_up".into(), (*can_step_up).into());
+        }
+    }
+    extra
+}
+
+fn recorded(index: u64, extra: serde_json::Value) -> serde_json::Value {
+    outcome_json(&ActOutcome::Recorded { index }, extra)
+}
+
+/// Run one write: read the caller, honour an `Idempotency-Key`, take the lock if the act needs
+/// the caller to hold it, run the act, and say what happened.
+async fn write<F, Fut>(s: RestState, headers: axum::http::HeaderMap, hold_lock: bool, act: F) -> axum::response::Response
+where
+    F: FnOnce(RestState, Acting) -> Fut,
+    Fut: std::future::Future<Output = Result<serde_json::Value, ApiError>>,
+{
+    let caller = {
+        let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
+        match caller_of(&s, &state, &headers) {
+            Ok(c) => c,
+            Err(e) => { let (st, body) = refusal(e); return json_answer(st, &body); }
+        }
+    };
+    let (Some(me), Some(ev)) = (caller.viewer.party().map(str::to_string), caller.evidence) else {
+        let (st, body) = refusal(ApiError::unauthorized("sign in to do this"));
+        return json_answer(st, &body);
+    };
+    let key = headers.get("idempotency-key").and_then(|v| v.to_str().ok()).map(str::trim)
+        .filter(|k| !k.is_empty() && k.len() <= 200).map(|k| (me.clone(), k.to_string()));
+    let now = Utc::now();
+    let digest = headers.get(REQUEST_DIGEST).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    // Look the key up and claim it in one step, under one lock, before anything runs: of two
+    // requests with the same key (a retry after a timeout), exactly one acts.
+    let mut claim = Claim(None);
+    if let Some(k) = &key {
+        let mut map = IDEMPOTENT.lock().expect("idempotent");
+        map.retain(|_, v| v.until() > now);
+        match map.get(k) {
+            Some(Slot::Done { digest: first, status, body, .. }) => {
+                if *first == digest {
+                    return json_answer(*status, body);
+                }
+                let (st, body) = refusal(ApiError { status: StatusCode::UNPROCESSABLE_ENTITY,
+                    message: "that Idempotency-Key was already used for a different request".into() });
+                return json_answer(st, &body);
+            }
+            Some(Slot::Running { .. }) => {
+                let (st, body) = refusal(ApiError::conflict("a request with that Idempotency-Key is still running; try again in a moment"));
+                return json_answer(st, &body);
+            }
+            None => {
+                // Full: the oldest answer goes, so a new key is never silently unprotected.
+                if map.len() >= MAX_IDEMPOTENT {
+                    let oldest = map.iter().filter(|(_, v)| matches!(v, Slot::Done { .. }))
+                        .min_by_key(|(_, v)| v.until()).map(|(k, _)| k.clone());
+                    match oldest {
+                        Some(o) => { map.remove(&o); }
+                        None => {
+                            let (st, body) = refusal(ApiError { status: StatusCode::SERVICE_UNAVAILABLE,
+                                message: "too many requests are running; try again in a moment".into() });
+                            return json_answer(st, &body);
+                        }
+                    }
+                }
+                map.insert(k.clone(), Slot::Running { until: now + chrono::Duration::seconds(IDEMPOTENT_RUNNING_SECS) });
+                claim.0 = Some(k.clone());
+            }
+        }
+    }
+    let result = if hold_lock {
+        let _serial = COMMITMENT_LOCK.lock().await;
+        act(s.clone(), Acting { me, ev }).await
+    } else {
+        act(s.clone(), Acting { me, ev }).await
+    };
+    let (status, body) = match result {
+        Ok(v) => (if v["result"] == "waiting" { StatusCode::ACCEPTED } else { StatusCode::OK }, v),
+        Err(e) => refusal(e),
+    };
+    if let Some(k) = key {
+        let mut map = IDEMPOTENT.lock().expect("idempotent");
+        if status.is_server_error() {
+            // A server error isn't an answer: the client should try again, and may.
+            map.remove(&k);
+        } else {
+            map.insert(k, Slot::Done { digest, status, body: body.clone(), until: now + chrono::Duration::hours(IDEMPOTENT_TTL_HOURS) });
+        }
+        claim.0 = None;
+    }
+    json_answer(status, &body)
+}
+
+/// What the chapter's law says about answering a job on this evidence. A job answer can't wait
+/// for a second hand (it is the person's own word about their own job), so an escalation is a
+/// refusal that names the rule.
+async fn job_law(s: &RestState, job_id: &str, act: LinkAct, a: &Acting) -> Result<(), ApiError> {
+    let event = match act {
+        LinkAct::Ack => HubEvent::CommitmentAcknowledged { commitment_id: job_id.to_string(), party_id: a.me.clone(),
+            via: a.ev.via, link_digest: None },
+        LinkAct::Done => HubEvent::CommitmentResolved { commitment_id: job_id.to_string(), outcome: Outcome::Done,
+            by: a.me.clone(), resolved_at: Utc::now(), owner_acknowledged: true, link_digest: None },
+        other => HubEvent::CommitmentMoved { commitment_id: job_id.to_string(), by: a.me.clone(), via: a.ev.via,
+            move_kind: match other {
+                LinkAct::Stuck => MoveKind::Stuck,
+                LinkAct::Update => MoveKind::Update,
+                _ => MoveKind::Handoff,
+            }, to: None, note_ref: None, link_digest: None },
+    };
+    match evidence_law_says(s, "job_party", &event, a.ev).await? {
+        LawSays::Allow => Ok(()),
+        LawSays::Escalate(norm) | LawSays::Deny(norm) => Err(ApiError { status: StatusCode::FORBIDDEN,
+            message: format!("the chapter's rules don't take that from here ({norm}); use the link in your email") }),
+    }
+}
+
+/// `POST /app/v1/jobs/:job_id/:act`: the answers a job's own link gives: `ack`, `update`,
+/// `done`, `stuck`, `handoff`, `take`.
+///
+/// surface: app job answer   act: a person named on a job says where it stands, hands it on or takes it
+/// S: low/reversible [construct: the same acts the job's link gives; audited there]
+/// R: n/a   W: pass [construct: caller_of, then act_as: the role is re-read under COMMITMENT_LOCK
+///    and the answer must be open to this person now; law sees the evidence first (job_law)]
+/// O: pass [construct: act_as checks before checked_witness]   A: pass [construct: the entry carries via]
+/// V: n/a
+/// verdict: PASS
+pub(crate) async fn app_job_act(
+    State(s): State<RestState>, Path((job_id, act)): Path<(String, String)>, headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    write(s, headers, false, |s, a| async move {
+        let act = match act.as_str() {
+            "ack" => LinkAct::Ack,
+            "update" => LinkAct::Update,
+            "done" => LinkAct::Done,
+            "stuck" => LinkAct::Stuck,
+            "handoff" => LinkAct::Handoff,
+            "take" => LinkAct::Take,
+            _ => return Err(ApiError::not_found("that isn't something you can say about a job")),
+        };
+        job_law(&s, &job_id, act, &a).await?;
+        let v = act_as(&s, &job_id, &a.me, act, a.ev.via, None).await?;
+        Ok(recorded(v["entry_index"].as_u64().unwrap_or_default(), serde_json::json!({ "job_id": job_id })))
+    }).await
+}
+
+/// `POST /app/v1/events`: plan an event (a lead of its committee). The standard checklist
+/// becomes its items.
+pub(crate) async fn app_event_plan(
+    State(s): State<RestState>, headers: axum::http::HeaderMap, Json(body): Json<PlanBody>,
+) -> axum::response::Response {
+    write(s, headers, true, |s, a| async move {
+        let v = plan_event(&s, body, &a.me, a.ev.via, None, false).await?;
+        Ok(recorded(v["entry_index"].as_u64().unwrap_or_default(), serde_json::json!({ "event_id": v["event_id"] })))
+    }).await
+}
+
+/// Close an event: its owner, its backup, or a lead of its committee. The caller holds
+/// [`COMMITMENT_LOCK`].
+pub(crate) async fn close_event(s: &RestState, event_id: &str, me: &str, via: AckVia, digest: Option<String>) -> Result<u64, ApiError> {
+    let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
+    let e = state.chapter.events.get(event_id).ok_or_else(|| ApiError::not_found("that event isn't here"))?;
+    let may = e.owner.party_id == me || e.backup.party_id == me
+        || state.chapter.committees.get(&e.committee_id).is_some_and(|k| is_lead_of(&state, k, me));
+    if !may {
+        return Err(ApiError { status: StatusCode::FORBIDDEN,
+            message: "only the event's owner, its backup or a committee lead can close it".into() });
+    }
+    chapter_witness(s, HubEvent::ChapterEventClosed {
+        event_id: event_id.to_string(), by: me.to_string(), via, link_digest: digest, closed_at: Utc::now(),
+    }).await
+}
+
+/// `POST /app/v1/events/:event_id/close`
+pub(crate) async fn app_event_close(
+    State(s): State<RestState>, Path(event_id): Path<String>, headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    write(s, headers, true, |s, a| async move {
+        let index = close_event(&s, &event_id, &a.me, a.ev.via, None).await?;
+        Ok(recorded(index, serde_json::json!({ "event_id": event_id })))
+    }).await
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GoalBody {
+    pub goal: String,
+    /// The quarter, like "2027-Q1". Left out: the current one.
+    #[serde(default)]
+    pub period: Option<String>,
+}
+
+/// `POST /app/v1/committees/:id/plan`
+pub(crate) async fn app_plan_set(
+    State(s): State<RestState>, Path(id): Path<String>, headers: axum::http::HeaderMap, Json(body): Json<GoalBody>,
+) -> axum::response::Response {
+    write(s, headers, true, |s, a| async move {
+        let period = body.period.unwrap_or_else(|| current_period(Utc::now()));
+        let out = set_plan(&s, &id, &period, &body.goal, &a.me, a.ev, None).await?;
+        Ok(outcome_json(&out, serde_json::json!({ "period": period })))
+    }).await
+}
+
+/// `POST /app/v1/committees/:id/milestones`
+pub(crate) async fn app_milestone_add(
+    State(s): State<RestState>, Path(id): Path<String>, headers: axum::http::HeaderMap, Json(body): Json<MilestoneBody>,
+) -> axum::response::Response {
+    write(s, headers, true, |s, a| async move {
+        let v = add_milestone(&s, &id, body, &a.me).await?;
+        Ok(recorded(v["record_index"].as_u64().unwrap_or_default(),
+            serde_json::json!({ "job_id": v["job_id"], "period": v["period"] })))
+    }).await
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NeedBody {
+    pub text: String,
+    #[serde(default)]
+    pub public: bool,
+}
+
+/// `POST /app/v1/committees/:id/needs`
+pub(crate) async fn app_need_post(
+    State(s): State<RestState>, Path(id): Path<String>, headers: axum::http::HeaderMap, Json(body): Json<NeedBody>,
+) -> axum::response::Response {
+    write(s, headers, true, |s, a| async move {
+        let (need_id, out) = post_need(&s, &id, &body.text, body.public, &a.me, a.ev, None).await?;
+        Ok(outcome_json(&out, serde_json::json!({ "need_id": need_id })))
+    }).await
+}
+
+/// `POST /app/v1/needs/:need_id/offer`: "I can help."
+pub(crate) async fn app_need_offer(
+    State(s): State<RestState>, Path(need_id): Path<String>, headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    write(s, headers, true, |s, a| async move {
+        let out = offer_need(&s, &need_id, &a.me, a.ev, None).await?;
+        Ok(outcome_json(&out, serde_json::json!({ "need_id": need_id })))
+    }).await
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NeedCloseBody {
+    /// `filled` or `withdrawn`.
+    pub outcome: NeedOutcome,
+}
+
+/// `POST /app/v1/needs/:need_id/close`
+pub(crate) async fn app_need_close(
+    State(s): State<RestState>, Path(need_id): Path<String>, headers: axum::http::HeaderMap, Json(body): Json<NeedCloseBody>,
+) -> axum::response::Response {
+    write(s, headers, true, |s, a| async move {
+        let out = close_need(&s, &need_id, body.outcome, &a.me, a.ev, None).await?;
+        Ok(outcome_json(&out, serde_json::json!({ "need_id": need_id })))
+    }).await
+}
+
+/// `POST /app/v1/proposals/:proposal_id/:what`: `confirm` (the second hand) or `discard`.
+pub(crate) async fn app_proposal_act(
+    State(s): State<RestState>, Path((proposal_id, what)): Path<(String, String)>, headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    write(s, headers, true, |s, a| async move {
+        let index = match what.as_str() {
+            "confirm" => confirm_act(&s, &proposal_id, &a.me, a.ev.via).await?,
+            "discard" => discard_act(&s, &proposal_id, &a.me, a.ev.via, None).await?,
+            _ => return Err(ApiError::not_found("confirm it or discard it")),
+        };
+        Ok(recorded(index, serde_json::json!({ "proposal_id": proposal_id })))
+    }).await
+}
+
+/// `POST /app/v1/me/signout`: end every session issued for the caller, this one included.
+pub(crate) async fn app_signout(State(s): State<RestState>, headers: axum::http::HeaderMap) -> axum::response::Response {
+    write(s, headers, true, |s, a| async move {
+        let index = void_credentials(&s, &a.me, a.ev.via, None).await?;
+        Ok(recorded(index, serde_json::json!({})))
+    }).await
+}
+
+/// The contract's writes, as OpenAPI names them: path, operation id, what it does, and the
+/// schema of its body (empty: no body).
+pub(crate) const APP_WRITES: [(&str, &str, &str, &str); 10] = [
+    ("/app/v1/jobs/{job_id}/{act}", "JobAnswer", "Say where a job stands: ack, update, done, stuck, handoff or take.", ""),
+    ("/app/v1/events", "PlanEvent", "Plan an event. A lead of its committee.", "PlanEventBody"),
+    ("/app/v1/events/{event_id}/close", "CloseEvent", "Close an event. Its owner, its backup, or a committee lead.", ""),
+    ("/app/v1/committees/{id}/plan", "SetGoal", "Set a committee's goal for a quarter. Its leads, or a chapter lead.", "GoalBody"),
+    ("/app/v1/committees/{id}/milestones", "AddMilestone", "Add a milestone: a job with an owner, a backup and a date.", "MilestoneBody"),
+    ("/app/v1/committees/{id}/needs", "PostNeed", "Ask for something.", "NeedBody"),
+    ("/app/v1/needs/{need_id}/offer", "OfferOnNeed", "Say \"I can help\". It assigns nothing.", ""),
+    ("/app/v1/needs/{need_id}/close", "CloseNeed", "Close a need as filled or withdrawn.", "NeedCloseBody"),
+    ("/app/v1/proposals/{proposal_id}/{what}", "ProposalAct", "Confirm or discard something that is waiting for a second person.", ""),
+    ("/app/v1/me/signout", "SignOutEverywhere", "End every session issued for the caller.", ""),
+];
+
+/// The schemas of the write bodies and of the answer, for the contract's description.
+pub(crate) fn write_schemas() -> serde_json::Value {
+    use serde_json::json;
+    let s = || json!({ "type": "string" });
+    json!({
+        "WriteAnswer": { "type": "object", "required": ["result"], "properties": {
+            "result": { "type": "string", "enum": ["recorded", "waiting", "refused"],
+                "description": "recorded: done. waiting: sent to a second person. refused: not done, see error." },
+            "record_index": { "type": "integer", "description": "Where a reader finds the entry. With recorded." },
+            "proposal_id": { "type": "string", "description": "What is waiting. With waiting, and on proposal routes." },
+            "can_step_up": { "type": "boolean", "description": "With waiting: the person could do it alone on stronger evidence." },
+            "error": { "type": "string", "description": "Why, in plain words. With refused." },
+            "job_id": s(), "event_id": s(), "need_id": s(), "period": s(),
+        } },
+        "PlanEventBody": { "type": "object", "required": ["title", "date", "committee_id", "owner", "backup"], "properties": {
+            "title": s(), "date": { "type": "string", "format": "date", "description": "In the chapter's own time." },
+            "time": { "type": "string", "description": "HH:MM. Left out: 18:00." },
+            "committee_id": s(), "owner": { "type": "string", "description": "A person's id." }, "backup": s(),
+            "items": { "type": "array", "items": s(), "description": "Checklist ids to include. Left out: all." },
+        } },
+        "GoalBody": { "type": "object", "required": ["goal"], "properties": {
+            "goal": { "type": "string", "maxLength": 280 },
+            "period": { "type": "string", "description": "Like 2027-Q1. Left out: the current quarter." },
+        } },
+        "MilestoneBody": { "type": "object", "required": ["title", "date", "owner", "backup"], "properties": {
+            "title": s(), "date": { "type": "string", "format": "date" }, "owner": s(), "backup": s(),
+        } },
+        "NeedBody": { "type": "object", "required": ["text"], "properties": {
+            "text": { "type": "string", "maxLength": 200 }, "public": { "type": "boolean" },
+        } },
+        "NeedCloseBody": { "type": "object", "required": ["outcome"], "properties": {
+            "outcome": { "type": "string", "enum": ["filled", "withdrawn"] },
+        } },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rest::channel_e2e_tests::fresh_rest_state;
+
+    async fn contact(s: &RestState, name: &str) -> PartyRef {
+        let v = add_contact(s, ContactBody { name: name.into(),
+            address: format!("{}@example.org", name.to_lowercase().replace(' ', ".")) }).await.expect("contact");
+        PartyRef { party_id: v["party"]["party_id"].as_str().unwrap().into(), kind: PartyKind::Contact }
+    }
+
+    async fn committee(s: &RestState, name: &str, leads: Vec<PartyRef>, members: Vec<PartyRef>, inbox: bool) -> String {
+        let _serial = COMMITMENT_LOCK.lock().await;
+        let id = ch::new_id();
+        chapter_witness(s, HubEvent::CommitteeSet { committee_id: id.clone(), name: name.into(), purpose: String::new(),
+            leads, members, inbox, retired: false, set_by: s.sovereign_lct_id }).await.expect("committee");
+        id
+    }
+
+    fn state_of(s: &RestState) -> HubState {
+        let ledger = s.ledger.try_lock().expect("ledger");
+        s.projected(&ledger)
+    }
+
+    fn bearer(token: &str) -> axum::http::HeaderMap {
+        let mut h = axum::http::HeaderMap::new();
+        h.insert(axum::http::header::AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
+        h
+    }
+
+    async fn json_of(r: axum::response::Response) -> (StatusCode, serde_json::Value) {
+        let status = r.status();
+        let bytes = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    fn day(days: i64) -> String {
+        (Utc::now() + chrono::Duration::days(days)).with_timezone(&chapter_offset()).format("%Y-%m-%d").to_string()
+    }
+
+    /// Slice 5's done-when, for writes: a registered client, with a session, does every write
+    /// built so far, and each lands as the same act the hub's own page would record.
+    #[tokio::test]
+    async fn a_client_with_a_session_does_every_write_and_each_is_the_page_s_own_act() {
+        let (_dir, s) = fresh_rest_state(None).await;
+        let (nat, yem, pat, quinn) = (contact(&s, "Natalie Lead").await, contact(&s, "Yemaya Co").await,
+            contact(&s, "Pat Partner").await, contact(&s, "Quinn Q").await);
+        committee(&s, "Chapter leads", vec![nat.clone(), yem.clone()], vec![], true).await;
+        let partners = committee(&s, "Partnerships", vec![pat.clone()], vec![quinn.clone()], false).await;
+        let (client_id, key) = {
+            let _serial = COMMITMENT_LOCK.lock().await;
+            let c = register_client(&s, ClientBody { name: "Chapter site".into(),
+                redirect_uris: vec!["https://site.example.org/cb".into()], origins: vec!["https://site.example.org".into()] })
+                .await.expect("client")["client_id"].as_str().unwrap().to_string();
+            (c, link_key_or_create(&s.paths.root).expect("key"))
+        };
+        let session = |p: &PartyRef| bearer(&signin::testing::session_for(&key, &p.party_id, &client_id, SignInBasis::Email, 0));
+        let (as_pat, as_quinn, as_nat) = (session(&pat), session(&quinn), session(&nat));
+
+        // A visitor can't write, and neither can a token the hub didn't make.
+        let (st, v) = json_of(app_need_offer(State(s.clone()), Path("x".into()), axum::http::HeaderMap::new()).await).await;
+        assert_eq!((st, v["result"].as_str()), (StatusCode::UNAUTHORIZED, Some("refused")));
+        assert_eq!(json_of(app_need_offer(State(s.clone()), Path("x".into()), bearer("nope")).await).await.0, StatusCode::UNAUTHORIZED);
+
+        // Plan: a goal, a milestone, a need.
+        let (st, v) = json_of(app_plan_set(State(s.clone()), Path(partners.clone()), as_pat.clone(),
+            Json(GoalBody { goal: "Two venues signed".into(), period: None })).await).await;
+        assert_eq!((st, v["result"].as_str()), (StatusCode::OK, Some("recorded")), "{v}");
+        assert!(v["record_index"].is_u64() && v["period"].is_string());
+        // A member who doesn't lead the committee is refused, with the reason.
+        let (st, v) = json_of(app_plan_set(State(s.clone()), Path(partners.clone()), as_quinn.clone(),
+            Json(GoalBody { goal: "Not mine".into(), period: None })).await).await;
+        assert_eq!((st, v["result"].as_str()), (StatusCode::FORBIDDEN, Some("refused")));
+        assert!(v["error"].as_str().unwrap().contains("only a lead"));
+
+        let (st, v) = json_of(app_milestone_add(State(s.clone()), Path(partners.clone()), as_pat.clone(),
+            Json(MilestoneBody { title: "February venue booked".into(), date: day(20), owner: quinn.party_id.clone(),
+                backup: pat.party_id.clone() })).await).await;
+        assert_eq!((st, v["result"].as_str()), (StatusCode::OK, Some("recorded")), "{v}");
+        let job = v["job_id"].as_str().unwrap().to_string();
+
+        let (_, v) = json_of(app_need_post(State(s.clone()), Path(partners.clone()), as_pat.clone(),
+            Json(NeedBody { text: "A venue for 60".into(), public: true })).await).await;
+        assert_eq!(v["result"], "recorded");
+        let need = v["need_id"].as_str().unwrap().to_string();
+
+        // The record says how each arrived: through a session.
+        let state = state_of(&s);
+        assert_eq!(state.chapter.needs[&need].via, AckVia::Session);
+        assert_eq!(state.chapter.plan(&partners, &current_period(Utc::now())).unwrap().via, AckVia::Session);
+
+        // Offer, and close.
+        let (_, v) = json_of(app_need_offer(State(s.clone()), Path(need.clone()), as_nat.clone()).await).await;
+        assert_eq!(v["result"], "recorded");
+        let (st, _) = json_of(app_need_offer(State(s.clone()), Path(need.clone()), as_nat.clone()).await).await;
+        assert_eq!(st, StatusCode::CONFLICT, "one offer per person");
+        let (st, _) = json_of(app_need_close(State(s.clone()), Path(need.clone()), as_quinn.clone(),
+            Json(NeedCloseBody { outcome: NeedOutcome::Filled })).await).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        let (_, v) = json_of(app_need_close(State(s.clone()), Path(need.clone()), as_pat.clone(),
+            Json(NeedCloseBody { outcome: NeedOutcome::Filled })).await).await;
+        assert_eq!(v["result"], "recorded");
+
+        // A job: its owner says yes, then done. Someone not named on it can't.
+        let (st, _) = json_of(app_job_act(State(s.clone()), Path((job.clone(), "done".into())), as_nat.clone()).await).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        let (st, v) = json_of(app_job_act(State(s.clone()), Path((job.clone(), "ack".into())), as_quinn.clone()).await).await;
+        assert_eq!((st, v["result"].as_str()), (StatusCode::OK, Some("recorded")), "{v}");
+        assert!(state_of(&s).commitments[&job].owner_acknowledged(), "a session is the owner's own word");
+        let (_, v) = json_of(app_job_act(State(s.clone()), Path((job.clone(), "done".into())), as_quinn.clone()).await).await;
+        assert_eq!(v["result"], "recorded");
+        assert_eq!(state_of(&s).commitments[&job].resolved.as_ref().map(|r| r.outcome), Some(Outcome::Done));
+        assert_eq!(json_of(app_job_act(State(s.clone()), Path((job.clone(), "shout".into())), as_quinn.clone()).await).await.0,
+            StatusCode::NOT_FOUND);
+
+        // An event: planned, then closed.
+        let (st, v) = json_of(app_event_plan(State(s.clone()), as_pat.clone(), Json(PlanBody { title: "Spring social".into(),
+            date: day(60), time: "18:00".into(), committee_id: partners.clone(), owner: quinn.party_id.clone(),
+            backup: pat.party_id.clone(), items: None })).await).await;
+        assert_eq!((st, v["result"].as_str()), (StatusCode::OK, Some("recorded")), "{v}");
+        let event = v["event_id"].as_str().unwrap().to_string();
+        assert_eq!(state_of(&s).chapter.events[&event].via, AckVia::Session);
+        assert_eq!(json_of(app_event_close(State(s.clone()), Path(event.clone()), as_nat.clone()).await).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(json_of(app_event_close(State(s.clone()), Path(event.clone()), as_quinn.clone()).await).await.1["result"], "recorded");
+
+        // The same key, the same person: the first answer again, and nothing new recorded.
+        let mut keyed = as_pat.clone();
+        keyed.insert("idempotency-key", "abc-123".parse().unwrap());
+        let post = || app_need_post(State(s.clone()), Path(partners.clone()), keyed.clone(),
+            Json(NeedBody { text: "Speakers for March".into(), public: false }));
+        let (_, first) = json_of(post().await).await;
+        let (_, again) = json_of(post().await).await;
+        assert_eq!(first, again);
+        assert_eq!(state_of(&s).chapter.needs.values().filter(|n| n.text == "Speakers for March").count(), 1);
+        // The same key on a different request is refused, not answered with the first one's answer.
+        let mut changed = keyed.clone();
+        changed.insert(REQUEST_DIGEST, "another-request".parse().unwrap());
+        let (st, v) = json_of(app_need_post(State(s.clone()), Path(partners.clone()), changed,
+            Json(NeedBody { text: "Something else entirely".into(), public: false })).await).await;
+        assert_eq!((st, v["result"].as_str()), (StatusCode::UNPROCESSABLE_ENTITY, Some("refused")), "{v}");
+        assert!(!state_of(&s).chapter.needs.values().any(|n| n.text == "Something else entirely"));
+
+        // Two requests with one key at the same moment (a retry after a timeout): exactly one acts.
+        // Both are started while the hub's write lock is held, so both have passed the key check
+        // before either can act. Without the claim, both would post.
+        let mut racing = as_pat.clone();
+        racing.insert("idempotency-key", "race-1".parse().unwrap());
+        let held = COMMITMENT_LOCK.lock().await;
+        let spawn_one = || {
+            let (s, partners, racing) = (s.clone(), partners.clone(), racing.clone());
+            tokio::spawn(async move {
+                json_of(app_need_post(State(s), Path(partners), racing, Json(NeedBody { text: "A banner".into(), public: false })).await).await
+            })
+        };
+        let (a, b) = (spawn_one(), spawn_one());
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        drop(held);
+        let (a, b) = (a.await.unwrap(), b.await.unwrap());
+        let mut statuses = [a.0, b.0];
+        statuses.sort();
+        assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT], "{a:?} {b:?}");
+        assert_eq!(state_of(&s).chapter.needs.values().filter(|n| n.text == "A banner").count(), 1);
+        // Once it has answered, the retry gets that answer.
+        let (st, v) = json_of(app_need_post(State(s.clone()), Path(partners.clone()), racing.clone(),
+            Json(NeedBody { text: "A banner".into(), public: false })).await).await;
+        assert_eq!((st, v["result"].as_str()), (StatusCode::OK, Some("recorded")));
+        assert_eq!(state_of(&s).chapter.needs.values().filter(|n| n.text == "A banner").count(), 1);
+
+        // The same key from someone else is their own request.
+        let mut other = as_nat.clone();
+        other.insert("idempotency-key", "abc-123".parse().unwrap());
+        let (_, theirs) = json_of(app_need_post(State(s.clone()), Path(partners.clone()), other,
+            Json(NeedBody { text: "A projector".into(), public: false })).await).await;
+        assert_ne!(theirs["need_id"], first["need_id"]);
+
+        // Under a law that asks for more than a session, the write waits, and a second lead
+        // confirms it through the contract too.
+        *s.law.write().await = Some(serde_yaml::from_str(
+            "version: \"1.0.0\"\nnorms:\n  - id: NEEDS-A-KEY\n    selector: r6.resource.evidence_rank\n    operator: \"<\"\n    value: 3\n    decision: escalate\n    priority: 50\n  - id: ONLY-NEEDS\n    selector: r6.request.action\n    operator: \"!=\"\n    value: committee_need_posted\n    decision: allow\n    priority: 60\n").unwrap());
+        let (st, v) = json_of(app_need_post(State(s.clone()), Path(partners.clone()), as_pat.clone(),
+            Json(NeedBody { text: "A van".into(), public: false })).await).await;
+        assert_eq!((st, v["result"].as_str()), (StatusCode::ACCEPTED, Some("waiting")), "{v}");
+        let pid = v["proposal_id"].as_str().unwrap().to_string();
+        assert_eq!(json_of(app_proposal_act(State(s.clone()), Path((pid.clone(), "confirm".into())), as_pat.clone()).await).await.0,
+            StatusCode::FORBIDDEN, "the proposer can't confirm their own");
+        let (st, v) = json_of(app_proposal_act(State(s.clone()), Path((pid.clone(), "confirm".into())), as_nat.clone()).await).await;
+        assert_eq!((st, v["result"].as_str()), (StatusCode::OK, Some("recorded")), "{v}");
+        assert!(state_of(&s).chapter.needs.values().any(|n| n.text == "A van"));
+        *s.law.write().await = None;
+
+        // Signing out everywhere ends this very session.
+        let (_, v) = json_of(app_signout(State(s.clone()), as_pat.clone()).await).await;
+        assert_eq!(v["result"], "recorded");
+        assert_eq!(json_of(app_need_offer(State(s.clone()), Path(need.clone()), as_pat.clone()).await).await.0, StatusCode::UNAUTHORIZED);
+
+        // A chapter link works as a bearer too, weighed as a link.
+        let link = bearer(&mint_home(&key, &yem.party_id, Utc::now()));
+        let (_, v) = json_of(app_plan_set(State(s.clone()), Path(partners.clone()), link,
+            Json(GoalBody { goal: "Three venues signed".into(), period: None })).await).await;
+        assert_eq!(v["result"], "recorded");
+        assert_eq!(state_of(&s).chapter.plan(&partners, &current_period(Utc::now())).unwrap().via, AckVia::Link);
+    }
+
+    /// Through the real router: a key is held to the route and body it was first used with, and
+    /// the digest is the hub's own, whatever header the client sends.
+    #[tokio::test]
+    async fn a_key_is_bound_to_its_request_through_the_router() {
+        use axum::http::{header, Method, Request};
+        use tower::ServiceExt;
+        let (_dir, s) = fresh_rest_state(None).await;
+        let pat = contact(&s, "Pat Partner").await;
+        let quinn = contact(&s, "Quinn Q").await;
+        let partners = committee(&s, "Partnerships", vec![pat.clone()], vec![quinn.clone()], false).await;
+        let key = link_key_or_create(&s.paths.root).unwrap();
+        let token = mint_home(&key, &pat.party_id, Utc::now());
+        let app = crate::rest::router(s.clone());
+        let post = |idem: &str, text: &str, forged: Option<&str>| {
+            let mut req = Request::builder().method(Method::POST).uri(format!("/app/v1/committees/{partners}/needs"))
+                .header(header::AUTHORIZATION, format!("Bearer {token}")).header(header::CONTENT_TYPE, "application/json")
+                .header("idempotency-key", idem);
+            if let Some(f) = forged {
+                req = req.header(REQUEST_DIGEST, f);
+            }
+            let body = serde_json::json!({ "text": text }).to_string();
+            let app = app.clone();
+            async move {
+                let r = app.oneshot(req.body(axum::body::Body::from(body)).unwrap()).await.unwrap();
+                let st = r.status();
+                let v: serde_json::Value = serde_json::from_slice(&axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap()).unwrap();
+                (st, v)
+            }
+        };
+        let (st, first) = post("router-key-1", "Chairs for forty", None).await;
+        assert_eq!((st, first["result"].as_str()), (StatusCode::OK, Some("recorded")), "{first}");
+        let (_, again) = post("router-key-1", "Chairs for forty", None).await;
+        assert_eq!(again, first, "the same request gets the first answer");
+        // A different body under the same key is refused, and posts nothing.
+        let (st, v) = post("router-key-1", "Tables for forty", None).await;
+        assert_eq!((st, v["result"].as_str()), (StatusCode::UNPROCESSABLE_ENTITY, Some("refused")), "{v}");
+        // The client can't supply the digest: its header is dropped and the hub's own is used.
+        let (st, _) = post("router-key-1", "Tables for forty", Some("anything")).await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        let needs = state_of(&s).chapter.needs.values().map(|n| n.text.clone()).collect::<Vec<_>>();
+        assert_eq!(needs, vec!["Chairs for forty".to_string()]);
+    }
+
+    /// An unregistered origin gets no CORS answer; a registered one does, and never with
+    /// credentials allowed.
+    #[tokio::test]
+    async fn only_a_registered_origin_gets_a_browser_answer() {
+        use axum::http::{header, Method, Request};
+        use tower::ServiceExt;
+        let (_dir, s) = fresh_rest_state(None).await;
+        {
+            let _serial = COMMITMENT_LOCK.lock().await;
+            register_client(&s, ClientBody { name: "Chapter site".into(), redirect_uris: vec!["https://site.example.org/cb".into()],
+                origins: vec!["https://site.example.org".into()] }).await.expect("client");
+        }
+        let app = crate::rest::router(s.clone());
+        let call = |method: Method, path: &str, origin: Option<&str>| {
+            let mut req = Request::builder().method(method).uri(path);
+            if let Some(o) = origin {
+                req = req.header(header::ORIGIN, o);
+            }
+            app.clone().oneshot(req.body(axum::body::Body::empty()).unwrap())
+        };
+        let acao = |r: &axum::response::Response| r.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).map(|v| v.to_str().unwrap().to_string());
+
+        // The registered origin: its own name back, on a read and on a preflight.
+        let r = call(Method::GET, "/app/v1/chapter", Some("https://site.example.org")).await.unwrap();
+        assert_eq!((r.status(), acao(&r).as_deref()), (StatusCode::OK, Some("https://site.example.org")));
+        assert!(r.headers().get(header::ACCESS_CONTROL_ALLOW_CREDENTIALS).is_none(), "never with credentials");
+        let r = call(Method::OPTIONS, "/app/v1/committees/x/needs", Some("https://site.example.org")).await.unwrap();
+        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+        assert!(r.headers().get(header::ACCESS_CONTROL_ALLOW_HEADERS).unwrap().to_str().unwrap().contains("Idempotency-Key"));
+        let r = call(Method::OPTIONS, "/oauth/token", Some("https://site.example.org")).await.unwrap();
+        assert_eq!(acao(&r).as_deref(), Some("https://site.example.org"));
+
+        // Any other origin: the read still answers (a server may call), but with no CORS header,
+        // so a browser shows the page nothing. A preflight is refused.
+        for other in ["https://evil.example", "https://site.example.org:8443", "http://site.example.org", "null"] {
+            let r = call(Method::GET, "/app/v1/chapter", Some(other)).await.unwrap();
+            assert_eq!((r.status(), acao(&r)), (StatusCode::OK, None), "{other}");
+            let r = call(Method::OPTIONS, "/app/v1/committees/x/needs", Some(other)).await.unwrap();
+            assert_eq!((r.status(), acao(&r)), (StatusCode::FORBIDDEN, None), "{other}");
+        }
+        // No origin at all (a server, curl): untouched.
+        let r = call(Method::GET, "/app/v1/chapter", None).await.unwrap();
+        assert_eq!((r.status(), acao(&r)), (StatusCode::OK, None));
+        // Paths outside the contract never get a CORS answer, even for the registered origin.
+        let r = call(Method::GET, "/c.css", Some("https://site.example.org")).await.unwrap();
+        assert_eq!(acao(&r), None);
+    }
+}

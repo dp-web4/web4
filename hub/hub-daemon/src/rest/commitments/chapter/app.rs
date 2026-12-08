@@ -37,26 +37,76 @@ impl Viewer {
     }
 }
 
+/// Who is behind a request, and what they showed the hub.
+pub(crate) struct Caller {
+    pub viewer: Viewer,
+    /// What the caller showed. `None` for a visitor.
+    pub evidence: Option<Evidence>,
+    /// The registered client a session was issued to.
+    pub client_id: Option<String>,
+}
+
+impl Caller {
+    fn visitor() -> Self {
+        Caller { viewer: Viewer::Visitor, evidence: None, client_id: None }
+    }
+}
+
+/// Read the caller's view from the request: see [`caller_of`].
+pub(crate) fn viewer_of(s: &RestState, state: &HubState, headers: &axum::http::HeaderMap) -> Result<Viewer, ApiError> {
+    caller_of(s, state, headers).map(|c| c.viewer)
+}
+
 /// Read the caller from the request. No `Authorization` header is a visitor. A header the hub
 /// can't accept is refused, never read as a visitor: a client that thinks it is signed in must
 /// not be shown the public view as if it were the person's.
-pub(crate) fn viewer_of(s: &RestState, state: &HubState, headers: &axum::http::HeaderMap) -> Result<Viewer, ApiError> {
+///
+/// Two kinds of bearer are accepted, and each is weighed as what it is (§3.2):
+/// a person's chapter link token (`link`), and a session from the sign-in tool (`session`).
+pub(crate) fn caller_of(s: &RestState, state: &HubState, headers: &axum::http::HeaderMap) -> Result<Caller, ApiError> {
     let Some(value) = headers.get(axum::http::header::AUTHORIZATION) else {
-        return Ok(Viewer::Visitor);
+        return Ok(Caller::visitor());
     };
     let token = value.to_str().ok().and_then(|v| v.strip_prefix("Bearer ")).map(str::trim)
         .filter(|t| !t.is_empty())
         .ok_or_else(|| ApiError::unauthorized("send your token as: Authorization: Bearer <token>"))?;
     let key = read_link_key(&s.paths.root).map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::unauthorized("that token isn't accepted here"))?;
-    let (party_id, _digest) = read_home(&key, token, Utc::now()).map_err(|e| match e {
-        LinkError::Expired => ApiError::unauthorized("that token has expired; use the link in your latest email"),
-        _ => ApiError::unauthorized("that token isn't accepted here"),
-    })?;
+    let now = Utc::now();
+    let (party_id, evidence, client_id) = match read_home(&key, token, now) {
+        Ok((party_id, _digest)) => (party_id, Evidence::from(AckVia::Link), None),
+        Err(LinkError::Expired) =>
+            return Err(ApiError::unauthorized("that token has expired; use the link in your latest email")),
+        // Not a chapter link: a session, or nothing this hub made.
+        Err(LinkError::Invalid) => match read_session(&key, token, SessionKind::Access, now) {
+            Ok(sess) => {
+                // A session is good only while its client is registered and the person hasn't
+                // signed out everywhere since it was issued.
+                if state.chapter.live_client(&sess.client_id).is_none() {
+                    return Err(ApiError::unauthorized("that app's access was withdrawn"));
+                }
+                let me = state.invites.canonical_id(&sess.party_id);
+                if sess.epoch != state.chapter.epoch(&me).max(state.chapter.epoch(&sess.party_id)) {
+                    return Err(ApiError::unauthorized("you signed out everywhere; sign in again"));
+                }
+                // A refresh token used twice ends its whole family, access tokens included.
+                if super::signin::family_revoked(&s.paths.root, &sess.family) {
+                    return Err(ApiError::unauthorized("that session was ended; sign in again"));
+                }
+                (sess.party_id.clone(), sess.evidence(), Some(sess.client_id.clone()))
+            }
+            Err(LinkError::Expired) => return Err(ApiError::unauthorized("that session has expired; refresh it or sign in again")),
+            Err(LinkError::Invalid) => return Err(ApiError::unauthorized("that token isn't accepted here")),
+        },
+    };
     let me = state.invites.canonical_id(&party_id);
-    // A valid link for someone who is no longer on any committee reads as a visitor would: the
-    // link proves who they were, and the chapter no longer discloses its work to them.
-    if knows(state, &me) { Ok(Viewer::Person { party_id: me }) } else { Ok(Viewer::Visitor) }
+    // Valid evidence for someone who is no longer on any committee reads as a visitor would: it
+    // proves who they were, and the chapter no longer discloses its work to them.
+    if knows(state, &me) {
+        Ok(Caller { viewer: Viewer::Person { party_id: me }, evidence: Some(evidence), client_id })
+    } else {
+        Ok(Caller::visitor())
+    }
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -562,9 +612,12 @@ pub(crate) struct MeView {
     pub signed_in: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub person: Option<PersonView>,
-    /// What the caller showed the hub: `link` today (§3.2).
+    /// What the caller showed the hub (§3.2): `link`, or `session` through a registered app.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub evidence: Option<&'static str>,
+    /// The registered app the session was issued to, by the name the operator gave it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
     pub chapter_lead: bool,
     /// Committees the caller leads.
     pub leads: Vec<CommitteeRef>,
@@ -580,7 +633,7 @@ pub(crate) struct MeView {
 
 pub(crate) fn me_view(state: &HubState, book: &ContactBook, viewer: &Viewer, now: DateTime<Utc>) -> MeView {
     let Some(me) = viewer.party() else {
-        return MeView { signed_in: false, person: None, evidence: None, chapter_lead: false, leads: vec![],
+        return MeView { signed_in: false, person: None, evidence: None, app: None, chapter_lead: false, leads: vec![],
             member_of: vec![], needs_me: vec![], mine: vec![], backing: vec![] };
     };
     let refs = |lead_only: bool| -> Vec<CommitteeRef> {
@@ -596,6 +649,7 @@ pub(crate) fn me_view(state: &HubState, book: &ContactBook, viewer: &Viewer, now
         signed_in: true,
         person: Some(PersonView { id: me.to_string(), name: name_by_id(state, book, me) }),
         evidence: Some("link"),
+        app: None,
         chapter_lead: is_chapter_lead(state, me),
         leads: refs(true),
         member_of: refs(false),
@@ -770,8 +824,13 @@ pub(crate) async fn app_chapter(State(s): State<RestState>, headers: axum::http:
 /// `GET /app/v1/me`: who the hub takes the caller to be, and what needs them. A visitor gets
 /// `signed_in: false`, so a client can ask this first without handling an error.
 pub(crate) async fn app_me(State(s): State<RestState>, headers: axum::http::HeaderMap) -> Result<axum::response::Response, ApiError> {
-    let (state, book, viewer) = asking(&s, &headers).await?;
-    Ok(app_json(&me_view(&state, &book, &viewer, Utc::now())))
+    let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
+    let caller = caller_of(&s, &state, &headers)?;
+    let book = load_book(&s).unwrap_or_default();
+    let mut me = me_view(&state, &book, &caller.viewer, Utc::now());
+    me.evidence = caller.evidence.map(|e| e.via.evidence());
+    me.app = caller.client_id.as_deref().and_then(|id| state.chapter.live_client(id)).map(|c| c.name.clone());
+    Ok(app_json(&me))
 }
 
 /// `GET /app/v1/committees`: by role, as [`CommitteeView`].
@@ -896,6 +955,30 @@ fn openapi() -> serde_json::Value {
             "security": [{}, { "bearer": [] }],
         } }));
     }
+    // The writes: each takes a body (or none) and answers recorded, waiting or refused.
+    for (path, id, summary, body) in APP_WRITES {
+        let params: Vec<serde_json::Value> = path.split('/').filter_map(|seg| seg.strip_prefix('{')?.strip_suffix('}'))
+            .map(|p| json!({ "name": p, "in": "path", "required": true, "schema": s() })).collect();
+        let answer = |what: &str| json!({ "description": what, "content": { "application/json": { "schema": r("WriteAnswer") } } });
+        let mut op = json!({
+            "operationId": format!("post{id}"), "summary": summary, "parameters": params,
+            "security": [{ "bearer": [] }],
+            "responses": {
+                "200": answer("Recorded."),
+                "202": answer("Waiting for a second person."),
+                "401": answer("Refused: sign in, or the credential isn't accepted."),
+                "403": answer("Refused: not yours to do, or the chapter's rules don't allow it."),
+                "409": answer("Refused: it can't be done now (already done, closed, or changed)."),
+            },
+        });
+        if !body.is_empty() {
+            op["requestBody"] = json!({ "required": true, "content": { "application/json": { "schema": r(body) } } });
+        }
+        op["parameters"].as_array_mut().expect("parameters").push(json!({ "name": "Idempotency-Key", "in": "header",
+            "required": false, "schema": s(), "description": "A repeat with the same key returns the first answer and records nothing new." }));
+        let entry = paths.entry(path.to_string()).or_insert_with(|| json!({}));
+        entry["post"] = op;
+    }
     let person = obj(&["id", "name"], json!({ "id": s(), "name": s() }));
     let committee_ref = obj(&["id", "name"], json!({ "id": s(), "name": s() }));
     let counts = obj(&["late", "on_track", "done", "total"], json!({ "late": n(), "on_track": n(), "done": n(), "total": n() }));
@@ -939,7 +1022,7 @@ fn openapi() -> serde_json::Value {
     }
     let mut event_required = event_summary_required.to_vec();
     event_required.extend(["items", "record", "can_close"]);
-    json!({
+    let mut doc = json!({
         "openapi": "3.1.0",
         "info": {
             "title": "Chapter hub: client contract",
@@ -951,7 +1034,8 @@ fn openapi() -> serde_json::Value {
         "paths": paths,
         "components": {
             "securitySchemes": { "bearer": { "type": "http", "scheme": "bearer",
-                "description": "A person's chapter link token. Leave it out to read as a visitor." } },
+                "description": "A session from the hub's sign-in tool (/.well-known/oauth-authorization-server), \
+                    or a person's chapter link token. Leave it out to read as a visitor." } },
             "schemas": {
                 "Refusal": obj(&["error"], json!({ "error": { "type": "string", "description": "Why, in plain words." } })),
                 "Person": person, "CommitteeRef": committee_ref, "EventCounts": counts, "JobState": state,
@@ -992,6 +1076,7 @@ fn openapi() -> serde_json::Value {
                     "signed_in": b(), "person": r("Person"),
                     "evidence": { "type": "string", "enum": ["link", "agent_link", "session", "member_act"],
                         "description": "What the caller showed the hub." },
+                    "app": { "type": "string", "description": "The registered app a session was issued to." },
                     "chapter_lead": b(), "leads": list("CommitteeRef"), "member_of": list("CommitteeRef"),
                     "needs_me": list("Job"), "mine": list("Job"), "backing": list("Job"),
                 })),
@@ -1008,8 +1093,14 @@ fn openapi() -> serde_json::Value {
                 })),
             },
         },
-    })
+    });
+    let schemas = doc["components"]["schemas"].as_object_mut().expect("schemas");
+    for (name, schema) in write_schemas().as_object().expect("write schemas") {
+        schemas.insert(name.clone(), schema.clone());
+    }
+    doc
 }
+
 
 #[cfg(test)]
 mod tests {
@@ -1366,7 +1457,16 @@ mod tests {
             }).collect::<Vec<_>>().join("/"))
             .collect();
         assert_eq!(described, served, "the contract's description and the router disagree");
-        assert_eq!(described.len(), APP_ROUTES.len());
+        let named: std::collections::BTreeSet<&str> = APP_ROUTES.iter().map(|r| r.0).chain(APP_WRITES.iter().map(|w| w.0)).collect();
+        assert_eq!(described.len(), named.len());
+        // Every write names a body schema that exists, and answers with the write answer.
+        for (path, _, _, body) in APP_WRITES {
+            let op = &doc["paths"][path]["post"];
+            assert!(op.is_object(), "{path} has no post");
+            if !body.is_empty() {
+                assert!(doc["components"]["schemas"].get(body).is_some(), "{path} names a body that isn't defined: {body}");
+            }
+        }
         // Every schema a route or another schema points at exists.
         let text = doc.to_string();
         let schemas = doc["components"]["schemas"].as_object().unwrap();

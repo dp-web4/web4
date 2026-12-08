@@ -270,8 +270,11 @@ This is what any front end builds against. The hub's own pages move onto it too,
   - `recorded`, with `record_index` (where a reader finds the entry);
   - `waiting`, with `proposal_id`, who can confirm, and a `confirm_url` when the person could step up and act alone;
   - `refused`, with a reason in plain words and the field at fault.
-- **Writes take an `Idempotency-Key`.** A repeat with the same key returns the first answer and records nothing new.
+- **Writes take an `Idempotency-Key`.** A repeat with the same key returns the first answer and records nothing new. A key is claimed before the act runs, so two copies arriving together act once, and it is held to its request: a different route or body under the same key is refused.
 - **Every write runs the same check as the button that does it today:** the law request, then the role re-check under `COMMITMENT_LOCK`, then the record. The app route and the link route call one function.
+  - Built in slice 5: the job answers, planning and closing an event, a committee's goal, milestones and needs, confirm and discard, and signing out everywhere. Not yet: adding one item to an event, listing an event, recaps, broadcasts, preferences and joining; each arrives with its own slice.
+  - A waiting answer is `202`. A refusal carries the HTTP status that says what kind: `401`, `403`, `404`, `409`.
+  - The idempotency key is per person, kept for 24 hours in memory.
 - **Auth is a bearer token** from §4.7, or none. The API never reads a cookie, so a page on another origin can't ride a person's browser session.
   - A person's chapter link token is also accepted as the bearer, and is weighed as what it is: a link (§3.2). That is how the contract works before the sign-in tool exists, and how a link-only person's client keeps working after.
 - **CORS** is answered only for a registered client's origins, and never with credentials allowed.
@@ -291,6 +294,7 @@ A hub tool that issues OAuth tokens. It is a way to carry evidence to a client, 
 - **What the token says:** this person, this client, this basis, until when. The hub maps it to a party it already knows. A person the hub doesn't know gets the join form.
 - **How the hub weighs it:** `via: session`, rank 2. A session whose basis is `link` ranks as a link (1). A client sits between the person and the hub, so a session never ranks above 2, whatever the basis. To act with a browser key, the person confirms on the hub's own page (§3.3, step-up).
 - **Lifetimes:** access token 1 hour, refresh 30 days.
+- **A refresh token is good once.** Every client is public, so refresh tokens rotate: each refresh hands back a new one. One presented a second time ends its whole session (the sign-in and everything refreshed from it), access tokens included, since the hub can't tell which holder is the thief. The hub keeps one small file for this (`chapter-sessions.json`, 0600, beside the contact book).
 - **Voiding:**
   - a person voids all their own links and sessions with one button (`party_credentials_voided { party_id, epoch, by, via }`). Tokens and new-format links carry the person's epoch;
   - leaving a role ends what that role's tokens could do at once, because every call re-reads the role;
@@ -298,6 +302,13 @@ A hub tool that issues OAuth tokens. It is a way to carry evidence to a client, 
   - rotating the link key still voids everything.
 - **Links mailed before this ships** carry no epoch. They keep working until their own expiry (at most 45 days) and are then replaced by ones that do.
 - **External sign-in** ("continue with Google", or the forked site's own accounts) is a later basis, `external:<issuer>`, added through this same tool. It is evidence like the others, and law decides what it's worth.
+
+**As built (slice 5):**
+- Routes: `GET /oauth/authorize`, `POST /oauth/token`, and `GET /.well-known/oauth-authorization-server` to find them.
+- Two ways to show the hub it's you: a one-time link mailed to the address the chapter holds (basis `email`, 15 minutes, at most three an hour to one address, and the page never says whether an address is known), or pasting your chapter link (basis `link`).
+- Opening the mailed link shows the consent page and issues nothing, so a mail scanner signs nobody in. A consent is used once. The code is good for a minute, is used once, and a failed exchange spends it.
+- **Not built yet:** the browser key as a basis, and the step-up page that goes with it. They need the person's key on a hub page, and arrive together.
+- **Not built yet:** an epoch on mailed chapter links. Signing out everywhere ends every session; the links in a person's email still work until they expire or the link key is rotated. The chapter page says so.
 
 ### 4.8 The MCP door
 
