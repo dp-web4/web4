@@ -289,14 +289,6 @@ fn header_safe(s: &str) -> String {
     s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
 }
 
-/// The broadcast mails the carrier should send now: for each broadcast of the last few days,
-/// one message to each person who (still) asked for that kind. A person who left or changed
-/// their mind since is not written to.
-///
-/// **Only the words that were sent.** A broadcast names its listing or recap by digest. If the
-/// event shows different words now (re-listed, the recap replaced, taken down), nothing more
-/// is delivered for it: nobody agreed to mail the new words. An announcement also stops once
-/// the event has started.
 /// Whether a broadcast would still be going out at `now` if its words were unchanged: inside the
 /// delivery window and, for an announcement, before the event starts. The words test is separate,
 /// so the event page can tell "an edit stopped it" from "it had finished anyway".
@@ -305,6 +297,14 @@ pub(crate) fn in_flight(b: &Broadcast, e: &ChapterEvent, now: DateTime<Utc>) -> 
         && (b.kind != BroadcastKind::Announcement || e.starts_at > now)
 }
 
+/// The broadcast mails the carrier should send now: for each broadcast of the last few days,
+/// one message to each person who (still) asked for that kind. A person who left or changed
+/// their mind since is not written to.
+///
+/// **Only the words that were sent.** A broadcast names its listing or recap by digest. If the
+/// event shows different words now (re-listed, the recap replaced, taken down), nothing more
+/// is delivered for it: nobody agreed to mail the new words. An announcement also stops once
+/// the event has started.
 pub(crate) fn broadcast_notices(
     s: &RestState, state: &HubState, book: &ContactBook, base: Option<&str>, key: Option<&[u8; 32]>, now: DateTime<Utc>,
 ) -> Vec<(String, PartyRef, String, String)> {
