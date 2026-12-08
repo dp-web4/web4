@@ -10,6 +10,12 @@
 //! 3. hands it to `POST /admin/api/chapter/intake` on the hub's operator plane, which opens a job
 //!    for the committee that answers the chapter's address.
 //!
+//! A message the hub refuses for what it is (a 400/409/413/422 answer: say a Message-ID or sender
+//! address it does not accept) is not retried: it is recorded in `<state_file stem>.quarantine.jsonl`
+//! beside the state file, logged at error level, and the carrier moves on to later mail. It stays
+//! in the mailbox. Any other failure (the link, a locked or not-ready hub, the operator token)
+//! stops the pass and the same message is tried again next pass.
+//!
 //! The hub never sees the mailbox login. The hub dedups by Message-ID, so a pass that dies
 //! half-way and runs again opens nothing twice. Auto-replies and messages from the hub's own
 //! sending address are skipped, so a nudge bounced back can't become a job.
@@ -47,7 +53,8 @@ struct Config {
     netrc_file: PathBuf,
     #[serde(default = "default_curl")]
     curl: PathBuf,
-    /// Where the carrier remembers the last message it handed over.
+    /// Where the carrier remembers the last message it handed over. Messages the hub refused are
+    /// recorded beside it, in the same name with the extension `.quarantine.jsonl`.
     state_file: PathBuf,
     /// Addresses whose mail is never a request: the hub's own sender, at least.
     #[serde(default)]
@@ -376,7 +383,9 @@ fn parse_search(out: &str) -> Vec<u64> {
 
 async fn curl(cfg: &Config, url: &str, request: Option<&str>) -> Result<String> {
     let mut cmd = tokio::process::Command::new(&cfg.curl);
-    cmd.arg("--silent").arg("--show-error").arg("--fail").arg("--max-time").arg("60")
+    // `--ssl-reqd`: the mailbox login never crosses in the clear. `imaps://` is TLS from the first
+    // byte anyway; on an `imap://` URL this demands STARTTLS and fails if the server lacks it.
+    cmd.arg("--silent").arg("--show-error").arg("--fail").arg("--ssl-reqd").arg("--max-time").arg("60")
         .arg("--netrc-file").arg(&cfg.netrc_file).arg("--url").arg(url);
     if let Some(r) = request {
         cmd.arg("--request").arg(r);
@@ -392,7 +401,68 @@ fn imap_date(t: DateTime<Utc>) -> String {
     t.format("%d-%b-%Y").to_string()
 }
 
-async fn hand_over(cfg: &Config, operator_token: Option<&str>, p: &Parsed) -> Result<serde_json::Value> {
+/// The hub's answer to one hand-over, when it is an answer about the message itself.
+#[derive(Debug)]
+enum HandOver {
+    /// The hub took it (or already had it: `duplicate`).
+    Taken(serde_json::Value),
+    /// The hub refused this message for what it is. Handing it over again gets the same answer.
+    Refused { status: u16, error: String },
+}
+
+/// Is this refusal about the message (so retrying it can never succeed), rather than about the
+/// hub, the link or the carrier's own setup (so the next pass may well succeed)?
+///
+/// Only the answers the intake route gives for a message it will not take: 400 (a field the hub
+/// does not accept, e.g. the Message-ID or the sender's address), 409, 413 (too large) and 422
+/// (unreadable body). Everything else stops the pass and the message is retried: 401/403 (the
+/// operator token or the loopback rule, which refuse every message alike), 404/405 (the wrong
+/// `hub_admin_url` or an older hub), 408/429 (slow down), any 5xx (the hub is locked, down, or not
+/// ready to take mail yet), and network errors. When in doubt a status is transient: a stalled
+/// carrier is loud and loses nothing; a quarantined message has to be replayed by hand.
+fn refusal_is_permanent(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 400 | 409 | 413 | 422)
+}
+
+/// Where refused messages are recorded: beside the state file, one JSON object per line.
+fn quarantine_path(state_file: &Path) -> PathBuf {
+    state_file.with_extension("quarantine.jsonl")
+}
+
+/// At most `n` characters of `s`, control characters dropped: what a quarantine line may carry of
+/// a header the hub just refused.
+fn safe_clip(s: &str, n: usize) -> String {
+    let mut t: String = s.chars().filter(|c| !c.is_control()).take(n).collect();
+    if s.chars().filter(|c| !c.is_control()).nth(n).is_some() {
+        t.push('…');
+    }
+    t
+}
+
+/// Append one refused message to the quarantine file (0600: it names a sender). The message stays
+/// in the mailbox untouched; this line is what lets an operator find it and replay it.
+fn quarantine(state_file: &Path, uid: u64, status: u16, error: &str, p: &Parsed) -> Result<PathBuf> {
+    use std::io::Write;
+    let path = quarantine_path(state_file);
+    let line = serde_json::json!({
+        "at": Utc::now(), "uid": uid, "status": status, "error": safe_clip(error, 300),
+        "message_id": safe_clip(&p.message_id, 200), "from_address": safe_clip(&p.from_address, 200),
+        "subject": safe_clip(&p.subject, 120),
+    });
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let mut f = opts.open(&path).with_context(|| format!("opening the quarantine file {}", path.display()))?;
+    f.write_all(format!("{line}\n").as_bytes())
+        .and_then(|()| f.sync_data())
+        .with_context(|| format!("writing the quarantine file {}", path.display()))?;
+    Ok(path)
+}
+
+/// Hand one message to the hub. `Err` is a failure the next pass may not see (the link, the hub's
+/// state, the carrier's setup); `Ok(Refused)` is the hub's verdict on this message.
+async fn hand_over(cfg: &Config, operator_token: Option<&str>, p: &Parsed) -> Result<HandOver> {
     let url = format!("{}/admin/api/chapter/intake", cfg.hub_admin_url.trim_end_matches('/'));
     let mut req = reqwest::Client::new().post(&url);
     if let Some(t) = operator_token {
@@ -412,10 +482,14 @@ async fn hand_over(cfg: &Config, operator_token: Option<&str>, p: &Parsed) -> Re
         });
     }
     let body: serde_json::Value = resp.json().await.unwrap_or(serde_json::Value::Null);
-    if !status.is_success() {
-        bail!("the hub refused it ({status}): {}", body["error"].as_str().or(body["message"].as_str()).unwrap_or(""));
+    if status.is_success() {
+        return Ok(HandOver::Taken(body));
     }
-    Ok(body)
+    let error = body["error"].as_str().or(body["message"].as_str()).unwrap_or("").to_string();
+    if refusal_is_permanent(status) {
+        return Ok(HandOver::Refused { status: status.as_u16(), error });
+    }
+    bail!("the hub could not take it ({status}): {error}")
 }
 
 async fn pass(cfg: &Config, operator_token: Option<&str>, state: &mut CarrierState, dry_run: bool) -> Result<usize> {
@@ -427,9 +501,28 @@ async fn pass(cfg: &Config, operator_token: Option<&str>, state: &mut CarrierSta
     // `n:*` always returns the highest UID, even when it is not newer.
     uids.retain(|u| state.last_uid.map_or(true, |last| *u > last));
     uids.sort_unstable();
+    let base = cfg.imap_url.trim_end_matches('/');
+    carry(cfg, operator_token, state, uids, dry_run, |uid| {
+        let url = format!("{base};UID={uid}");
+        async move { curl(cfg, &url, None).await }
+    }).await
+}
+
+/// Fetch and hand over each UID in order, advancing `last_uid` past every message that is settled:
+/// handed over, skipped, or refused by the hub and quarantined. A failure that a later pass may not
+/// see (fetching, reaching the hub, a hub that is not ready) stops here, so that message and every
+/// later one are tried again next pass.
+async fn carry<F, Fut>(
+    cfg: &Config, operator_token: Option<&str>, state: &mut CarrierState, uids: Vec<u64>, dry_run: bool,
+    mut fetch: F,
+) -> Result<usize>
+where
+    F: FnMut(u64) -> Fut,
+    Fut: std::future::Future<Output = Result<String>>,
+{
     let mut handed = 0;
     for uid in uids {
-        let raw = curl(cfg, &format!("{};UID={uid}", cfg.imap_url.trim_end_matches('/')), None).await?;
+        let raw = fetch(uid).await?;
         match parse_message(&raw) {
             None => tracing::warn!(uid, "unreadable message skipped"),
             Some(p) if p.auto => tracing::info!(uid, "auto-reply skipped"),
@@ -437,12 +530,20 @@ async fn pass(cfg: &Config, operator_token: Option<&str>, state: &mut CarrierSta
                 tracing::info!(uid, "message from an ignored sender skipped")
             }
             Some(p) if dry_run => println!("would hand over uid {uid}: \"{}\" from {}", p.subject, p.from_address),
-            Some(p) => {
-                // A refusal stops the pass here, so this message is retried next time.
-                let v = hand_over(cfg, operator_token, &p).await.with_context(|| format!("message uid {uid}"))?;
-                tracing::info!(uid, duplicate = v["duplicate"].as_bool().unwrap_or(false), "handed over");
-                handed += 1;
-            }
+            Some(p) => match hand_over(cfg, operator_token, &p).await.with_context(|| format!("message uid {uid}"))? {
+                HandOver::Taken(v) => {
+                    tracing::info!(uid, duplicate = v["duplicate"].as_bool().unwrap_or(false), "handed over");
+                    handed += 1;
+                }
+                HandOver::Refused { status, error } => {
+                    // The hub's verdict on this message; retrying it would stall every later one.
+                    // If it cannot be recorded, stop: nothing is passed over without a record.
+                    let path = quarantine(&cfg.state_file, uid, status, &error, &p)
+                        .with_context(|| format!("message uid {uid} was refused ({status}: {error})"))?;
+                    tracing::error!(uid, status, error = %error, quarantine = %path.display(),
+                        "the hub refused this message; recorded it in the quarantine file and moved past it");
+                }
+            },
         }
         if !dry_run {
             state.last_uid = Some(uid);
@@ -550,6 +651,137 @@ mod tests {
         assert!(e.to_string().contains("403") && e.to_string().contains("operator_token_file"), "{e:#}");
         let e = hand_over(&cfg, Some("stale"), &p).await.unwrap_err();
         assert!(e.to_string().contains("refused the operator token"), "{e:#}");
-        assert_eq!(hand_over(&cfg, Some("s3cret"), &p).await.unwrap()["duplicate"], false);
+        let HandOver::Taken(v) = hand_over(&cfg, Some("s3cret"), &p).await.unwrap() else { panic!("not taken") };
+        assert_eq!(v["duplicate"], false);
+    }
+
+    /// Only an answer about the message itself is final. Auth, routing, throttling and every 5xx
+    /// would refuse the next message alike, so they stop the pass instead of discarding mail.
+    #[test]
+    fn only_a_verdict_on_the_message_is_permanent() {
+        use reqwest::StatusCode as S;
+        for s in [S::BAD_REQUEST, S::CONFLICT, S::PAYLOAD_TOO_LARGE, S::UNPROCESSABLE_ENTITY] {
+            assert!(refusal_is_permanent(s), "{s}");
+        }
+        for s in [S::UNAUTHORIZED, S::FORBIDDEN, S::NOT_FOUND, S::METHOD_NOT_ALLOWED, S::REQUEST_TIMEOUT,
+                  S::UNSUPPORTED_MEDIA_TYPE, S::TOO_MANY_REQUESTS, S::INTERNAL_SERVER_ERROR, S::BAD_GATEWAY,
+                  S::SERVICE_UNAVAILABLE, S::GATEWAY_TIMEOUT] {
+            assert!(!refusal_is_permanent(s), "{s}");
+        }
+    }
+
+    #[test]
+    fn the_quarantine_file_sits_beside_the_state_file() {
+        assert_eq!(quarantine_path(Path::new("/var/lib/hub-intake/state.json")),
+                   PathBuf::from("/var/lib/hub-intake/state.quarantine.jsonl"));
+    }
+
+    /// A stand-in for the hub's intake route: it refuses an over-long Message-ID (400, as the hub
+    /// does), answers 503 for a sender named `busy@`, and takes everything else.
+    async fn fake_hub() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use axum::{http::StatusCode, response::IntoResponse, routing::post, Json, Router};
+        let taken = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let t = taken.clone();
+        let app = Router::new().route("/admin/api/chapter/intake", post(move |Json(b): Json<serde_json::Value>| {
+            let t = t.clone();
+            async move {
+                let id = b["message_id"].as_str().unwrap_or("").to_string();
+                if id.len() > 300 {
+                    return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "message_id is required" }))).into_response();
+                }
+                if b["from_address"].as_str().unwrap_or("").starts_with("busy@") {
+                    return (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({ "error": "not ready" }))).into_response();
+                }
+                t.lock().unwrap().push(id);
+                Json(serde_json::json!({ "received": true, "duplicate": false })).into_response()
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (format!("http://{addr}"), taken)
+    }
+
+    fn cfg_for(hub: String, dir: &Path) -> Config {
+        Config {
+            hub_admin_url: hub, imap_url: "imaps://imap.example.org/INBOX".into(), netrc_file: "/nonexistent".into(),
+            curl: default_curl(), state_file: dir.join("state.json"), ignore_from: Vec::new(), backfill_days: 1,
+            operator_token_file: None,
+        }
+    }
+
+    fn mail(from: &str, id: &str) -> String {
+        format!("From: {from}\r\nSubject: Hi\r\nMessage-ID: {id}\r\n\r\nHello\r\n")
+    }
+
+    /// SEC-09: one message the hub will never take used to stop every later message for good.
+    /// Now it is quarantined, `last_uid` moves past it, and the next message is handed over.
+    #[tokio::test]
+    async fn a_refused_message_does_not_block_the_next_uid() {
+        let (hub, taken) = fake_hub().await;
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = cfg_for(hub, dir.path());
+        let long_id = format!("<{}@example.org>", "x".repeat(400));
+        let inbox: std::collections::HashMap<u64, String> = [
+            (5, mail("a@example.org", "<five@example.org>")),
+            (6, mail("b@example.org", &long_id)),
+            (7, mail("c@example.org", "<seven@example.org>")),
+        ].into();
+        let mut state = CarrierState { last_uid: Some(4) };
+        let n = carry(&cfg, None, &mut state, vec![5, 6, 7], false, |uid| {
+            let raw = inbox[&uid].clone();
+            async move { Ok(raw) }
+        }).await.expect("the pass carries on past a refusal");
+        assert_eq!(n, 2);
+        assert_eq!(state.last_uid, Some(7));
+        assert_eq!(*taken.lock().unwrap(), vec!["<five@example.org>".to_string(), "<seven@example.org>".to_string()]);
+
+        let q = std::fs::read_to_string(quarantine_path(&cfg.state_file)).expect("quarantine file");
+        let lines: Vec<serde_json::Value> = q.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(lines.len(), 1, "{q}");
+        assert_eq!((lines[0]["uid"].as_u64(), lines[0]["status"].as_u64()), (Some(6), Some(400)));
+        assert_eq!(lines[0]["error"], "message_id is required");
+        assert_eq!(lines[0]["from_address"], "b@example.org");
+        // The refused header is recorded clipped, not whole.
+        assert!(lines[0]["message_id"].as_str().unwrap().chars().count() <= 201);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(quarantine_path(&cfg.state_file)).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+
+    /// A failure the next pass may not see keeps today's behaviour: the pass stops at that message,
+    /// `last_uid` stays before it, nothing later is handed over and nothing is quarantined.
+    #[tokio::test]
+    async fn a_transient_failure_stops_the_pass_for_a_retry() {
+        let (hub, taken) = fake_hub().await;
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = cfg_for(hub, dir.path());
+        let inbox: std::collections::HashMap<u64, String> = [
+            (5, mail("a@example.org", "<five@example.org>")),
+            (6, mail("busy@example.org", "<six@example.org>")),
+            (7, mail("c@example.org", "<seven@example.org>")),
+        ].into();
+        let mut state = CarrierState { last_uid: Some(4) };
+        let e = carry(&cfg, None, &mut state, vec![5, 6, 7], false, |uid| {
+            let raw = inbox[&uid].clone();
+            async move { Ok(raw) }
+        }).await.unwrap_err();
+        assert!(format!("{e:#}").contains("503"), "{e:#}");
+        assert_eq!(state.last_uid, Some(5));
+        assert_eq!(*taken.lock().unwrap(), vec!["<five@example.org>".to_string()]);
+        assert!(!quarantine_path(&cfg.state_file).exists());
+
+        // A hub that cannot be reached at all is transient too.
+        let cfg = cfg_for("http://127.0.0.1:1".into(), dir.path());
+        let mut state = CarrierState { last_uid: Some(4) };
+        let r = carry(&cfg, None, &mut state, vec![5], false, |uid| {
+            let raw = inbox[&uid].clone();
+            async move { Ok(raw) }
+        }).await;
+        assert!(r.is_err());
+        assert_eq!(state.last_uid, Some(4));
     }
 }

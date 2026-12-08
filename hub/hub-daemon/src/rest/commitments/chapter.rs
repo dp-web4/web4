@@ -1354,10 +1354,14 @@ pub(crate) async fn intake(s: &RestState, body: IntakeBody) -> Result<serde_json
         return Ok(serde_json::json!({ "received": true, "duplicate": true, "request_id": rid }));
     }
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
+    // The chapter not being set up to take mail yet is the hub's state, not the message's fault:
+    // 503, so the carrier keeps the message and tries again. A 4xx here would tell it to quarantine
+    // every message that arrives until someone sets the inbox committee up.
+    let not_ready = |m: &str| ApiError { status: StatusCode::SERVICE_UNAVAILABLE, message: m.to_string() };
     let inbox = state.chapter.inbox()
-        .ok_or_else(|| ApiError::bad_request("no committee answers the chapter's address yet"))?;
+        .ok_or_else(|| not_ready("no committee answers the chapter's address yet"))?;
     let (owner, backup) = inbox.intake_pair()
-        .ok_or_else(|| ApiError::bad_request("the inbox committee needs two people"))?;
+        .ok_or_else(|| not_ready("the inbox committee needs two people"))?;
     let subject = clip(body.subject.lines().next().unwrap_or(""), MAX_SUBJECT_CHARS);
     let subject = if subject.is_empty() { "(no subject)".to_string() } else { subject };
     let request_id = ch::new_id();
@@ -2002,6 +2006,21 @@ mod tests {
     fn state_of(s: &RestState) -> HubState {
         let ledger = s.ledger.try_lock().expect("ledger");
         s.projected(&ledger)
+    }
+
+    /// The intake carrier quarantines a message on a 4xx and retries on a 5xx. A malformed message
+    /// is a 4xx; a chapter that cannot take mail yet is a 503, so no mail is set aside for it.
+    #[tokio::test]
+    async fn intake_says_which_refusals_are_the_message_and_which_are_the_hub() {
+        let (_dir, s) = fresh_rest_state(None).await;
+        let body = |id: &str, from: &str| IntakeBody { message_id: id.into(), from_name: String::new(),
+            from_address: from.into(), subject: "Hi".into(), text: String::new(), received_at: None };
+        let status = |r: Result<serde_json::Value, ApiError>| r.unwrap_err().status;
+        assert_eq!(status(intake(&s, body(&"x".repeat(301), "v@example.org")).await), StatusCode::BAD_REQUEST);
+        assert_eq!(status(intake(&s, body("<a@example.org>", "not an address")).await), StatusCode::BAD_REQUEST);
+        // No inbox committee yet. (A one-person inbox committee is refused at `committee_set`, so
+        // the "needs two people" arm is defensive and answers 503 the same way.)
+        assert_eq!(status(intake(&s, body("<a@example.org>", "v@example.org")).await), StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[tokio::test]
