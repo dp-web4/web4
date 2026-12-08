@@ -1449,6 +1449,20 @@ fn event_summary(event: &HubEvent) -> String {
         HubEvent::InviteRevoked { invite_digest, .. } => format!(
             "✂ invite <code>{}</code> withdrawn", html_escape(invite_digest),
         ),
+        HubEvent::CommitteePlanSet { committee_id, period, .. } => format!(
+            "🎯 committee <code>{}</code> set its goal for {}", html_escape(committee_id), html_escape(period),
+        ),
+        HubEvent::CommitteeNeedPosted { need_id, committee_id, public, .. } => format!(
+            "🙋 committee <code>{}</code> posted need <code>{}</code>{}", html_escape(committee_id),
+            html_escape(need_id), if *public { " (public)" } else { "" },
+        ),
+        HubEvent::CommitteeNeedOffered { need_id, by, .. } => format!(
+            "🤝 <code>{}</code> offered on need <code>{}</code>", html_escape(by), html_escape(need_id),
+        ),
+        HubEvent::CommitteeNeedClosed { need_id, outcome, .. } => format!(
+            "✔ need <code>{}</code> closed: {}", html_escape(need_id),
+            if *outcome == hub_lib::chapter::NeedOutcome::Filled { "filled" } else { "withdrawn" },
+        ),
         HubEvent::CommitteeSet { committee_id, name, leads, members, inbox, retired, .. } => format!(
             "👥 committee “{}” <code>{}</code> {}: {} lead(s), {} member(s){}",
             html_escape(name), html_escape(committee_id), if *retired { "retired" } else { "set" },

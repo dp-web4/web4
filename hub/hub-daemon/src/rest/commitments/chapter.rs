@@ -28,6 +28,8 @@ mod front_text;
 pub(crate) use front_page::*;
 mod app;
 pub(crate) use app::*;
+mod plans;
+pub(crate) use plans::*;
 
 const HOME_LABEL: &[u8] = b"web4-hub chapter home v1\n";
 const HOME_TTL_DAYS: i64 = 45;
@@ -517,7 +519,8 @@ pub(crate) async fn home_page(State(s): State<RestState>, Path(token): Path<Stri
     html.push_str("</section>");
 
     // Who does what: every committee, its leads and people, and its open jobs with their owners.
-    html.push_str("<section><h2>Who does what</h2>");
+    html.push_str(&format!("<section><h2>Who does what</h2><p><a href=\"/h/{}/team\">The whole chapter: \
+        goals, what's coming, and what each committee needs</a></p>", esc(&claim.token)));
     let mut committees: Vec<&Committee> = state.chapter.live_committees().collect();
     committees.sort_by_key(|k| (!k.inbox, k.name.to_lowercase()));
     for k in committees {
@@ -525,7 +528,7 @@ pub(crate) async fn home_page(State(s): State<RestState>, Path(token): Path<Stri
         let others: Vec<String> = k.members.iter().map(|p| canonical(&state, p))
             .filter(|p| !is_lead_of(&state, k, &p.party_id))
             .map(|p| name_of(&state, &book, &p)).collect();
-        html.push_str(&format!("<h3>{}{}</h3>", esc(&k.name),
+        html.push_str(&format!("<h3><a href=\"/h/{}/k/{}\">{}</a>{}</h3>", esc(&claim.token), esc(&k.committee_id), esc(&k.name),
             if k.inbox { " <span class=\"tag\">answers the chapter's email</span>" } else { "" }));
         if !k.purpose.is_empty() {
             html.push_str(&format!("<p class=\"muted\">{}</p>", esc(&k.purpose)));
@@ -1428,6 +1431,10 @@ pub(crate) fn due_notices(
                     lines.join("\n")));
             }
         }
+    }
+    // Someone offered to help with a need: the committee's leads hear once each.
+    for (id, lead, subject, body) in offer_notices(state, book) {
+        push(id, &lead, subject, body);
     }
     out
 }

@@ -1238,6 +1238,51 @@ pub enum HubEvent {
         link_digest: Option<String>,
     },
 
+    /// A committee's plan for a quarter (`hub/docs/PRD_CHAPTER_LEADS_ASKS.md` §4.2): its goal, in
+    /// one or two sentences. One plan per committee per `period` ("2027-Q1"); setting it again
+    /// replaces the goal. Milestones are not listed here: each is a commitment whose `group` is
+    /// `plan:<committee_id>:<period>`, so the plan cannot disagree with the jobs.
+    CommitteePlanSet {
+        committee_id: String,
+        period: String,
+        goal: String,
+        by: String,
+        via: crate::commitments::AckVia,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link_digest: Option<String>,
+    },
+    /// A committee asked for something anyone might be able to help with ("a venue for 60 in
+    /// February"). `public` puts it on the chapter's front door; otherwise only chapter people
+    /// see it. The text is chapter-visible, like a job's title.
+    CommitteeNeedPosted {
+        need_id: String,
+        committee_id: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        public: bool,
+        by: String,
+        via: crate::commitments::AckVia,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link_digest: Option<String>,
+    },
+    /// A chapter person said "I can help" on a need. It assigns nothing: the committee's leads
+    /// are told who offered, and a lead decides.
+    CommitteeNeedOffered {
+        need_id: String,
+        by: String,
+        via: crate::commitments::AckVia,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link_digest: Option<String>,
+    },
+    /// A lead closed a need: someone filled it, or it was withdrawn.
+    CommitteeNeedClosed {
+        need_id: String,
+        outcome: crate::chapter::NeedOutcome,
+        by: String,
+        via: crate::commitments::AckVia,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link_digest: Option<String>,
+    },
     /// The chapter's front page (`hub/docs/PRD_CHAPTER_FRONT_PAGE.md`): a chapter lead appointed
     /// a **page maintainer**, a role that lead fills with their own AI assistant. `label` is what
     /// the lead calls the assistant ("Claude"). The maintainer acts through a link minted for
@@ -1496,6 +1541,10 @@ impl HubEvent {
         "chapter_event_closed",
         "request_received",
         "request_passed",
+        "committee_plan_set",
+        "committee_need_posted",
+        "committee_need_offered",
+        "committee_need_closed",
         "chapter_maintainer_appointed",
         "chapter_maintainer_revoked",
         "chapter_page_set",
@@ -1612,6 +1661,10 @@ impl HubEvent {
             Self::ChapterEventClosed { .. } => "chapter_event_closed",
             Self::RequestReceived { .. } => "request_received",
             Self::RequestPassed { .. } => "request_passed",
+            Self::CommitteePlanSet { .. } => "committee_plan_set",
+            Self::CommitteeNeedPosted { .. } => "committee_need_posted",
+            Self::CommitteeNeedOffered { .. } => "committee_need_offered",
+            Self::CommitteeNeedClosed { .. } => "committee_need_closed",
             Self::ChapterMaintainerAppointed { .. } => "chapter_maintainer_appointed",
             Self::ChapterMaintainerRevoked { .. } => "chapter_maintainer_revoked",
             Self::ChapterPageSet { .. } => "chapter_page_set",

@@ -45,6 +45,8 @@ sent in their welcome email and refreshed in each notice or nudge.
 | Start a committee | Chapter lead | Yes |
 | Send the welcome to everyone | Chapter lead | Kept in the hub's notice file, not the ledger |
 | Plan an event, add a to-do | Lead of that committee | Yes |
+| Set a committee's goal for the quarter, add a milestone, post or close a need | Lead of that committee, or a chapter lead | Yes |
+| Say "I can help" on a need | Anyone in the chapter. It assigns nothing; the committee's leads are told. | Yes |
 | Close an event | Its owner, its backup, or a committee lead | Yes |
 | Hand off a job | The job's owner, or a lead | Yes |
 | Pass an email to another committee | The job's owner or backup, or a lead | Yes |
@@ -102,6 +104,8 @@ Paths under `hub/hub-daemon/src/rest/commitments/` unless noted.
 | Committee roles | `hub/hub-lib/src/chapter.rs` (`Committee`, `knows`) |
 | Personal links, 45-day expiry, link key | `chapter.rs` (`HOME_TTL_DAYS`), `../commitments.rs` (`read_link_key`) |
 | Chapter-page actions | `chapter.rs` (`/h/…` handlers) |
+| Committee plans, milestones and needs | `chapter/plans.rs` (`lead_of_committee`) |
+| The client contract (`/app/v1`) | `chapter/app.rs` (`viewer_of`) |
 | Front page, page maintainer, drafts, undo | `chapter/front_page.rs` |
 | Chapter assistant | `chapter/front_page/page_agent.rs` |
 | Host-only routes | `hub/hub-daemon/src/rest.rs` (`/admin/api/*`), `chapter.rs` (`admin_*`) |
