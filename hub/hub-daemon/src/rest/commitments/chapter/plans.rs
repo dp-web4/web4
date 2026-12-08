@@ -561,7 +561,8 @@ mod tests {
         let (_dir, s) = fresh_rest_state(None).await;
         let (nat, pat, quinn, out) = (contact(&s, "Natalie Lead").await, contact(&s, "Pat Partner").await,
             contact(&s, "Quinn Q").await, contact(&s, "Olu Outside").await);
-        committee(&s, "Chapter leads", vec![nat.clone()], vec![], true).await;
+        let yem = contact(&s, "Yemaya Co").await;
+        committee(&s, "Chapter leads", vec![nat.clone(), yem], vec![], true).await;
         let partners = committee(&s, "Partnerships", vec![pat.clone()], vec![quinn.clone()], false).await;
         committee(&s, "Marketing", vec![out.clone()], vec![], false).await;
         let period = current_period(Utc::now());

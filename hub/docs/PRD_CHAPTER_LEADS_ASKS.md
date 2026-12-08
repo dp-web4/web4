@@ -170,13 +170,15 @@ Extend `/h/:token/e/:id`, and its data endpoint, so one screen answers "where do
 
 A committee's leads edit its **plan** from their own page.
 
-- **The goal.** One plan per committee per quarter (`period`, like `2027-Q1`, in the chapter's time offset). The goal is one or two sentences, at most 280 characters. It is chapter-visible and, by §4.3, public.
-- **Milestones.** A milestone is a job: `commitment_opened` with `group = plan:<committee_id>:<period>`, an owner, a backup and a target date. It behaves exactly like an event's checklist item: no `due_at`, the owner's window ends on the target date, then the backup gets 48 hours, then the leads. Nothing lists milestones a second time, so the plan can't disagree with the jobs.
+- **The goal.** One plan per committee per quarter (`period`, like `2027-Q1`, in the chapter's time offset). A committee's leads set it, and so can a chapter lead. The goal is one or two sentences, at most 280 characters. It is chapter-visible and, by §4.3, public.
+- **Milestones.** A milestone is a job: `commitment_opened` with `group = plan:<committee_id>:<period>`, an owner, a backup and a target date. Its period is the quarter its date falls in. It behaves exactly like an event's checklist item: no `due_at`, the owner's window ends on the target date, then the backup gets 48 hours, then the leads. Nothing lists milestones a second time, so the plan can't disagree with the jobs.
 - **Needs.** A short ask, at most 200 characters, such as "a venue for 60 in February". A lead marks a need **public** or chapter-only.
   - A chapter person presses **I can help**. That records an offer and tells the committee's leads who offered. It assigns nothing: a lead decides.
   - A visitor or citizen sees public needs on the front page. Their **I can help** is a message to the chapter, routed to that committee the way inbound mail is (`request_received`). It is not an act through the hub.
   - A lead closes a need as filled or withdrawn.
-- **The core team's view.** A page reachable from every chapter page shows all committees side by side: the goal, the next three months of milestones, the open needs, and anything late. It is read-only; editing happens on each committee's own page.
+  - A committee has at most 12 open needs. A longer list stops being read.
+  - Each lead of the committee hears once about each offer, by the same carrier as other notices. Only they, and chapter leads, see who offered.
+- **The core team's view.** A page reachable from every chapter page (`/h/:token/team`) shows all committees side by side: the goal, the next three months of milestones, the open needs, and anything late. It is read-only; editing happens on each committee's own page.
 
 **Records:**
 - `committee_plan_set { committee_id, period, goal, by, via }`
@@ -184,7 +186,9 @@ A committee's leads edit its **plan** from their own page.
 - `committee_need_offered { need_id, by, via }`
 - `committee_need_closed { need_id, outcome: filled | withdrawn, by, via }`
 
-Each carries `link_digest`, `proposal_id` and `confirmed_by` as optional fields, like every chapter act.
+Each carries `link_digest` as an optional field, like every chapter act. `proposal_id` and `confirmed_by` join them with the second hand (§3.3).
+
+**Where:** a committee's own page is `/h/:token/k/:committee_id`. In the contract, a committee carries `period`, `goal` and `needs` for anyone, and `milestones` for chapter people.
 
 ### 4.3 The front door (A6)
 
