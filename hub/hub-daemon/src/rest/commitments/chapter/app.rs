@@ -61,8 +61,9 @@ pub(crate) fn viewer_of(s: &RestState, state: &HubState, headers: &axum::http::H
 /// can't accept is refused, never read as a visitor: a client that thinks it is signed in must
 /// not be shown the public view as if it were the person's.
 ///
-/// Two kinds of bearer are accepted, and each is weighed as what it is (§3.2):
-/// a person's chapter link token (`link`), and a session from the sign-in tool (`session`).
+/// Three kinds of bearer are accepted, and each is weighed as what it is (§3.2): a person's
+/// chapter link token (`link`), a session from the sign-in tool (`session`), and a link a person
+/// gave their own agent (`agent_link`).
 pub(crate) fn caller_of(s: &RestState, state: &HubState, headers: &axum::http::HeaderMap) -> Result<Caller, ApiError> {
     let Some(value) = headers.get(axum::http::header::AUTHORIZATION) else {
         return Ok(Caller::visitor());
@@ -92,7 +93,18 @@ pub(crate) fn caller_of(s: &RestState, state: &HubState, headers: &axum::http::H
                 (sess.party_id.clone(), sess.evidence(), Some(sess.client_id.clone()))
             }
             Err(LinkError::Expired) => return Err(ApiError::unauthorized("that session has expired; refresh it or sign in again")),
-            Err(LinkError::Invalid) => return Err(ApiError::unauthorized("that token isn't accepted here")),
+            // Not a session either: an agent link a person gave their own agent (§4.8), or nothing this hub made.
+            Err(LinkError::Invalid) => match read_agent_link(&key, token, now) {
+                Ok((party_id, epoch)) => {
+                    let me = state.invites.canonical_id(&party_id);
+                    if epoch != state.chapter.epoch(&me).max(state.chapter.epoch(&party_id)) {
+                        return Err(ApiError::unauthorized("that agent link was cut off; ask for a new one"));
+                    }
+                    (party_id, Evidence::from(AckVia::AgentLink), None)
+                }
+                Err(LinkError::Expired) => return Err(ApiError::unauthorized("that agent link has expired; ask for a new one")),
+                Err(LinkError::Invalid) => return Err(ApiError::unauthorized("that token isn't accepted here")),
+            },
         },
     };
     let me = state.invites.canonical_id(&party_id);

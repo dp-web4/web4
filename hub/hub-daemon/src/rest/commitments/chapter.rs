@@ -40,6 +40,8 @@ mod citizens;
 pub(crate) use citizens::*;
 mod front_door;
 pub(crate) use front_door::*;
+mod mcp_door;
+pub(crate) use mcp_door::*;
 
 const HOME_LABEL: &[u8] = b"web4-hub chapter home v1\n";
 const HOME_TTL_DAYS: i64 = 45;
@@ -619,6 +621,8 @@ pub(crate) async fn home_page(State(s): State<RestState>, Path(token): Path<Stri
     }
     html.push_str(&format!("<p><a href=\"/p/{}\">What the chapter emails you about</a></p>",
         esc(&mint_prefs(&claim.key, &me, now))));
+    html.push_str(&format!("<form method=\"post\" action=\"/h/{}/agent\" class=\"row\"><span class=\"muted\">Want your own \
+        AI assistant to read the chapter and do your part?</span><button>Give it a link</button></form>", esc(&claim.token)));
     html.push_str(&format!("<form method=\"post\" action=\"/h/{}/signout\" class=\"row\"><span class=\"muted\">Signed in to the chapter \
         from another app or site?</span><button>Sign out of every app</button></form>", esc(&claim.token)));
     html.push_str(&format!("<p class=\"muted\">This page is yours: it comes from your own link, so please don't forward it. \

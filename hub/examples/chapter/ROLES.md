@@ -56,6 +56,7 @@ sent in their welcome email and refreshed in each notice or nudge.
 | Leave | Anyone, except the last chapter lead | Yes (their contact entry is erased) |
 | Choose what the chapter emails them about; a citizen leaving the list | Anyone, for themselves, from their own preferences link | That it changed: yes. What it changed to: no. |
 | Sign in to another site or app through the hub; sign out of every app | Anyone in the chapter, for themselves | Signing out: yes. Signing in: no, until they act. |
+| Give their own AI assistant a link to act for them | Anyone in the chapter, for themselves. The assistant can do what they can, except message other people alone or confirm something waiting for a second lead. | What the assistant does: yes, as an agent's act. |
 | Confirm or discard something waiting for a second lead | Another lead of the same committee, or a chapter lead. Never the person who asked. | Yes |
 | Appoint or stop a page maintainer | Chapter lead (any chapter lead can stop any assistant) | Yes |
 | Ask the chapter assistant for a change | Chapter lead, up to 30 asks a day | Yes |

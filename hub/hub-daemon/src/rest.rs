@@ -2638,6 +2638,10 @@ pub fn router(state: RestState) -> Router {
         .route("/p/:token/leave", post(commitments::prefs_leave))
         // The front door (§4.3, §4.5): the chapter's history, and what whoever runs an event does from its page.
         .route("/recaps", get(commitments::recaps_page))
+        // The MCP door (§4.8): the hub's general MCP endpoint, and a person's link for their own agent.
+        .route("/mcp", post(commitments::mcp_post).get(commitments::mcp_other).delete(commitments::mcp_other))
+        .route("/.well-known/oauth-protected-resource", get(commitments::mcp_resource_metadata))
+        .route("/h/:token/agent", post(commitments::home_agent_link))
         .route("/h/:token/e/:event_id/list", post(commitments::home_event_list))
         .route("/h/:token/e/:event_id/unlist", post(commitments::home_event_unlist))
         .route("/h/:token/e/:event_id/recap", post(commitments::home_event_recap))

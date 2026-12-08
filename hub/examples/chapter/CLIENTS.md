@@ -84,6 +84,21 @@ Every write answers one of three ways:
 
 Send an `Idempotency-Key` header with a write you may retry. A repeat with the same key returns the first answer and records nothing new.
 
+## An agent as a client
+
+A person can hand their own AI assistant the chapter. The hub speaks the Model Context Protocol at `POST /mcp`.
+
+- **The person mints a link** for their assistant from their own chapter page ("Give it a link"), and gives the assistant the address and the key. In Claude Code:
+  ```bash
+  claude mcp add --transport http chapter https://<the hub>/mcp --header "Authorization: Bearer <the key>"
+  ```
+- **The assistant acts as that person,** and the hub records each thing it does as done by an agent (`agent_link`), not by the person.
+- **It is offered the tools of the roles its person holds:** a visitor's, a chapter person's, a lead's. Each tool is one route of this contract.
+- **Two things an agent can't do:** send a message to other people on its own (it waits for a person), and confirm something that is waiting for a second lead.
+- **To cut it off,** the person presses "Sign out of every app". The link also stops after 30 days.
+
+With no key at all, an agent gets the visitor's tools: read the public chapter, and ask to join.
+
 ## Rules for a client
 
 - **Show and request. Never decide.** If the hub didn't say it, don't show it as fact.

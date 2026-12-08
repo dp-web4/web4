@@ -3548,6 +3548,9 @@ mod tests {
             "/join",
             // Commitments K5c/K5c2: signed envelopes; driven end-to-end by the `me` tests in
             // rest/commitments/me.rs.
+            // The MCP door (PRD_CHAPTER_LEADS_ASKS §4.8): a JSON-RPC body, driven end-to-end by
+            // rest/commitments/chapter/mcp_door.rs.
+            "/mcp",
             "/me/act",
             "/me/session",
             // The sign-in tool (PRD_CHAPTER_LEADS_ASKS §4.7): form bodies, driven end-to-end by the
