@@ -16,7 +16,16 @@
 //! the same record, and the same three answers: recorded, waiting, refused.
 //!
 //! **An agent never sends a message to other people alone**, and can't be the second hand that
-//! confirms a waiting act. Both are refused below this module, in the evidence gate.
+//! confirms a waiting act. Both are refused below this module, in the evidence gate. For the
+//! same reason an assistant holding only its person's link can't plan an event or add a
+//! milestone: each puts other people on jobs and mails them. Those two tools aren't offered to
+//! it, and the contract refuses them.
+//!
+//! **Listing is a forecast; the call decides.** To list, the law is asked about a tool's act
+//! with only the action, the caller and their evidence filled in. A norm that keys on the
+//! committee or on the act's content can answer differently when the real act arrives. The
+//! call is always judged in full, so the worst case is a listed tool that then waits or is
+//! refused, never the reverse being acted on.
 //!
 //! Protocol notes. The current revision of the specification (2026-07-28) is stateless: no
 //! `initialize`, no sessions, and every request names its protocol version. Clients built on
@@ -160,13 +169,20 @@ async fn law_on(s: &RestState, tool: &Tool, me: &str, ev: Evidence) -> LawSays {
         "committee_need_closed" => HubEvent::CommitteeNeedClosed { need_id: String::new(), outcome: hub_lib::chapter::NeedOutcome::Filled,
             by: me.to_string(), via: ev.via, link_digest: None, proposal_id: none.clone(), confirmed_by: none.clone(), confirmed_via: None },
         "committee_need_offered" => HubEvent::CommitteeNeedOffered { need_id: String::new(), by: me.to_string(), via: ev.via, link_digest: None },
-        _ => HubEvent::ChapterBroadcastSent { broadcast_id: String::new(), broadcast_kind: hub_lib::chapter::BroadcastKind::Announcement,
-            event_id: String::new(), audience_count: 0, by: me.to_string(), via: ev.via, link_digest: None, proposal_id: none.clone(),
+        "chapter_broadcast_sent" => HubEvent::ChapterBroadcastSent { broadcast_id: String::new(),
+            broadcast_kind: hub_lib::chapter::BroadcastKind::Announcement, event_id: String::new(), content_sha256: String::new(),
+            audience_count: 0, by: me.to_string(), via: ev.via, link_digest: None, proposal_id: none.clone(),
             confirmed_by: none.clone(), confirmed_via: None },
+        // An action this function doesn't know isn't judged as some other act: it is listed
+        // plainly, and the call is judged in full.
+        _ => return LawSays::Allow,
     };
     let role = if tool.role == Role::Lead { LEAD_ROLE } else { PERSON_ROLE };
     evidence_law_says(s, role, &probe, ev).await.unwrap_or(LawSays::Allow)
 }
+
+/// Tools that put other people on jobs, and so mail them.
+const ASSIGNS_PEOPLE: [&str; 2] = ["lead_event_plan", "lead_milestone_add"];
 
 /// The tools this caller is offered, as `tools/list` returns them.
 async fn tools_for(s: &RestState, state: &HubState, caller: &Caller) -> Vec<Value> {
@@ -175,6 +191,10 @@ async fn tools_for(s: &RestState, state: &HubState, caller: &Caller) -> Vec<Valu
     for t in tools() {
         // A signed-in caller's own tools replace the visitor's "join": they are already known.
         if !roles.contains(&t.role) || (t.name == "visitor_join" && roles.len() > 1) {
+            continue;
+        }
+        // An assistant on an agent link isn't offered what it can't do alone (not_an_assistant_alone).
+        if caller.evidence.is_some_and(|e| e.via == AckVia::AgentLink) && ASSIGNS_PEOPLE.contains(&t.name) {
             continue;
         }
         let mut description = format!("[{}] {}", t.role.word(), t.description);
@@ -565,6 +585,28 @@ mod tests {
         let state = state_of(&s);
         let need = state.chapter.needs.values().next().expect("the need");
         assert_eq!((need.text.as_str(), need.via, need.by.as_str()), ("A venue for 60", AckVia::AgentLink, pat.party_id.as_str()));
+
+        // An assistant can't put other people on jobs by itself: planning an event or adding a
+        // milestone mails each of them. Neither tool is offered to it, neither can be called, and
+        // the contract refuses the same link directly. The person's own link is offered both.
+        assert!(!lead.contains(&"lead_event_plan".to_string()) && !lead.contains(&"lead_milestone_add".to_string()), "{lead:?}");
+        let pat_link = mint_home(&key, &pat.party_id, now);
+        let own = names(&s, Some(&pat_link)).await;
+        assert!(own.contains(&"lead_event_plan".to_string()) && own.contains(&"lead_milestone_add".to_string()), "{own:?}");
+        let day = (now + chrono::Duration::days(30)).with_timezone(&chapter_offset()).format("%Y-%m-%d").to_string();
+        let plan_args = json!({ "title": "An assistant's idea", "date": day, "committee_id": partners,
+            "owner": quinn.party_id, "backup": pat.party_id });
+        let (_, v) = rpc(&s, headers(Some(&pat_agent), &[]), req(20, "tools/call", json!({ "name": "lead_event_plan", "arguments": plan_args }))).await;
+        assert_eq!(v["error"]["code"], INVALID_PARAMS, "{v}");
+        let r = app_event_plan(State(s.clone()), headers(Some(&pat_agent), &[]), Json(serde_json::from_value(plan_args.clone()).unwrap())).await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        let r = app_milestone_add(State(s.clone()), Path(partners.clone()), headers(Some(&pat_agent), &[]),
+            Json(serde_json::from_value(json!({ "title": "Venue booked", "date": day, "owner": quinn.party_id, "backup": pat.party_id })).unwrap())).await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        assert!(state_of(&s).chapter.events.is_empty(), "nothing was planned, so nobody is mailed");
+        // What people are told matches the record: an assistant's act is the assistant's.
+        assert_eq!(acted_as("Rowan", AckVia::AgentLink), "Rowan's assistant");
+        assert_eq!(acted_as("Rowan", AckVia::Link), "Rowan");
 
         // A refusal comes back as a tool error with the reason, not as a protocol error.
         let refused = tool(&s, &quinn_agent, "member_job_answer", json!({ "job_id": "no-such-job", "act": "done" })).await;

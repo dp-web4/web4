@@ -277,7 +277,7 @@ pub(crate) fn event_view(
         total: items.len(),
     };
     let mut record: Vec<(u64, String)> = vec![(e.index, format!("{} planned it.",
-        first_name(&name_by_id(state, book, &e.planned_by))))];
+        acted_as(&first_name(&name_by_id(state, book, &e.planned_by)), e.via)))];
     for c in &jobs {
         let short = c.title.rsplit(": ").next().unwrap_or(&c.title).to_string();
         for (i, _, line) in job_story(state, book, c) {

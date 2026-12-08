@@ -349,6 +349,8 @@ A hub tool that issues OAuth tokens. It is a way to carry evidence to a client, 
 - **Tools are grouped by role** (`citizen.*`, `member.*`, `committee_lead.*`, `chapter_lead.*`, `page_maintainer.*`). Each tool is one read or write from §4.6 and calls the same function.
 - **A role packet,** like the maintainer's, tells the agent who it acts for, until when, and what law allows right now.
 - **An agent never sends a message to other people alone** (§3.3). What it drafts waits for a person.
+  - **Planning an event and adding a milestone are covered by this.** Each puts other people on jobs and mails them. Each is several records, so it can't wait for a second hand yet; from an agent link it is refused, and the two tools aren't offered. The person does them from their own page. A hosted assistant that signed in (a session) is not an agent link and may.
+  - **What people are told matches the record.** A notice an assistant's act causes says "Rowan's assistant", not "Rowan".
 - The existing `/a/:token` routes keep working.
 
 **As built (slice 9):**

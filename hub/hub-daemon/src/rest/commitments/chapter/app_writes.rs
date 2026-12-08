@@ -264,6 +264,7 @@ pub(crate) async fn app_event_plan(
     State(s): State<RestState>, headers: axum::http::HeaderMap, Json(body): Json<PlanBody>,
 ) -> axum::response::Response {
     write(s, headers, true, |s, a| async move {
+        not_an_assistant_alone(a.ev.via, "plan an event")?;
         let v = plan_event(&s, body, &a.me, a.ev.via, None, false).await?;
         Ok(recorded(v["entry_index"].as_u64().unwrap_or_default(), serde_json::json!({ "event_id": v["event_id"] })))
     }).await
@@ -320,6 +321,7 @@ pub(crate) async fn app_milestone_add(
     State(s): State<RestState>, Path(id): Path<String>, headers: axum::http::HeaderMap, Json(body): Json<MilestoneBody>,
 ) -> axum::response::Response {
     write(s, headers, true, |s, a| async move {
+        not_an_assistant_alone(a.ev.via, "add a milestone")?;
         let v = add_milestone(&s, &id, body, &a.me).await?;
         Ok(recorded(v["record_index"].as_u64().unwrap_or_default(),
             serde_json::json!({ "job_id": v["job_id"], "period": v["period"] })))
