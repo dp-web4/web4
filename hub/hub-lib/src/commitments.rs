@@ -226,6 +226,10 @@ pub struct Commitment {
     pub leads_role: String,
     pub ladder: Vec<u32>,
     pub due_at: Option<DateTime<Utc>>,
+    /// The date the job aims for, if it was given one of its own. Shown, never enforced: the
+    /// sweep closes a job on `due_at`, not on this.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_at: Option<DateTime<Utc>>,
     pub recorded_by: Uuid,
     /// The basis for the CURRENT owner. A handoff re-derives it.
     pub basis: Basis,
@@ -598,7 +602,7 @@ pub fn rebind(commitments: &mut BTreeMap<String, Commitment>, party_id: &str, me
 pub fn fold(commitments: &mut BTreeMap<String, Commitment>, event: &HubEvent, ts: DateTime<Utc>, index: u64) {
     match event {
         HubEvent::CommitmentOpened {
-            commitment_id, title, owner, backup, leads_role, ladder, due_at, recorded_by, basis, group,
+            commitment_id, title, owner, backup, leads_role, ladder, due_at, recorded_by, basis, group, target_at,
         } => {
             commitments.entry(commitment_id.clone()).or_insert_with(|| Commitment {
                 commitment_id: commitment_id.clone(),
@@ -608,6 +612,7 @@ pub fn fold(commitments: &mut BTreeMap<String, Commitment>, event: &HubEvent, ts
                 leads_role: leads_role.clone(),
                 ladder: ladder.clone(),
                 due_at: *due_at,
+                target_at: *target_at,
                 recorded_by: *recorded_by,
                 basis: *basis,
                 opened_at: ts,
@@ -951,6 +956,7 @@ mod tests {
             recorded_by: Uuid::nil(),
             basis: Basis::NamedByOther,
             group: None,
+            target_at: None,
         }
     }
 
@@ -1400,7 +1406,7 @@ mod tests {
         let open = |id: &str, owner: PartyRef, backup: PartyRef| match opened(id) {
             HubEvent::CommitmentOpened { commitment_id, title, leads_role, ladder, due_at, recorded_by, basis, .. } =>
                 HubEvent::CommitmentOpened { commitment_id, title, owner, backup, leads_role, ladder, due_at,
-                    recorded_by, basis, group: None },
+                    recorded_by, basis, group: None, target_at: None },
             _ => unreachable!(),
         };
         let bound = |party: &str, member: Uuid, c: char| HubEvent::ContactBound {

@@ -427,9 +427,16 @@ fn job_status(state: &HubState, book: &ContactBook, c: &Commitment) -> String {
     }
 }
 
-/// The date an item aims for: the end of its owner's first silence window.
+/// The date an item aims for: the one recorded on it (`target_at`). A silence window is capped
+/// at [`commitments::MAX_WINDOW_HOURS`], so a date further off than that can't be read back from
+/// the window; a job recorded without one (an email's job, and every job opened before the date
+/// was recorded) aims for the end of its owner's first window, as before.
+///
+/// This is never `due_at`. A due date means "missed" when it passes, and the sweep closes the
+/// job; a chapter job has none, so a late one stays open and climbs its ladder
+/// (`PRD_CHAPTER_PRODUCT.md` §4).
 fn target_of(c: &Commitment) -> Option<DateTime<Utc>> {
-    c.ladder.first().map(|h| c.opened_at + chrono::Duration::hours(i64::from(*h)))
+    c.target_at.or_else(|| c.ladder.first().map(|h| c.opened_at + chrono::Duration::hours(i64::from(*h))))
 }
 
 pub(crate) fn is_event_item(c: &Commitment) -> bool {
@@ -870,6 +877,8 @@ pub(crate) async fn plan_event(
             recorded_by: s.sovereign_lct_id,
             basis,
             group: Some(ch::event_group(&event_id)),
+            // The step's own date. The window above is capped, so for an event far off it ends first.
+            target_at: Some(target),
         }).await?;
         opened.push(serde_json::json!({ "commitment_id": commitment_id, "title": label, "entry_index": index }));
     }
@@ -908,6 +917,7 @@ pub(crate) async fn add_todo(
         recorded_by: s.sovereign_lct_id,
         basis: if owner.party_id == by { Basis::TakenBySelf } else { Basis::NamedByOther },
         group: None,
+        target_at: Some(by_when),
     }).await?;
     Ok(serde_json::json!({ "opened": true, "commitment_id": commitment_id, "entry_index": index }))
 }
@@ -1181,6 +1191,7 @@ pub(crate) async fn pass_request(
         recorded_by: s.sovereign_lct_id,
         basis: Basis::NamedByOther,
         group: Some(ch::request_group(&r.request_id)),
+        target_at: None,
     }).await?;
     let index = chapter_witness(s, passed).await?;
     Ok(serde_json::json!({ "passed": true, "to": to.name, "commitment_id": new_id, "entry_index": index }))
@@ -1387,6 +1398,7 @@ pub(crate) async fn intake(s: &RestState, body: IntakeBody) -> Result<serde_json
         recorded_by: s.sovereign_lct_id,
         basis: Basis::NamedByOther,
         group: Some(ch::request_group(&request_id)),
+        target_at: None,
     }).await?;
     let index = chapter_witness(s, HubEvent::RequestReceived {
         request_id: request_id.clone(), commitment_id: commitment_id.clone(),
@@ -2125,6 +2137,29 @@ mod tests {
         assert_eq!(lead_parties(&state, new).iter().map(|p| p.party_id.clone()).collect::<Vec<_>>(), vec![pat.party_id.clone()]);
     }
 
+    /// An event four months off: each checklist step keeps its own date, though no silence window
+    /// is longer than a month. The date used to be read back from the window, so every step of a
+    /// far-off event showed as due a month from the day it was planned.
+    #[tokio::test]
+    async fn a_checklist_step_keeps_its_date_when_the_event_is_far_off() {
+        let (_dir, s) = fresh_rest_state(None).await;
+        let (ev, al, sam) = (contact(&s, "Eve Events").await, contact(&s, "Alex Owner").await, contact(&s, "Sam Backup").await);
+        let events = committee(&s, "Technical Events", vec![ev.clone()], vec![al.clone(), sam.clone()], false).await;
+        let far = (Utc::now() + chrono::Duration::days(120)).with_timezone(&chapter_offset()).format("%Y-%m-%d").to_string();
+        let planned_far = {
+            let _serial = COMMITMENT_LOCK.lock().await;
+            plan_event(&s, PlanBody { title: "Spring summit".into(), date: far, time: "18:00".into(),
+                committee_id: events.clone(), owner: al.party_id.clone(), backup: sam.party_id.clone(), items: None },
+                &ev.party_id, AckVia::Link, None, false).await.expect("plan")
+        };
+        let state_far = state_of(&s);
+        let far_items = items_of_event(&state_far, planned_far["event_id"].as_str().unwrap());
+        let far_venue = far_items.iter().find(|c| c.title.ends_with("Venue and sponsors confirmed")).unwrap();
+        assert_eq!(far_venue.ladder[0], commitments::MAX_WINDOW_HOURS, "the silence window is still capped");
+        let days = (target_of(far_venue).expect("dated") - Utc::now()).num_days();
+        assert!((97..=100).contains(&days), "the venue step aims 21 days before the event, not a month from now: {days}");
+    }
+
     #[tokio::test]
     async fn a_planned_event_opens_its_checklist_and_mails_owner_and_backup_once() {
         let (_dir, s) = fresh_rest_state(None).await;
@@ -2148,6 +2183,13 @@ mod tests {
         // The venue item aims 21 days out: its owner window is about 9 days from now.
         let venue = items.iter().find(|c| c.title.ends_with("Venue and sponsors confirmed")).unwrap();
         assert!((200..=240).contains(&venue.ladder[0]), "venue window {:?}", venue.ladder);
+        // Its date is the end of that window, and is recorded on the job as what it aims for,
+        // never as a deadline: a due date would have the sweep close a late step as missed.
+        let aims = target_of(venue).expect("dated");
+        assert_eq!((venue.target_at, venue.due_at), (Some(aims), None));
+        assert!(items.iter().all(|c| c.due_at.is_none() && c.target_at.is_some()));
+        assert!((aims - (venue.opened_at + chrono::Duration::hours(i64::from(venue.ladder[0])))).num_minutes().abs() <= 60);
+
 
         // Per-item "you're named" nudges are folded into one notice each for owner and backup.
         let book = load_book(&s).unwrap();

@@ -1077,6 +1077,14 @@ pub enum HubEvent {
         /// when set, so earlier entries hash as they always did.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         group: Option<String>,
+        /// The chapter layer: the date this job aims for, when it has one of its own (a
+        /// milestone, a to-do, an event's checklist step). It is what the pages show, and it is
+        /// not a deadline: nothing closes a job when it passes. `due_at` is the deadline, and a
+        /// chapter job has none, because a late venue still needs a venue. Absent on every
+        /// commitment written before it, and serialized only when set, so earlier entries hash
+        /// as they always did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_at: Option<DateTime<Utc>>,
     },
 
     /// Commitments K1: a party of the commitment acknowledged it. `via` says how the word
