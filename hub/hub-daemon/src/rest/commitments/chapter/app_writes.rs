@@ -393,6 +393,99 @@ pub(crate) async fn app_signout(State(s): State<RestState>, headers: axum::http:
     }).await
 }
 
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ListBody {
+    /// `false` takes the event off the front door. Left out: list it.
+    #[serde(default = "yes_by_default")]
+    pub listed: bool,
+    #[serde(default, flatten)]
+    pub details: ListDetails,
+}
+
+/// The public details in a list request. (A flattened struct can't refuse unknown fields itself.)
+#[derive(Debug, Default, serde::Deserialize)]
+pub(crate) struct ListDetails {
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub place: String,
+    #[serde(default)]
+    pub address: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub image_url: String,
+}
+
+fn yes_by_default() -> bool {
+    true
+}
+
+/// `POST /app/v1/events/:event_id/list`: put an event on the front door with its public details,
+/// or take it off.
+pub(crate) async fn app_event_list(
+    State(s): State<RestState>, Path(event_id): Path<String>, headers: axum::http::HeaderMap, Json(body): Json<ListBody>,
+) -> axum::response::Response {
+    write(s, headers, true, |s, a| async move {
+        let index = if body.listed {
+            let d = body.details;
+            list_event(&s, &event_id, &EventDetails { summary: d.summary, place: d.place, address: d.address, url: d.url,
+                image_url: d.image_url }, &a.me, a.ev.via, None).await?
+        } else {
+            unlist_event(&s, &event_id, &a.me, a.ev.via, None).await?
+        };
+        Ok(recorded(index, serde_json::json!({ "event_id": event_id })))
+    }).await
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RecapBody {
+    /// `false` takes the recap down. Left out: publish it.
+    #[serde(default = "yes_by_default")]
+    pub published: bool,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub attended: String,
+}
+
+/// `POST /app/v1/events/:event_id/recap`: publish an event's public recap, or take it down.
+pub(crate) async fn app_event_recap(
+    State(s): State<RestState>, Path(event_id): Path<String>, headers: axum::http::HeaderMap, Json(body): Json<RecapBody>,
+) -> axum::response::Response {
+    write(s, headers, true, |s, a| async move {
+        let index = if body.published {
+            publish_recap(&s, &event_id, &RecapContent { text: body.text, attended: body.attended }, &a.me, a.ev.via, None).await?
+        } else {
+            unpublish_recap(&s, &event_id, &a.me, a.ev.via, None).await?
+        };
+        Ok(recorded(index, serde_json::json!({ "event_id": event_id })))
+    }).await
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BroadcastBody {
+    /// `announcement` (left out) or `recap`.
+    #[serde(default)]
+    pub kind: Option<hub_lib::chapter::BroadcastKind>,
+}
+
+/// `POST /app/v1/events/:event_id/broadcast`: send the announcement, or the published recap, to
+/// everyone who asked for that kind of news. A lead. From a link or a session it waits for a
+/// second lead.
+pub(crate) async fn app_event_broadcast(
+    State(s): State<RestState>, Path(event_id): Path<String>, headers: axum::http::HeaderMap, Json(body): Json<BroadcastBody>,
+) -> axum::response::Response {
+    write(s, headers, true, |s, a| async move {
+        let kind = body.kind.unwrap_or(hub_lib::chapter::BroadcastKind::Announcement);
+        let (_, out) = send_broadcast(&s, &event_id, kind, &a.me, a.ev, None).await?;
+        Ok(outcome_json(&out, serde_json::json!({ "event_id": event_id })))
+    }).await
+}
+
 /// `POST /app/v1/prefs`: change the caller's own preferences.
 pub(crate) async fn app_prefs_set(
     State(s): State<RestState>, headers: axum::http::HeaderMap, Json(prefs): Json<Prefs>,
@@ -405,10 +498,14 @@ pub(crate) async fn app_prefs_set(
 
 /// The contract's writes, as OpenAPI names them: path, operation id, what it does, and the
 /// schema of its body (empty: no body).
-pub(crate) const APP_WRITES: [(&str, &str, &str, &str); 12] = [
+pub(crate) const APP_WRITES: [(&str, &str, &str, &str); 15] = [
     ("/app/v1/jobs/{job_id}/{act}", "JobAnswer", "Say where a job stands: ack, update, done, stuck, handoff or take.", ""),
     ("/app/v1/events", "PlanEvent", "Plan an event. A lead of its committee.", "PlanEventBody"),
     ("/app/v1/events/{event_id}/close", "CloseEvent", "Close an event. Its owner, its backup, or a committee lead.", ""),
+    ("/app/v1/events/{event_id}/list", "ListEvent", "Put an event on the front door with its public details, or take it off.", "ListBody"),
+    ("/app/v1/events/{event_id}/recap", "PublishRecap", "Publish an event's public recap, or take it down.", "RecapBody"),
+    ("/app/v1/events/{event_id}/broadcast", "Broadcast", "Send the announcement or the published recap to everyone who asked \
+        for that kind of news. A lead. From a link or a session it waits for a second lead.", "BroadcastBody"),
     ("/app/v1/committees/{id}/plan", "SetGoal", "Set a committee's goal for a quarter. Its leads, or a chapter lead.", "GoalBody"),
     ("/app/v1/committees/{id}/milestones", "AddMilestone", "Add a milestone: a job with an owner, a backup and a date.", "MilestoneBody"),
     ("/app/v1/committees/{id}/needs", "PostNeed", "Ask for something.", "NeedBody"),
@@ -453,6 +550,19 @@ pub(crate) fn write_schemas() -> serde_json::Value {
         } },
         "NeedCloseBody": { "type": "object", "required": ["outcome"], "properties": {
             "outcome": { "type": "string", "enum": ["filled", "withdrawn"] },
+        } },
+        "ListBody": { "type": "object", "properties": {
+            "listed": { "type": "boolean", "description": "false takes it off. Left out: list it." },
+            "summary": { "type": "string", "maxLength": 400 }, "place": { "type": "string", "maxLength": 80 },
+            "address": { "type": "string", "maxLength": 160 },
+            "url": { "type": "string", "description": "An https link." }, "image_url": { "type": "string", "description": "An https link." },
+        } },
+        "RecapBody": { "type": "object", "properties": {
+            "published": { "type": "boolean", "description": "false takes it down. Left out: publish it." },
+            "text": { "type": "string", "maxLength": 2000 }, "attended": { "type": "string", "maxLength": 40 },
+        } },
+        "BroadcastBody": { "type": "object", "properties": {
+            "kind": { "type": "string", "enum": ["announcement", "recap"] },
         } },
         "Prefs": { "type": "object", "properties": {
             "email": { "type": "boolean", "description": "Reach me by email. Someone holding a job can't turn this off." },

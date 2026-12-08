@@ -197,7 +197,9 @@ Each carries `link_digest` as an optional field, like every chapter act. `propos
 ### 4.3 The front door (A6)
 
 - **The chapter's own events.** An event appears on the front page once a lead **lists** it, with an optional link to the event platform's page. The list doesn't depend on the platform's chapter page filling in. A lead can unlist it.
-  - Record: `chapter_event_listed { event_id, listed, url, by, via }`.
+  - Record: `chapter_event_listed { event_id, listed, sha256, by, via }`. `sha256` names the public details: a sentence or two, the place, an optional street address, a sign-up link and a picture link. They are plain text and https links, and live in the operator's `chapter-front.json`.
+  - Who may list: whoever runs the event (its owner, its backup, a lead of its committee, or a chapter lead).
+  - In the contract a listed event is an entry in the chapter's `upcoming`, marked `listed`, with the event's own id and its exact moment. The hub's own front page shows it under Next up.
   - Changing an event's date is still not built (§7). Until it is, a lead unlists the event and plans it again.
 - **Committee boxes open.** A visitor sees the committee's purpose, its goal and its public needs. A chapter person who follows their own link sees the plan, all needs and the late list. Same box, deeper by role.
 - **Join.** The Get involved section gains the join form (§4.4).
@@ -249,8 +251,13 @@ Each carries `link_digest` as an optional field, like every chapter act. `propos
 - **A broadcast.** A lead sends an event announcement or a published recap. A lead must press send; nothing broadcasts on its own.
   - The audience is computed by the hub (§3.5).
   - It is the one act in this slice with a floor above a link (§3.3): from a link or a session it waits for a second lead, and from a browser key the lead sends alone.
-  - Record: `chapter_broadcast_sent { broadcast_id, kind: announcement | recap, about, scope, audience_count, by, via }`. Deliveries are reported per send and counted off the record.
-  - One broadcast per event per kind. A second needs the first to be named as corrected.
+  - Record: `chapter_broadcast_sent { broadcast_id, broadcast_kind: announcement | recap, event_id, content_sha256, audience_count, by, via }`, plus the second-hand fields. Deliveries are reported per send and counted off the record.
+  - **A broadcast sends the words it names.** `content_sha256` is the digest of the listing or recap at the moment of asking, and it is inside the act a second lead confirms. If the event is re-listed or the recap replaced before the confirmation, the confirmation is refused; if after, delivery stops. Nobody is mailed words that weren't the ones sent. A changed event needs its own broadcast, which waits on the "correction" kind (not built).
+  - **`audience_count` is who would have got it when it was sent.** People who ask for that news during the three-day window also get it, so the count can understate deliveries.
+  - **An announcement stops at the event's start.** It can't be sent after, and the carrier delivers none after.
+  - Who may send: a lead of the event's committee, or a chapter lead. An announcement needs the event listed; a recap needs it published.
+  - The carrier sends it over the next three days to whoever asks for that kind of news at the time it runs. A person who left or changed their mind after the lead pressed send is not written to. Every message carries that person's own preferences link.
+  - One broadcast per event per kind. A correction is not built: the lead takes the recap down, fixes it and the archive shows the fix, but a second mail does not go out.
 
 ### 4.6 The client contract
 

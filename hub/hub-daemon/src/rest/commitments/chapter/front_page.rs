@@ -1069,7 +1069,7 @@ pub(crate) async fn chapter_front_page(s: &RestState) -> Option<axum::response::
     // visitor (PRD_CHAPTER_LEADS_ASKS §3.1), so any other front end can show the same chapter.
     let look = FrontLook::now();
     let view = chapter_view(&s.hub_name, &state, &ContactBook::default(), &current_page(&state, file.as_ref()),
-        &Viewer::Visitor, look.today, Utc::now());
+        &load_front(&s.paths.root).unwrap_or_default(), &Viewer::Visitor, look.today, Utc::now());
     let html = match view.page {
         PageState::Published => render_front_page_as(&s.hub_name, Some(&view.page_content()), &view.committee_lines(),
             view.updated_at.zip(view.updated_by.map(UpdatedBy::via)), false, look),
@@ -1331,7 +1331,7 @@ fn lately(p: &PageContent, luma: Option<&str>, today: chrono::NaiveDate) -> Stri
             Some(u) => ("Past events and who came are on Luma.", u),
             None => ("Past events and who came are on the chapter page.", CHAPTER_PAGE),
         };
-        h.push_str(&format!("<p class=\"empty-note\">{line} <a {}>See past events</a></p></section>", ext(url)));
+        h.push_str(&format!("<p class=\"empty-note\">{line} <a {}>See past events</a></p>{RECAPS_LINK}</section>", ext(url)));
         return h;
     }
     let counts: Vec<Option<u32>> = p.recent.iter().map(|e| front_text::parse_turnout(&e.note)).collect();
@@ -1361,7 +1361,9 @@ fn lately(p: &PageContent, luma: Option<&str>, today: chrono::NaiveDate) -> Stri
         }
         h.push_str("</li>");
     }
-    h.push_str("</ol></section>");
+    h.push_str("</ol>");
+    h.push_str(RECAPS_LINK);
+    h.push_str("</section>");
     h
 }
 
@@ -1376,6 +1378,9 @@ fn contact_of(p: &PageContent) -> Contact<'_> {
 fn mailto(addr: &str, subject: &str) -> String {
     format!("mailto:{addr}?subject={}", q(subject))
 }
+
+/// The chapter's history, written up by the people who ran each event (`/recaps`).
+const RECAPS_LINK: &str = "<p class=\"empty-note\"><a href=\"/recaps\">What we've done</a></p>";
 
 /// The way in every chapter has: hear from it. The form is the hub's own (`/join`); nothing is
 /// kept until the address confirms (PRD_CHAPTER_LEADS_ASKS §4.4).

@@ -38,6 +38,8 @@ mod app_writes;
 pub(crate) use app_writes::*;
 mod citizens;
 pub(crate) use citizens::*;
+mod front_door;
+pub(crate) use front_door::*;
 
 const HOME_LABEL: &[u8] = b"web4-hub chapter home v1\n";
 const HOME_TTL_DAYS: i64 = 45;
@@ -653,6 +655,9 @@ pub(crate) async fn event_page(
         html.push_str(&event_item_row(&claim.key, &me, i, now));
     }
     html.push_str("</ul></section>");
+    // For whoever runs the event: put it on the front page, write it up, tell people.
+    html.push_str(&event_controls(&state, &book, &load_front(&s.paths.root).unwrap_or_default(),
+        &load_prefs(&s.paths.root).unwrap_or_default(), &claim.token, &v.event_id, &me));
     html.push_str("<section><h2>What happened</h2><ol class=\"record\">");
     for line in &v.record {
         html.push_str(&format!("<li>{}</li>", esc(line)));
@@ -1458,6 +1463,10 @@ pub(crate) fn due_notices(
     // Someone offered to help with a need: the committee's leads hear once each.
     for (id, lead, subject, body) in offer_notices(state, book) {
         push(id, &lead, subject, body);
+    }
+    // A broadcast a lead sent: one message to each person who asked for that kind of news.
+    for (id, p, subject, body) in broadcast_notices(s, state, book, base, key, now) {
+        push(id, &p, subject, body);
     }
     // Someone asked to join: one confirmation, to the address they typed. Nothing about them is
     // in the contact book yet, so these rows carry the address themselves.

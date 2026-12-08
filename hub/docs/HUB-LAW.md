@@ -81,7 +81,7 @@ lockstep with `HubEvent::kind()` by a test that reads the function's own source.
 | routing (member-of) | `router_registered`, `router_retired`, `member_of_reported`, `member_of_withdrawn` (PRD_MEMBER_OF_ROUTING: which member is a machine's router, and which LCTs are witnessed member-of it) |
 | obligations + trust | `obligation_opened`, `obligation_resolved`, `reputation_recorded` |
 | commitments | `commitment_opened`, `commitment_acknowledged`, `commitment_moved`, `commitment_escalated`, `commitment_resolved`, `nudge_delivered`, `contact_bound`, `invite_revoked` (PRD_COMMITMENTS: owner, backup, leads; silence moves the queue and never records a verdict; the off-hub carrier reports each nudge it sends; a contact joins from the operator's invite, which binds once and can be withdrawn unused) |
-| chapter | `committee_set`, `chapter_event_planned`, `chapter_event_closed`, `request_received`, `request_passed`, `committee_plan_set`, `committee_need_posted`, `committee_need_offered`, `committee_need_closed`, `chapter_act_proposed`, `chapter_act_discarded`, `client_registered`, `client_revoked`, `party_credentials_voided`, `chapter_citizen_joined`, `chapter_citizen_left`, `chapter_prefs_changed` (PRD_CHAPTER_PRODUCT: committees with leads and members, one of which answers the chapter's address; events whose checklist items are commitments; a request that arrived by email and moved between committees. Every job is still a commitment) |
+| chapter | `committee_set`, `chapter_event_planned`, `chapter_event_closed`, `request_received`, `request_passed`, `committee_plan_set`, `committee_need_posted`, `committee_need_offered`, `committee_need_closed`, `chapter_act_proposed`, `chapter_act_discarded`, `client_registered`, `client_revoked`, `party_credentials_voided`, `chapter_citizen_joined`, `chapter_citizen_left`, `chapter_prefs_changed`, `chapter_event_listed`, `chapter_recap_published`, `chapter_broadcast_sent` (PRD_CHAPTER_PRODUCT: committees with leads and members, one of which answers the chapter's address; events whose checklist items are commitments; a request that arrived by email and moved between committees. Every job is still a commitment) |
 | chapter front page | `chapter_maintainer_appointed`, `chapter_maintainer_revoked`, `chapter_page_set`, `chapter_page_proposed`, `chapter_page_discarded` (PRD_CHAPTER_FRONT_PAGE: a chapter lead appoints their own AI assistant as **page maintainer**, or any lead stops one; a part of the front page (page or brief) gets new content, or an undo takes it back one version; a change the law held waits as a proposal, which a lead publishes or discards by its id. Evaluated with r6.role = page_maintainer (the assistant, through its link) or chapter_lead (a lead, from their page), so a norm on r6.role is the role's law: allow publishes, escalate holds the change for a lead's Publish, deny refuses it) |
 | chapter's own assistant | `chapter_agent_asked`, `chapter_agent_answered` (PRD_CHAPTER_PAGE_AGENT: a chapter lead asks the hub's own assistant for a page change, and the assistant answers. The ask is evaluated with r6.role = chapter_lead, so a deny norm on this action switches the assistant off. The drafts it writes are `chapter_page_proposed` / `chapter_page_set` with r6.role = page_agent: escalate (the starter law's CHAPTER-PAGE-AGENT) holds every change for a lead's Publish. With no law, or when only a catch-all norm that isn't about page_agent allows it, it escalates.) |
 | degraded-window audit | `degraded_reconciled` (F0.1: the witnessed summary of infrastructure-failure windows — recorded by the hub at ignition, never member conduct) |
@@ -319,7 +319,7 @@ What the decision means for these acts:
 | `escalate` | The act **waits for a second hand**: `chapter_act_proposed` records that it waits, under which norm. Another holder of the role confirms it (the act's own event, carrying `proposal_id`, `confirmed_by` and `confirmed_via`), or someone discards it (`chapter_act_discarded`). The proposer can't confirm their own, and neither can an agent link or an operator relay. It waits at most 7 days. |
 | `deny` | Refused. Nothing is stored. |
 
-Acts that can wait today: `committee_plan_set`, `committee_need_posted`, `committee_need_closed`.
+Acts that can wait today: `committee_plan_set`, `committee_need_posted`, `committee_need_closed`, `chapter_broadcast_sent`.
 Any other act that law escalates on evidence is refused, with the norm named.
 
 ```yaml
@@ -353,7 +353,7 @@ second hand, and an agent link never does it alone. A law that names the act dec
 
 | Act | One person alone, from |
 |---|---|
-| `chapter_broadcast_sent` (mail to many people; arrives with PRD §4.5) | `member_act` (rank 3) |
+| `chapter_broadcast_sent` (mail to many people; PRD §4.5) | `member_act` (rank 3) |
 
 ## Audit trail
 

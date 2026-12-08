@@ -205,6 +205,12 @@ pub(crate) struct EventView {
     pub record: Vec<String>,
     /// The viewer may close this event: its owner, its backup, or a lead of its committee.
     pub can_close: bool,
+    /// It is on the chapter's front door.
+    pub listed: bool,
+    /// Its public recap is published.
+    pub recap_published: bool,
+    /// The viewer runs this event: they may list it and write its recap.
+    pub can_run: bool,
 }
 
 fn item_state(c: &Commitment) -> ItemState {
@@ -287,6 +293,9 @@ pub(crate) fn event_view(
         items,
         record: record.into_iter().map(|r| r.1).collect(),
         can_close,
+        listed: e.listing.is_some(),
+        recap_published: e.recap.is_some(),
+        can_run: runs_event(state, e, me),
     })
 }
 
@@ -334,6 +343,16 @@ pub(crate) struct PublicEvent {
     pub place: String,
     pub note: String,
     pub link: String,
+    /// A street address, when the chapter gave one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub address: String,
+    /// A picture for a card, when the chapter gave one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub image_url: String,
+    /// One of the chapter's own events that a lead put on the front door: its `id` is the
+    /// event's own and stays the same, and its moment is exact. Otherwise it is an entry the
+    /// front page's maintainer wrote, in words.
+    pub listed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub date: Option<chrono::NaiveDate>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -361,9 +380,32 @@ fn public_event(e: &cp::PageEvent, today: chrono::NaiveDate, toward: front_text:
         id,
         title: e.title.clone(), when: e.when.clone(), place: e.place.clone(), note: e.note.clone(),
         link: e.link.clone(),
+        address: String::new(),
+        image_url: String::new(),
+        listed: false,
         date: when.map(|w| w.date),
         starts_at: at(when.and_then(|w| w.start)),
         ends_at: at(when.and_then(|w| w.end)),
+    }
+}
+
+/// One of the chapter's own listed events, as a public entry. Its `when` is written the way the
+/// front page reads dates, so the hub's own page and any other client show the same moment.
+fn listed_public_event(l: &ListedEvent) -> PublicEvent {
+    let local = l.event.starts_at.with_timezone(&chapter_offset());
+    PublicEvent {
+        id: l.event.event_id.clone(),
+        title: l.event.title.clone(),
+        when: local.format("%B %-d %Y at %H:%M").to_string(),
+        place: l.details.place.clone(),
+        note: l.details.summary.clone(),
+        link: l.details.url.clone(),
+        address: l.details.address.clone(),
+        image_url: l.details.image_url.clone(),
+        listed: true,
+        date: Some(local.date_naive()),
+        starts_at: Some(l.event.starts_at),
+        ends_at: None,
     }
 }
 
@@ -406,6 +448,8 @@ pub(crate) struct ChapterView {
     /// An email address or an https link. May be empty.
     pub contact: String,
     pub links: Vec<PublicLink>,
+    /// What the chapter has written up about past events, newest first.
+    pub recaps: Vec<RecapView>,
     /// Whether the chapter wants its committees listed on its front page.
     pub show_committees: bool,
     pub committees: Vec<CommitteeView>,
@@ -468,8 +512,8 @@ impl ChapterView {
 }
 
 pub(crate) fn chapter_view(
-    hub_name: &str, state: &HubState, book: &ContactBook, page: &InForce<cp::PageContent>, viewer: &Viewer,
-    today: chrono::NaiveDate, now: DateTime<Utc>,
+    hub_name: &str, state: &HubState, book: &ContactBook, page: &InForce<cp::PageContent>, front: &FrontFile,
+    viewer: &Viewer, today: chrono::NaiveDate, now: DateTime<Utc>,
 ) -> ChapterView {
     let p = page.live().cloned().unwrap_or_default();
     let show_committees = page.live().map_or(true, |p| p.show_committees);
@@ -484,7 +528,10 @@ pub(crate) fn chapter_view(
         headline: p.headline,
         story: p.story,
         members: p.members,
-        upcoming: p.next.iter().map(|e| public_event(e, today, front_text::Toward::Ahead)).collect(),
+        // The chapter's own listed events first, then what the page's maintainer wrote.
+        upcoming: listed_events(state, front, now).iter().map(listed_public_event)
+            .chain(p.next.iter().map(|e| public_event(e, today, front_text::Toward::Ahead))).collect(),
+        recaps: recaps_view(state, front),
         recent: p.recent.iter().map(|e| public_event(e, today, front_text::Toward::Behind)).collect(),
         ways_in: p.ways_in.into_iter().map(|w| PublicWay { title: w.title, text: w.text, link: w.link }).collect(),
         contact: p.contact,
@@ -817,7 +864,7 @@ pub(crate) async fn app_chapter(State(s): State<RestState>, headers: axum::http:
     let file = read_page_file(&s.paths.root);
     let page = current_page(&state, file.as_ref());
     let now = Utc::now();
-    Ok(app_json(&chapter_view(&s.hub_name, &state, &book, &page, &viewer,
+    Ok(app_json(&chapter_view(&s.hub_name, &state, &book, &page, &load_front(&s.paths.root)?, &viewer,
         now.with_timezone(&chapter_offset()).date_naive(), now)))
 }
 
@@ -1005,7 +1052,9 @@ fn openapi() -> serde_json::Value {
     }
     let mut job_required = item_required.to_vec();
     job_required.extend(["kind", "opened_at", "needs_me"]);
-    let public_event = obj(&["id", "title", "when", "where", "note", "link"], json!({
+    let public_event = obj(&["id", "title", "when", "where", "note", "link", "listed"], json!({
+        "address": s(), "image_url": s(),
+        "listed": { "type": "boolean", "description": "One of the chapter's own events: its id and moment are exact." },
         "id": { "type": "string", "description": "Stable while the entry's title and date are." }, "title": s(), "when": { "type": "string", "description": "The chapter's own words." }, "where": s(), "note": s(),
         "link": s(), "date": { "type": "string", "format": "date" }, "starts_at": t(), "ends_at": t(),
     }));
@@ -1018,12 +1067,13 @@ fn openapi() -> serde_json::Value {
     for (k, v) in [
         ("closed_at", t()), ("items", list("Item")),
         ("record", json!({ "type": "array", "items": s(), "description": "What happened, in order, in plain words." })),
-        ("can_close", b()),
+        ("can_close", b()), ("listed", b()), ("recap_published", b()),
+        ("can_run", json!({ "type": "boolean", "description": "The caller may list it and write its recap." })),
     ] {
         event_props[k] = v;
     }
     let mut event_required = event_summary_required.to_vec();
-    event_required.extend(["items", "record", "can_close"]);
+    event_required.extend(["items", "record", "can_close", "listed", "recap_published", "can_run"]);
     let mut doc = json!({
         "openapi": "3.1.0",
         "info": {
@@ -1044,7 +1094,8 @@ fn openapi() -> serde_json::Value {
                 "Item": obj(&item_required, item_props),
                 "Job": obj(&job_required, job_props),
                 "PublicEvent": public_event,
-                "Chapter": obj(&["name", "utc_offset", "page", "headline", "story", "members", "upcoming", "recent", "ways_in", "contact", "links", "show_committees", "committees"], json!({
+                "Chapter": obj(&["name", "utc_offset", "page", "headline", "story", "members", "upcoming", "recent", "ways_in", "contact", "links", "recaps", "show_committees", "committees"], json!({
+                    "recaps": list("Recap"),
                     "name": s(), "utc_offset": s(),
                     "page": { "type": "string", "enum": ["published", "not_published", "being_updated"] },
                     "headline": s(), "story": s(), "members": s(),
@@ -1065,6 +1116,12 @@ fn openapi() -> serde_json::Value {
                         "open_jobs": n(), "late": list("Job"), "milestones": list("Job"),
                         "can_edit": { "type": "boolean", "description": "The caller may change this committee's plan and needs." },
                     })),
+                })),
+                "Recap": obj(&["event_id", "title", "starts_at", "day", "text", "attended", "published_at"], json!({
+                    "event_id": s(), "title": s(), "starts_at": t(),
+                    "day": { "type": "string", "description": "The day it happened, in the chapter's own time." },
+                    "text": s(), "attended": { "type": "string", "description": "How many came, as the chapter says it. May be empty." },
+                    "published_at": t(),
                 })),
                 "Need": obj(&["need_id", "text", "public", "posted_at", "offered", "can_close"], json!({
                     "need_id": s(), "text": s(), "public": b(), "posted_at": t(),
@@ -1349,7 +1406,8 @@ mod tests {
         let file = read_page_file(&s.paths.root);
         let page = current_page(&state, file.as_ref());
         let today = Utc::now().with_timezone(&chapter_offset()).date_naive();
-        let view = chapter_view(&s.hub_name, &state, &load_book(&s).unwrap(), &page, &Viewer::Visitor, today, Utc::now());
+        let view = chapter_view(&s.hub_name, &state, &load_book(&s).unwrap(), &page, &FrontFile::default(), &Viewer::Visitor,
+            today, Utc::now());
         let stored = page.live().expect("published").clone();
         assert_eq!(view.page_content(), stored, "the view carries the whole page");
         let look = || FrontLook { bridge: 0, today };

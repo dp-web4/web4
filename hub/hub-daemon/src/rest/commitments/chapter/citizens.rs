@@ -669,7 +669,7 @@ mod tests {
         assert_eq!(request_join(&state, &join("Ada", "not-an-address"), "src-a", now), Err(JoinHeld::Unreadable));
         let mut ask = join("Ada Newcomer", "Ada@Join.Example");
         ask.committees = vec![partners.clone(), leads.clone(), "no-such-committee".into()];
-        let id = request_join(&state, &ask, "src-a", now).expect("taken");
+        let _id = request_join(&state, &ask, "src-a", now).expect("taken");
         assert_eq!(request_join(&state, &join("Ada Again", "ada@join.example"), "src-b", now), Err(JoinHeld::AlreadyWaiting));
 
         // Nothing is stored: not in the contact book, not in the preferences, not on the record.

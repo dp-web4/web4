@@ -83,14 +83,16 @@ pub fn valid_redirect(uri: &str) -> bool {
 /// How long an act waits for a second hand before it can no longer be confirmed.
 pub const ACT_PROPOSAL_TTL_DAYS: i64 = 7;
 /// The acts that can wait for a second hand: each carries `proposal_id` and `confirmed_by`.
-pub const SECOND_HAND_ACTIONS: [&str; 3] = ["committee_plan_set", "committee_need_posted", "committee_need_closed"];
+pub const SECOND_HAND_ACTIONS: [&str; 4] =
+    ["committee_plan_set", "committee_need_posted", "committee_need_closed", "chapter_broadcast_sent"];
 
 /// The proposal an act carries out, and who confirmed it, when it waited for a second hand.
 pub fn second_hand_of(event: &HubEvent) -> Option<(&Option<String>, &Option<String>)> {
     match event {
         HubEvent::CommitteePlanSet { proposal_id, confirmed_by, .. }
         | HubEvent::CommitteeNeedPosted { proposal_id, confirmed_by, .. }
-        | HubEvent::CommitteeNeedClosed { proposal_id, confirmed_by, .. } => Some((proposal_id, confirmed_by)),
+        | HubEvent::CommitteeNeedClosed { proposal_id, confirmed_by, .. }
+        | HubEvent::ChapterBroadcastSent { proposal_id, confirmed_by, .. } => Some((proposal_id, confirmed_by)),
         _ => None,
     }
 }
@@ -99,7 +101,8 @@ fn confirmed_via_of(event: &HubEvent) -> Option<AckVia> {
     match event {
         HubEvent::CommitteePlanSet { confirmed_via, .. }
         | HubEvent::CommitteeNeedPosted { confirmed_via, .. }
-        | HubEvent::CommitteeNeedClosed { confirmed_via, .. } => *confirmed_via,
+        | HubEvent::CommitteeNeedClosed { confirmed_via, .. }
+        | HubEvent::ChapterBroadcastSent { confirmed_via, .. } => *confirmed_via,
         _ => None,
     }
 }
@@ -111,7 +114,8 @@ pub fn with_second_hand(event: &HubEvent, proposal: Option<String>, confirmer: O
     match &mut e {
         HubEvent::CommitteePlanSet { proposal_id, confirmed_by, confirmed_via, .. }
         | HubEvent::CommitteeNeedPosted { proposal_id, confirmed_by, confirmed_via, .. }
-        | HubEvent::CommitteeNeedClosed { proposal_id, confirmed_by, confirmed_via, .. } => {
+        | HubEvent::CommitteeNeedClosed { proposal_id, confirmed_by, confirmed_via, .. }
+        | HubEvent::ChapterBroadcastSent { proposal_id, confirmed_by, confirmed_via, .. } => {
             *proposal_id = proposal;
             *confirmed_via = confirmer.as_ref().map(|c| c.1);
             *confirmed_by = confirmer.map(|c| c.0);
@@ -333,6 +337,38 @@ pub struct ClosedBy {
     pub index: u64,
 }
 
+/// What a broadcast carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BroadcastKind {
+    /// An upcoming event, to people who asked to hear about events.
+    Announcement,
+    /// A published recap, to people who asked for recaps.
+    Recap,
+}
+
+/// A public part of an event, by the digest of its words: its listing, or its recap.
+#[derive(Clone, Debug, Serialize)]
+pub struct PublicPart {
+    pub sha256: String,
+    pub by: String,
+    pub at: DateTime<Utc>,
+    pub index: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Broadcast {
+    pub broadcast_id: String,
+    pub kind: BroadcastKind,
+    pub event_id: String,
+    /// The digest of the listing or recap it sends.
+    pub content_sha256: String,
+    pub audience_count: u32,
+    pub by: String,
+    pub at: DateTime<Utc>,
+    pub index: u64,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct ChapterEvent {
     pub event_id: String,
@@ -346,6 +382,10 @@ pub struct ChapterEvent {
     pub planned_at: DateTime<Utc>,
     pub index: u64,
     pub closed: Option<ClosedBy>,
+    /// On the chapter's front door, with these public details.
+    pub listing: Option<PublicPart>,
+    /// Its published recap.
+    pub recap: Option<PublicPart>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -484,6 +524,8 @@ pub struct Chapter {
     pub epochs: BTreeMap<String, u64>,
     /// People who joined from the front page: they receive, and cannot act.
     pub citizens: std::collections::BTreeSet<String>,
+    /// Every broadcast sent, by id.
+    pub broadcasts: BTreeMap<String, Broadcast>,
 }
 
 impl Chapter {
@@ -671,6 +713,72 @@ pub fn check(chapter: &Chapter, event: &HubEvent) -> Result<(), Refusal> {
         return Err(Refusal::Invalid("a confirmation names the waiting act it confirms".into()));
     }
     match event {
+        HubEvent::ChapterEventListed { event_id, listed, sha256, by, .. } => {
+            let e = chapter.events.get(event_id).ok_or_else(|| Refusal::Unknown(format!("no event {event_id}")))?;
+            if by.is_empty() {
+                return Err(Refusal::Invalid("listing an event names who did it".into()));
+            }
+            match (listed, sha256) {
+                (true, Some(sha)) if is_digest(sha) => {
+                    if e.closed.is_some() {
+                        return Err(Refusal::Conflict(format!("{} is over; publish its recap instead", e.title)));
+                    }
+                    Ok(())
+                }
+                (true, _) => Err(Refusal::Invalid("a listing is named by the digest of its public details".into())),
+                (false, None) if e.listing.is_some() => Ok(()),
+                (false, None) => Err(Refusal::Conflict(format!("{} isn't listed", e.title))),
+                (false, Some(_)) => Err(Refusal::Invalid("taking an event off the list names no details".into())),
+            }
+        }
+        HubEvent::ChapterRecapPublished { event_id, published, sha256, by, .. } => {
+            let e = chapter.events.get(event_id).ok_or_else(|| Refusal::Unknown(format!("no event {event_id}")))?;
+            if by.is_empty() {
+                return Err(Refusal::Invalid("a recap names who published it".into()));
+            }
+            match (published, sha256) {
+                (true, Some(sha)) if is_digest(sha) => {
+                    if e.closed.is_none() {
+                        return Err(Refusal::Conflict(format!("{} isn't over yet: close it first", e.title)));
+                    }
+                    Ok(())
+                }
+                (true, _) => Err(Refusal::Invalid("a recap is named by the digest of its words".into())),
+                (false, None) if e.recap.is_some() => Ok(()),
+                (false, None) => Err(Refusal::Conflict(format!("{} has no published recap", e.title))),
+                (false, Some(_)) => Err(Refusal::Invalid("taking a recap down names no words".into())),
+            }
+        }
+        HubEvent::ChapterBroadcastSent { broadcast_id, broadcast_kind: kind, event_id, content_sha256, by, .. } => {
+            let e = chapter.events.get(event_id).ok_or_else(|| Refusal::Unknown(format!("no event {event_id}")))?;
+            let current = match kind {
+                BroadcastKind::Announcement => e.listing.as_ref(),
+                BroadcastKind::Recap => e.recap.as_ref(),
+            }.map(|p| p.sha256.as_str());
+            if broadcast_id.is_empty() || by.is_empty() {
+                return Err(Refusal::Invalid("a broadcast has an id and names who sent it".into()));
+            }
+            if chapter.broadcasts.contains_key(broadcast_id) {
+                return Err(Refusal::Conflict(format!("broadcast {broadcast_id} already exists")));
+            }
+            // One of each kind per event: a second would be the same news twice in many inboxes.
+            if chapter.broadcasts.values().any(|b| b.event_id == *event_id && b.kind == *kind) {
+                return Err(Refusal::Conflict(format!("that was already sent for {}", e.title)));
+            }
+            match kind {
+                BroadcastKind::Announcement if e.listing.is_none() =>
+                    Err(Refusal::Conflict(format!("{} isn't on the front page yet: list it first", e.title))),
+                BroadcastKind::Announcement if e.closed.is_some() =>
+                    Err(Refusal::Conflict(format!("{} is over", e.title))),
+                BroadcastKind::Recap if e.recap.is_none() =>
+                    Err(Refusal::Conflict(format!("{} has no published recap yet", e.title))),
+                // What goes out is what was asked for, and confirmed: if the words have changed
+                // since, this broadcast is not one anyone agreed to.
+                _ if current != Some(content_sha256.as_str()) =>
+                    Err(Refusal::Conflict(format!("what {} shows has changed since this was asked; send it again", e.title))),
+                _ => Ok(()),
+            }
+        }
         HubEvent::ChapterCitizenJoined { party_id, .. } => {
             if party_id.is_empty() {
                 return Err(Refusal::Invalid("a joiner has an id".into()));
@@ -1028,6 +1136,24 @@ pub fn fold(chapter: &mut Chapter, event: &HubEvent, ts: DateTime<Utc>, index: u
         }
     }
     match event {
+        HubEvent::ChapterEventListed { event_id, listed, sha256, by, .. } => {
+            if let Some(e) = chapter.events.get_mut(event_id) {
+                e.listing = sha256.clone().filter(|_| *listed)
+                    .map(|sha256| PublicPart { sha256, by: by.clone(), at: ts, index });
+            }
+        }
+        HubEvent::ChapterRecapPublished { event_id, published, sha256, by, .. } => {
+            if let Some(e) = chapter.events.get_mut(event_id) {
+                e.recap = sha256.clone().filter(|_| *published)
+                    .map(|sha256| PublicPart { sha256, by: by.clone(), at: ts, index });
+            }
+        }
+        HubEvent::ChapterBroadcastSent { broadcast_id, broadcast_kind: kind, event_id, content_sha256, audience_count, by, .. } => {
+            chapter.broadcasts.insert(broadcast_id.clone(), Broadcast {
+                broadcast_id: broadcast_id.clone(), kind: *kind, event_id: event_id.clone(), content_sha256: content_sha256.clone(),
+                audience_count: *audience_count, by: by.clone(), at: ts, index,
+            });
+        }
         HubEvent::ChapterCitizenJoined { party_id, .. } => {
             chapter.citizens.insert(party_id.clone());
         }
@@ -1120,6 +1246,8 @@ pub fn fold(chapter: &mut Chapter, event: &HubEvent, ts: DateTime<Utc>, index: u
                 planned_at: ts,
                 index,
                 closed: None,
+                listing: None,
+                recap: None,
             });
         }
         HubEvent::ChapterEventClosed { event_id, by, via, closed_at, .. } => {
@@ -1258,6 +1386,16 @@ pub fn rebind(chapter: &mut Chapter, party_id: &str, member: &str) {
         swap(&mut e.backup);
         if e.planned_by == party_id {
             e.planned_by = member.to_string();
+        }
+        for part in [e.listing.as_mut(), e.recap.as_mut()].into_iter().flatten() {
+            if part.by == party_id {
+                part.by = member.to_string();
+            }
+        }
+    }
+    for b in chapter.broadcasts.values_mut() {
+        if b.by == party_id {
+            b.by = member.to_string();
         }
     }
     // A co-lead who joins keeps the assistant they appointed, and their page history.
@@ -1639,6 +1777,56 @@ mod tests {
         assert!(c.citizens.contains("member") && !c.citizens.contains("p"));
         fold(&mut c, &HubEvent::ChapterCitizenLeft { party_id: "member".into(), via: AckVia::Link }, Utc::now(), 2);
         assert!(c.citizens.is_empty());
+    }
+
+    #[test]
+    fn an_event_is_listed_recapped_and_broadcast_once_of_each_kind() {
+        let mut c = with_committee();
+        fold(&mut c, &HubEvent::ChapterEventPlanned { event_id: "e1".into(), title: "Demo night".into(), starts_at: Utc::now(),
+            committee_id: "k1".into(), owner: party("lead"), backup: party("mem"), planned_by: "lead".into(), via: AckVia::Link,
+            link_digest: None }, Utc::now(), 2);
+        let sha = format!("sha256:{}", "a".repeat(64));
+        let list = |listed: bool, sha: Option<&str>| HubEvent::ChapterEventListed { event_id: "e1".into(), listed,
+            sha256: sha.map(str::to_string), by: "lead".into(), via: AckVia::Link, link_digest: None };
+        let recap = |published: bool, sha: Option<&str>| HubEvent::ChapterRecapPublished { event_id: "e1".into(), published,
+            sha256: sha.map(str::to_string), by: "lead".into(), via: AckVia::Link, link_digest: None };
+        let cast = |id: &str, kind: BroadcastKind| HubEvent::ChapterBroadcastSent { broadcast_id: id.into(), broadcast_kind: kind, event_id: "e1".into(),
+            content_sha256: sha.clone(), audience_count: 3, by: "lead".into(), via: AckVia::MemberAct, link_digest: None, proposal_id: None, confirmed_by: None,
+            confirmed_via: None };
+
+        // Nothing to announce until it is listed; nothing to take off a list it isn't on.
+        assert!(check(&c, &cast("b1", BroadcastKind::Announcement)).is_err());
+        assert!(check(&c, &list(false, None)).is_err());
+        assert!(check(&c, &list(true, None)).is_err() && check(&c, &list(true, Some("nope"))).is_err());
+        assert!(check(&c, &recap(true, Some(&sha))).is_err(), "no recap before it is over");
+        fold(&mut c, &list(true, Some(&sha)), Utc::now(), 3);
+        assert!(c.events["e1"].listing.is_some());
+
+        // A broadcast names the words it sends. One that names other words than the listing's is refused.
+        let other = HubEvent::ChapterBroadcastSent { broadcast_id: "bx".into(), broadcast_kind: BroadcastKind::Announcement,
+            event_id: "e1".into(), content_sha256: format!("sha256:{}", "b".repeat(64)), audience_count: 3, by: "lead".into(),
+            via: AckVia::MemberAct, link_digest: None, proposal_id: None, confirmed_by: None, confirmed_via: None };
+        assert!(check(&c, &other).is_err(), "not the listing's words");
+        assert_ne!(act_digest(&other), act_digest(&cast("bx", BroadcastKind::Announcement)), "the words are inside the act a second lead confirms");
+        fold(&mut c, &cast("b1", BroadcastKind::Announcement), Utc::now(), 4);
+        assert_eq!(c.broadcasts["b1"].content_sha256, sha);
+        assert_eq!(c.broadcasts["b1"].audience_count, 3);
+        assert!(check(&c, &cast("b2", BroadcastKind::Announcement)).is_err(), "an announcement is sent once");
+        assert!(check(&c, &cast("b2", BroadcastKind::Recap)).is_err(), "no recap to send yet");
+
+        fold(&mut c, &list(false, None), Utc::now(), 5);
+        assert!(c.events["e1"].listing.is_none());
+        fold(&mut c, &HubEvent::ChapterEventClosed { event_id: "e1".into(), by: "lead".into(), via: AckVia::Link, link_digest: None,
+            closed_at: Utc::now() }, Utc::now(), 6);
+        assert!(check(&c, &list(true, Some(&sha))).is_err(), "an event that is over isn't listed as coming");
+        fold(&mut c, &recap(true, Some(&sha)), Utc::now(), 7);
+        fold(&mut c, &cast("b2", BroadcastKind::Recap), Utc::now(), 8);
+        assert_eq!(c.broadcasts.len(), 2);
+        fold(&mut c, &recap(false, None), Utc::now(), 9);
+        assert!(c.events["e1"].recap.is_none());
+        // A broadcast can wait for a second hand.
+        assert!(SECOND_HAND_ACTIONS.contains(&"chapter_broadcast_sent"));
+        assert!(second_hand_of(&cast("b3", BroadcastKind::Recap)).is_some());
     }
 
 }

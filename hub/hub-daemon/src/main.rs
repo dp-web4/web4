@@ -3526,6 +3526,12 @@ mod tests {
             "/g/:token",
             "/h/:token/agent/ask",
             "/h/:token/committees/add",
+            // The front door (PRD_CHAPTER_LEADS_ASKS §4.3, §4.5): forms on an event's page, driven
+            // end-to-end through list_event / publish_recap / send_broadcast by
+            // rest/commitments/chapter/front_door.rs.
+            "/h/:token/e/:event_id/broadcast",
+            "/h/:token/e/:event_id/list",
+            "/h/:token/e/:event_id/recap",
             // Committee plans and needs (PRD_CHAPTER_LEADS_ASKS §4.2): lead forms, driven end-to-end
             // through set_plan / add_milestone / post_need / close_need by rest/commitments/chapter/plans.rs.
             "/h/:token/k/:committee_id/milestone",
