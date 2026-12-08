@@ -361,6 +361,8 @@ pub struct Broadcast {
     pub broadcast_id: String,
     pub kind: BroadcastKind,
     pub event_id: String,
+    /// The digest of the listing or recap it sends.
+    pub content_sha256: String,
     pub audience_count: u32,
     pub by: String,
     pub at: DateTime<Utc>,
@@ -747,8 +749,12 @@ pub fn check(chapter: &Chapter, event: &HubEvent) -> Result<(), Refusal> {
                 (false, Some(_)) => Err(Refusal::Invalid("taking a recap down names no words".into())),
             }
         }
-        HubEvent::ChapterBroadcastSent { broadcast_id, broadcast_kind: kind, event_id, by, .. } => {
+        HubEvent::ChapterBroadcastSent { broadcast_id, broadcast_kind: kind, event_id, content_sha256, by, .. } => {
             let e = chapter.events.get(event_id).ok_or_else(|| Refusal::Unknown(format!("no event {event_id}")))?;
+            let current = match kind {
+                BroadcastKind::Announcement => e.listing.as_ref(),
+                BroadcastKind::Recap => e.recap.as_ref(),
+            }.map(|p| p.sha256.as_str());
             if broadcast_id.is_empty() || by.is_empty() {
                 return Err(Refusal::Invalid("a broadcast has an id and names who sent it".into()));
             }
@@ -766,6 +772,10 @@ pub fn check(chapter: &Chapter, event: &HubEvent) -> Result<(), Refusal> {
                     Err(Refusal::Conflict(format!("{} is over", e.title))),
                 BroadcastKind::Recap if e.recap.is_none() =>
                     Err(Refusal::Conflict(format!("{} has no published recap yet", e.title))),
+                // What goes out is what was asked for, and confirmed: if the words have changed
+                // since, this broadcast is not one anyone agreed to.
+                _ if current != Some(content_sha256.as_str()) =>
+                    Err(Refusal::Conflict(format!("what {} shows has changed since this was asked; send it again", e.title))),
                 _ => Ok(()),
             }
         }
@@ -1138,9 +1148,9 @@ pub fn fold(chapter: &mut Chapter, event: &HubEvent, ts: DateTime<Utc>, index: u
                     .map(|sha256| PublicPart { sha256, by: by.clone(), at: ts, index });
             }
         }
-        HubEvent::ChapterBroadcastSent { broadcast_id, broadcast_kind: kind, event_id, audience_count, by, .. } => {
+        HubEvent::ChapterBroadcastSent { broadcast_id, broadcast_kind: kind, event_id, content_sha256, audience_count, by, .. } => {
             chapter.broadcasts.insert(broadcast_id.clone(), Broadcast {
-                broadcast_id: broadcast_id.clone(), kind: *kind, event_id: event_id.clone(),
+                broadcast_id: broadcast_id.clone(), kind: *kind, event_id: event_id.clone(), content_sha256: content_sha256.clone(),
                 audience_count: *audience_count, by: by.clone(), at: ts, index,
             });
         }
@@ -1781,7 +1791,7 @@ mod tests {
         let recap = |published: bool, sha: Option<&str>| HubEvent::ChapterRecapPublished { event_id: "e1".into(), published,
             sha256: sha.map(str::to_string), by: "lead".into(), via: AckVia::Link, link_digest: None };
         let cast = |id: &str, kind: BroadcastKind| HubEvent::ChapterBroadcastSent { broadcast_id: id.into(), broadcast_kind: kind, event_id: "e1".into(),
-            audience_count: 3, by: "lead".into(), via: AckVia::MemberAct, link_digest: None, proposal_id: None, confirmed_by: None,
+            content_sha256: sha.clone(), audience_count: 3, by: "lead".into(), via: AckVia::MemberAct, link_digest: None, proposal_id: None, confirmed_by: None,
             confirmed_via: None };
 
         // Nothing to announce until it is listed; nothing to take off a list it isn't on.
@@ -1792,7 +1802,14 @@ mod tests {
         fold(&mut c, &list(true, Some(&sha)), Utc::now(), 3);
         assert!(c.events["e1"].listing.is_some());
 
+        // A broadcast names the words it sends. One that names other words than the listing's is refused.
+        let other = HubEvent::ChapterBroadcastSent { broadcast_id: "bx".into(), broadcast_kind: BroadcastKind::Announcement,
+            event_id: "e1".into(), content_sha256: format!("sha256:{}", "b".repeat(64)), audience_count: 3, by: "lead".into(),
+            via: AckVia::MemberAct, link_digest: None, proposal_id: None, confirmed_by: None, confirmed_via: None };
+        assert!(check(&c, &other).is_err(), "not the listing's words");
+        assert_ne!(act_digest(&other), act_digest(&cast("bx", BroadcastKind::Announcement)), "the words are inside the act a second lead confirms");
         fold(&mut c, &cast("b1", BroadcastKind::Announcement), Utc::now(), 4);
+        assert_eq!(c.broadcasts["b1"].content_sha256, sha);
         assert_eq!(c.broadcasts["b1"].audience_count, 3);
         assert!(check(&c, &cast("b2", BroadcastKind::Announcement)).is_err(), "an announcement is sent once");
         assert!(check(&c, &cast("b2", BroadcastKind::Recap)).is_err(), "no recap to send yet");

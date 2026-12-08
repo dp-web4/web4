@@ -251,7 +251,10 @@ Each carries `link_digest` as an optional field, like every chapter act. `propos
 - **A broadcast.** A lead sends an event announcement or a published recap. A lead must press send; nothing broadcasts on its own.
   - The audience is computed by the hub (§3.5).
   - It is the one act in this slice with a floor above a link (§3.3): from a link or a session it waits for a second lead, and from a browser key the lead sends alone.
-  - Record: `chapter_broadcast_sent { broadcast_id, broadcast_kind: announcement | recap, event_id, audience_count, by, via }`, plus the second-hand fields. Deliveries are reported per send and counted off the record.
+  - Record: `chapter_broadcast_sent { broadcast_id, broadcast_kind: announcement | recap, event_id, content_sha256, audience_count, by, via }`, plus the second-hand fields. Deliveries are reported per send and counted off the record.
+  - **A broadcast sends the words it names.** `content_sha256` is the digest of the listing or recap at the moment of asking, and it is inside the act a second lead confirms. If the event is re-listed or the recap replaced before the confirmation, the confirmation is refused; if after, delivery stops. Nobody is mailed words that weren't the ones sent. A changed event needs its own broadcast, which waits on the "correction" kind (not built).
+  - **`audience_count` is who would have got it when it was sent.** People who ask for that news during the three-day window also get it, so the count can understate deliveries.
+  - **An announcement stops at the event's start.** It can't be sent after, and the carrier delivers none after.
   - Who may send: a lead of the event's committee, or a chapter lead. An announcement needs the event listed; a recap needs it published.
   - The carrier sends it over the next three days to whoever asks for that kind of news at the time it runs. A person who left or changed their mind after the lead pressed send is not written to. Every message carries that person's own preferences link.
   - One broadcast per event per kind. A correction is not built: the lead takes the recap down, fixes it and the archive shows the fix, but a second mail does not go out.
