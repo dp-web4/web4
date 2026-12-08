@@ -10,7 +10,7 @@
 //! 3. hands it to `POST /admin/api/chapter/intake` on the hub's operator plane, which opens a job
 //!    for the committee that answers the chapter's address.
 //!
-//! A message the hub refuses for what it is (a 400/409/413/422 answer: say a Message-ID or sender
+//! A message the hub refuses for what it is (a 400 or 413 answer: say a Message-ID or sender
 //! address it does not accept) is not retried: it is recorded in `<state_file stem>.quarantine.jsonl`
 //! beside the state file, logged at error level, and the carrier moves on to later mail. It stays
 //! in the mailbox. Any other failure (the link, a locked or not-ready hub, the operator token)
@@ -414,14 +414,19 @@ enum HandOver {
 /// hub, the link or the carrier's own setup (so the next pass may well succeed)?
 ///
 /// Only the answers the intake route gives for a message it will not take: 400 (a field the hub
-/// does not accept, e.g. the Message-ID or the sender's address), 409, 413 (too large) and 422
-/// (unreadable body). Everything else stops the pass and the message is retried: 401/403 (the
-/// operator token or the loopback rule, which refuse every message alike), 404/405 (the wrong
-/// `hub_admin_url` or an older hub), 408/429 (slow down), any 5xx (the hub is locked, down, or not
-/// ready to take mail yet), and network errors. When in doubt a status is transient: a stalled
+/// does not accept, e.g. the Message-ID or the sender's address) and 413 (too large). Everything
+/// else stops the pass and the message is retried:
+/// - 401/403: the operator token or the loopback rule, which refuse every message alike;
+/// - 404/405: the wrong `hub_admin_url`, or an older hub;
+/// - 408/429: slow down;
+/// - 409: the hub is refusing writes (its served law and its recorded law disagree). A message the
+///   hub already has answers 200 with `duplicate`, never 409;
+/// - 422: the hub could not read the body's shape. The carrier builds that body, so this is the
+///   carrier and the hub disagreeing about it (a version skew), and it would be every message;
+/// - any 5xx (the hub is locked, down, or not ready to take mail yet), and network errors. When in doubt a status is transient: a stalled
 /// carrier is loud and loses nothing; a quarantined message has to be replayed by hand.
 fn refusal_is_permanent(status: reqwest::StatusCode) -> bool {
-    matches!(status.as_u16(), 400 | 409 | 413 | 422)
+    matches!(status.as_u16(), 400 | 413)
 }
 
 /// Where refused messages are recorded: beside the state file, one JSON object per line.
@@ -660,10 +665,10 @@ mod tests {
     #[test]
     fn only_a_verdict_on_the_message_is_permanent() {
         use reqwest::StatusCode as S;
-        for s in [S::BAD_REQUEST, S::CONFLICT, S::PAYLOAD_TOO_LARGE, S::UNPROCESSABLE_ENTITY] {
+        for s in [S::BAD_REQUEST, S::PAYLOAD_TOO_LARGE] {
             assert!(refusal_is_permanent(s), "{s}");
         }
-        for s in [S::UNAUTHORIZED, S::FORBIDDEN, S::NOT_FOUND, S::METHOD_NOT_ALLOWED, S::REQUEST_TIMEOUT,
+        for s in [S::CONFLICT, S::UNPROCESSABLE_ENTITY, S::UNAUTHORIZED, S::FORBIDDEN, S::NOT_FOUND, S::METHOD_NOT_ALLOWED, S::REQUEST_TIMEOUT,
                   S::UNSUPPORTED_MEDIA_TYPE, S::TOO_MANY_REQUESTS, S::INTERNAL_SERVER_ERROR, S::BAD_GATEWAY,
                   S::SERVICE_UNAVAILABLE, S::GATEWAY_TIMEOUT] {
             assert!(!refusal_is_permanent(s), "{s}");
@@ -677,7 +682,8 @@ mod tests {
     }
 
     /// A stand-in for the hub's intake route: it refuses an over-long Message-ID (400, as the hub
-    /// does), answers 503 for a sender named `busy@`, and takes everything else.
+    /// does), answers 503 for a sender named `busy@`, 409 for one named `law@` (as the hub does while
+    /// it is refusing writes), and takes everything else.
     async fn fake_hub() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         use axum::{http::StatusCode, response::IntoResponse, routing::post, Json, Router};
         let taken = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
@@ -688,6 +694,9 @@ mod tests {
                 let id = b["message_id"].as_str().unwrap_or("").to_string();
                 if id.len() > 300 {
                     return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "message_id is required" }))).into_response();
+                }
+                if b["from_address"].as_str().unwrap_or("").starts_with("law@") {
+                    return (StatusCode::CONFLICT, Json(serde_json::json!({ "error": "law integrity mismatch" }))).into_response();
                 }
                 if b["from_address"].as_str().unwrap_or("").starts_with("busy@") {
                     return (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({ "error": "not ready" }))).into_response();
@@ -772,6 +781,24 @@ mod tests {
         assert!(format!("{e:#}").contains("503"), "{e:#}");
         assert_eq!(state.last_uid, Some(5));
         assert_eq!(*taken.lock().unwrap(), vec!["<five@example.org>".to_string()]);
+        assert!(!quarantine_path(&cfg.state_file).exists());
+
+        // A hub that is refusing writes answers 409. That is its state, not the message: the
+        // pass stops, nothing is set aside, and the message is handed over once the hub is right.
+        let (hub, taken) = fake_hub().await;
+        let cfg = cfg_for(hub, dir.path());
+        let inbox: std::collections::HashMap<u64, String> = [
+            (5, mail("law@example.org", "<five@example.org>")),
+            (6, mail("c@example.org", "<six@example.org>")),
+        ].into();
+        let mut state = CarrierState { last_uid: Some(4) };
+        let e = carry(&cfg, None, &mut state, vec![5, 6], false, |uid| {
+            let raw = inbox[&uid].clone();
+            async move { Ok(raw) }
+        }).await.unwrap_err();
+        assert!(format!("{e:#}").contains("409"), "{e:#}");
+        assert_eq!(state.last_uid, Some(4));
+        assert!(taken.lock().unwrap().is_empty());
         assert!(!quarantine_path(&cfg.state_file).exists());
 
         // A hub that cannot be reached at all is transient too.
