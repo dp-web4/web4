@@ -216,6 +216,7 @@ fn holds_role_for(state: &HubState, event: &HubEvent, me: &str) -> Option<bool> 
     let committee_id = match event {
         HubEvent::CommitteePlanSet { committee_id, .. } | HubEvent::CommitteeNeedPosted { committee_id, .. } => committee_id.clone(),
         HubEvent::CommitteeNeedClosed { need_id, .. } => state.chapter.needs.get(need_id)?.committee_id.clone(),
+        HubEvent::ChapterBroadcastSent { event_id, .. } => state.chapter.events.get(event_id)?.committee_id.clone(),
         _ => return None,
     };
     let k = state.chapter.committees.get(&committee_id).filter(|k| !k.retired)?;
@@ -305,6 +306,12 @@ fn act_summary(state: &HubState, event: &HubEvent) -> String {
         HubEvent::CommitteeNeedClosed { need_id, outcome, .. } => {
             let text = state.chapter.needs.get(need_id).map(|n| n.text.as_str()).unwrap_or("a need");
             format!("Close the need \"{text}\" as {}", if *outcome == chx::NeedOutcome::Filled { "sorted" } else { "no longer needed" })
+        }
+        HubEvent::ChapterBroadcastSent { event_id, broadcast_kind, audience_count, .. } => {
+            let title = state.chapter.events.get(event_id).map(|e| e.title.as_str()).unwrap_or("an event");
+            format!("Send the {} for {title} to {audience_count} {}",
+                if *broadcast_kind == chx::BroadcastKind::Recap { "recap" } else { "announcement" },
+                if *audience_count == 1 { "person" } else { "people" })
         }
         other => other.kind().replace('_', " "),
     }

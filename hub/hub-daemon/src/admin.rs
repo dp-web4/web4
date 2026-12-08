@@ -1463,6 +1463,17 @@ fn event_summary(event: &HubEvent) -> String {
             "✔ need <code>{}</code> closed: {}", html_escape(need_id),
             if *outcome == hub_lib::chapter::NeedOutcome::Filled { "filled" } else { "withdrawn" },
         ),
+        HubEvent::ChapterEventListed { event_id, listed, .. } => format!(
+            "📅 event <code>{}</code> {} the front page", html_escape(event_id), if *listed { "listed on" } else { "taken off" },
+        ),
+        HubEvent::ChapterRecapPublished { event_id, published, .. } => format!(
+            "📝 recap for event <code>{}</code> {}", html_escape(event_id), if *published { "published" } else { "taken down" },
+        ),
+        HubEvent::ChapterBroadcastSent { broadcast_id, broadcast_kind: kind, event_id, audience_count, .. } => format!(
+            "📣 {} for event <code>{}</code> sent to {} people (<code>{}</code>)",
+            if *kind == hub_lib::chapter::BroadcastKind::Recap { "recap" } else { "announcement" },
+            html_escape(event_id), audience_count, html_escape(broadcast_id),
+        ),
         HubEvent::ChapterCitizenJoined { party_id, .. } => format!(
             "📬 <code>{}</code> joined from the front page", html_escape(party_id),
         ),

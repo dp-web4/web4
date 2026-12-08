@@ -1329,6 +1329,53 @@ pub enum HubEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         link_digest: Option<String>,
     },
+    /// A lead put an event on the chapter's front door, or took it off
+    /// (`PRD_CHAPTER_LEADS_ASKS.md` §4.3). `sha256` names its public details (a few words, the
+    /// place, a link), which live in the operator's events file; set exactly when `listed`.
+    ChapterEventListed {
+        event_id: String,
+        listed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sha256: Option<String>,
+        by: String,
+        via: crate::commitments::AckVia,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link_digest: Option<String>,
+    },
+    /// The public account of an event that is over: what happened, how many came, thanks.
+    /// `sha256` names the words, which live in the operator's recaps file. `published: false`
+    /// takes it down again.
+    ChapterRecapPublished {
+        event_id: String,
+        published: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sha256: Option<String>,
+        by: String,
+        via: crate::commitments::AckVia,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link_digest: Option<String>,
+    },
+    /// A lead sent an event's announcement, or its published recap, to everyone who asked for
+    /// that kind of message (§4.5). The hub computes who hears it; `audience_count` is how many
+    /// that was when it was sent. It mails many people and can't be unsent, so it is the one act
+    /// here with a floor above a link, and it can wait for a second hand.
+    ChapterBroadcastSent {
+        broadcast_id: String,
+        /// What it carries. (`kind` is this enum's own tag.)
+        broadcast_kind: crate::chapter::BroadcastKind,
+        event_id: String,
+        audience_count: u32,
+        by: String,
+        via: crate::commitments::AckVia,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link_digest: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proposal_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirmed_by: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirmed_via: Option<crate::commitments::AckVia>,
+    },
     /// Someone joined the chapter from its front page and confirmed their address
     /// (`PRD_CHAPTER_LEADS_ASKS.md` §4.4). They hold the base role and nothing else: they
     /// receive what they asked for, and cannot act through the hub. Their name and address are
@@ -1658,6 +1705,9 @@ impl HubEvent {
         "chapter_citizen_joined",
         "chapter_citizen_left",
         "chapter_prefs_changed",
+        "chapter_event_listed",
+        "chapter_recap_published",
+        "chapter_broadcast_sent",
         "chapter_maintainer_appointed",
         "chapter_maintainer_revoked",
         "chapter_page_set",
@@ -1786,6 +1836,9 @@ impl HubEvent {
             Self::ChapterCitizenJoined { .. } => "chapter_citizen_joined",
             Self::ChapterCitizenLeft { .. } => "chapter_citizen_left",
             Self::ChapterPrefsChanged { .. } => "chapter_prefs_changed",
+            Self::ChapterEventListed { .. } => "chapter_event_listed",
+            Self::ChapterRecapPublished { .. } => "chapter_recap_published",
+            Self::ChapterBroadcastSent { .. } => "chapter_broadcast_sent",
             Self::ChapterMaintainerAppointed { .. } => "chapter_maintainer_appointed",
             Self::ChapterMaintainerRevoked { .. } => "chapter_maintainer_revoked",
             Self::ChapterPageSet { .. } => "chapter_page_set",

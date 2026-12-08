@@ -49,6 +49,8 @@ sent in their welcome email and refreshed in each notice or nudge.
 | Set a committee's goal for the quarter, add a milestone, post or close a need | Lead of that committee, or a chapter lead | Yes |
 | Say "I can help" on a need | Anyone in the chapter. It assigns nothing; the committee's leads are told. | Yes |
 | Close an event | Its owner, its backup, or a committee lead | Yes |
+| Put an event on the front page, or take it off; publish its public recap, or take it down | Whoever runs the event: its owner, its backup, a lead of its committee, or a chapter lead | Yes (the words stay off the record) |
+| Send an event's announcement or recap to everyone who asked for that news | A lead of its committee, or a chapter lead. From an email link it waits for a second lead to confirm. | Yes |
 | Hand off a job | The job's owner, or a lead | Yes |
 | Pass an email to another committee | The job's owner or backup, or a lead | Yes |
 | Leave | Anyone, except the last chapter lead | Yes (their contact entry is erased) |
