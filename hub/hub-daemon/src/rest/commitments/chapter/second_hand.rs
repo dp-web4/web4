@@ -17,6 +17,13 @@
 //!
 //! A waiting act is stored like a page proposal: its content in the operator's proposals file,
 //! its digest on the record. Confirming carries out exactly that act, by its digest.
+//!
+//! **The 7-day limit is the caller's.** `ch::check` has no clock, so it can't refuse a stale
+//! confirmation. Every path that confirms goes through [`confirm_act`], which reads the proposal
+//! with `waiting()`. A new path that writes a confirmation must do the same.
+//!
+//! **The law is asked twice:** when the act is proposed, and again when it is confirmed. An act
+//! the law has come to deny while it waited is not carried in on the old answer.
 
 use super::*;
 use hub_lib::chapter::{self as chx, ActProposal};
@@ -187,12 +194,20 @@ pub(crate) async fn governed_act(
                     message: format!("the chapter's rules send this to a second person ({norm}), and it can't wait yet") });
             }
             // Refuse now what could never be recorded: a waiting act must be one a confirmation can carry out.
-            {
-                let ledger = s.ledger.lock().await;
-                ch::check(&s.projected(&ledger).chapter, &event).map_err(ch_refused)?;
-            }
             let sha = chx::act_digest(&event);
             let mut file = load_waiting(&s.paths.root)?;
+            {
+                let ledger = s.ledger.lock().await;
+                let chapter = s.projected(&ledger).chapter;
+                ch::check(&chapter, &event).map_err(ch_refused)?;
+                let now = Utc::now();
+                // The same act doesn't wait twice: a second copy would outlive the first's confirmation.
+                if chapter.act_proposals.values().any(|p| p.sha256 == sha && p.is_waiting(now)) {
+                    return Err(ApiError::conflict("that is already waiting for a second lead to confirm it"));
+                }
+                // Keep the file to what still waits: confirmed, discarded and expired content goes.
+                file.acts.retain(|k, _| chapter.act_proposals.values().any(|p| p.sha256 == *k && p.is_waiting(now)));
+            }
             if !file.acts.contains_key(&sha) {
                 file.acts.insert(sha.clone(), chx::with_second_hand(&event, None, None));
                 save_waiting(&s.paths.root, &file)?;
@@ -243,6 +258,14 @@ fn waiting<'a>(state: &'a HubState, proposal_id: &str, now: DateTime<Utc>) -> Re
 /// A: pass [construct: the act's event carries proposal_id, confirmed_by and confirmed_via]
 /// V: n/a (this is the veto path's other half: without it nothing happens)
 /// verdict: PASS
+///
+/// **The law is asked again here,** with the proposer's role and evidence, as it was when the
+/// act was proposed. If it now denies the act, the confirmation is refused: the rules changed
+/// while it waited. Allow or escalate both stand, since the second hand is what escalate asks for.
+///
+/// **The proposer's own role is not re-checked, on purpose.** If they stopped being a lead while
+/// the act waited, it still records with them as `by`: the confirmer holds the role now and
+/// carries it, and the record names both.
 pub(crate) async fn confirm_act(s: &RestState, proposal_id: &str, me: &str, via: AckVia) -> Result<u64, ApiError> {
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
     let p = waiting(&state, proposal_id, Utc::now())?;
@@ -255,6 +278,10 @@ pub(crate) async fn confirm_act(s: &RestState, proposal_id: &str, me: &str, via:
         Some(true) => {}
         Some(false) => return Err(ApiError { status: StatusCode::FORBIDDEN, message: "only another lead can confirm this".into() }),
         None => return Err(ApiError::conflict("what this was about isn't there any more; discard it")),
+    }
+    if let LawSays::Deny(norm) = evidence_law_says(s, &p.role, &event, p.via).await? {
+        return Err(ApiError { status: StatusCode::FORBIDDEN,
+            message: format!("the chapter's rules changed while this waited and don't allow it now ({norm}); discard it") });
     }
     chapter_witness(s, chx::with_second_hand(&event, Some(p.proposal_id.clone()), Some((me.to_string(), via)))).await
 }
@@ -530,6 +557,29 @@ norms:
         discard_act(&s, &p2, &pat.party_id, AckVia::Link, None).await.expect("discard");
         assert_eq!(confirm_act(&s, &p2, &nat.party_id, AckVia::Link).await.unwrap_err().status, StatusCode::CONFLICT);
         assert!(!state_of(&s).chapter.needs.values().any(|n| n.text == "A van"));
+
+        // The same act doesn't wait twice.
+        let (_, out) = post_need(&s, &partners, "A tent", false, &pat.party_id, AckVia::Link, None).await.expect("waits");
+        let ActOutcome::Waiting { proposal_id: p3, .. } = out else { panic!("expected it to wait") };
+        let mut again = chx::with_second_hand(&waiting_act(&load_waiting(&s.paths.root).unwrap(),
+            &state_of(&s).chapter.act_proposals[&p3].sha256).expect("filed"), None, None);
+        if let HubEvent::CommitteeNeedPosted { .. } = &mut again {} else { panic!("a need") }
+        assert_eq!(governed_act(&s, &format!("committee:{partners}"), again, &pat.party_id, AckVia::Link, None).await.unwrap_err().status,
+            StatusCode::CONFLICT);
+        // The file holds only what still waits: the confirmed and the discarded content are gone.
+        let file = load_waiting(&s.paths.root).unwrap();
+        assert_eq!(file.acts.len(), 1, "{:?}", file.acts.keys().collect::<Vec<_>>());
+
+        // The law is asked again at confirm time: an act it has come to deny is not carried in.
+        set_law(&s, "version: \"1.0.0\"\nnorms:\n  - id: NO-NEEDS-NOW\n    selector: r6.request.action\n    operator: \"==\"\n    value: committee_need_posted\n    decision: deny\n    priority: 90\n").await;
+        let refused = confirm_act(&s, &p3, &nat.party_id, AckVia::Link).await.unwrap_err();
+        assert_eq!(refused.status, StatusCode::FORBIDDEN);
+        assert!(refused.message.contains("NO-NEEDS-NOW") && refused.message.contains("changed"), "{}", refused.message);
+        assert!(!state_of(&s).chapter.needs.values().any(|n| n.text == "A tent"));
+        // It can still be discarded, and under the old law again it could have been confirmed.
+        set_law(&s, NEEDS_A_KEY).await;
+        confirm_act(&s, &p3, &nat.party_id, AckVia::Link).await.expect("the law allows it again");
+        assert!(state_of(&s).chapter.needs.values().any(|n| n.text == "A tent"));
 
         // An act that could never be recorded doesn't wait: it is refused now.
         assert!(post_need(&s, &partners, "", false, &pat.party_id, AckVia::Link, None).await.is_err());
