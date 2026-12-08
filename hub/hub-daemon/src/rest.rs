@@ -2635,7 +2635,7 @@ pub fn router(state: RestState) -> Router {
         .route("/join", get(commitments::join_page).post(commitments::join_post))
         .route("/join/confirm/:token", get(commitments::join_confirm_page).post(commitments::join_confirm))
         .route("/p/:token", get(commitments::prefs_page).post(commitments::prefs_post))
-        .route("/p/:token/leave", post(commitments::prefs_leave))
+        .route("/p/:token/leave", get(commitments::prefs_leave_page).post(commitments::prefs_leave))
         // The front door (§4.3, §4.5): the chapter's history, and what whoever runs an event does from its page.
         .route("/recaps", get(commitments::recaps_page))
         .route("/h/:token/e/:event_id/list", post(commitments::home_event_list))
@@ -2766,6 +2766,8 @@ pub fn router(state: RestState) -> Router {
         // Browser access to the contract and the token route: answered only for an origin a
         // registered client names (PRD_CHAPTER_LEADS_ASKS §4.6). Every other path passes untouched.
         .layer(axum::middleware::from_fn_with_state(state.clone(), commitments::app_cors))
+        // A keyed write is held to the request its key was first used for (the digest of its route and body).
+        .layer(axum::middleware::from_fn(commitments::request_digest))
         .with_state(state)
 }
 

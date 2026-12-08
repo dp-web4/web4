@@ -250,16 +250,6 @@ pub(crate) async fn join_page(State(s): State<RestState>) -> axum::response::Res
 
 /// Where a request came from, for the per-source limit: the forwarding header when the hub sits
 /// behind its tunnel (every request then arrives from this machine), else the peer.
-fn source_of(headers: &axum::http::HeaderMap, peer: &SocketAddr) -> String {
-    let forwarded = headers.get("cf-connecting-ip").or_else(|| headers.get("x-forwarded-for"))
-        .and_then(|v| v.to_str().ok()).and_then(|v| v.split(',').next()).map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty() && v.len() <= 64);
-    match forwarded {
-        Some(f) if peer.ip().is_loopback() => f,
-        _ => peer.ip().to_string(),
-    }
-}
-
 async fn take_join(s: &RestState, body: JoinBody, source: String) {
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
     if let Err(why) = request_join(&state, &body, &source, Utc::now()) {
@@ -327,6 +317,9 @@ pub(crate) async fn join_confirm_page(State(s): State<RestState>, Path(token): P
 /// R: n/a   W: pass [construct: the join token's MAC, mailed to the address being confirmed, opened and then
 ///    posted; it gives the base role only: a citizen is on no committee and holds no job]
 /// O: pass [construct: the request is taken out of memory first, so a confirmation is used once]
+///    Known state: if the record append fails after the contact book and preferences are saved, the
+///    link is already used. The person is then in the book and gets mail, but has no
+///    chapter_citizen_joined and can't act. Joining again with the same address repairs it.
 /// A: pass [construct: ChapterCitizenJoined carries the opaque id; name and address go to the contact book, off the record]
 /// V: n/a
 /// verdict: PASS
@@ -349,13 +342,30 @@ pub(crate) async fn confirm_join(s: &RestState, id: &str, now: DateTime<Utc>) ->
     };
     let me = state.invites.canonical_id(&party_id);
     let mut file = load_prefs(&s.paths.root)?;
-    file.prefs.insert(me.clone(), j.prefs);
+    // Someone who already chose keeps every choice: a join can only add to what they hear about.
+    let prefs = match file.prefs.get(&me) {
+        Some(old) => join_adds_to(old, &j.prefs),
+        None => j.prefs,
+    };
+    file.prefs.insert(me.clone(), prefs);
     save_prefs(&s.paths.root, &file)?;
     // Someone already on a committee is a chapter person: they asked for more mail, nothing else.
     if !knows(&state, &me) && !state.chapter.citizens.contains(&me) {
         chapter_witness(s, HubEvent::ChapterCitizenJoined { party_id: me.clone(), via: AckVia::Link }).await?;
     }
     Ok(me)
+}
+
+/// What a person's preferences become when they join again: everything they had, plus what the
+/// form asked for. Email stays as they set it: the form can't turn back on what they turned off.
+fn join_adds_to(old: &Prefs, asked: &Prefs) -> Prefs {
+    let mut committees = old.committees.clone();
+    for k in &asked.committees {
+        if !committees.contains(k) {
+            committees.push(k.clone());
+        }
+    }
+    Prefs { email: old.email, announcements: old.announcements || asked.announcements, recaps: old.recaps || asked.recaps, committees }
 }
 
 /// `POST /join/confirm/:token`
@@ -486,7 +496,7 @@ pub(crate) async fn prefs_page(State(s): State<RestState>, Path(token): Path<Str
         "<p class=\"muted\">You're on a committee. To leave the chapter, use \"Not for you?\" on your chapter page, \
          so your jobs are handed on.</p>".to_string()
     } else {
-        format!("<form method=\"post\" action=\"/p/{t}/leave\"><button>Stop hearing from us and erase me</button></form>")
+        format!("<p><a href=\"/p/{t}/leave\">Stop hearing from us and erase me</a></p>")
     };
     public_page(StatusCode::OK, "What you hear about", &format!(
         "<p class=\"muted\">{chapter}</p><h1>What you hear about</h1>\
@@ -522,6 +532,21 @@ pub(crate) async fn prefs_post(
             &format!("<h1>That didn't save just now. Please try again later.</h1>{back}")),
         Err(e) => public_page(e.status, "Not saved", &format!("<h1>Not saved: {}</h1>{back}", esc(&e.message))),
     }
+}
+
+/// `GET /p/:token/leave`: ask before erasing. A preferences link rides in every message for a
+/// long time, and leaving can't be undone, so it takes a second page and a button.
+pub(crate) async fn prefs_leave_page(State(s): State<RestState>, Path(token): Path<String>) -> axum::response::Response {
+    if let Err(page) = read_prefs_token(&s, &token) {
+        return page;
+    }
+    let t = esc(&token);
+    public_page(StatusCode::OK, "Leave?", &format!(
+        "<p class=\"muted\">{chapter}</p><h1>Stop hearing from us and erase you?</h1>\
+         <p>We'll delete your name, your address and what you asked to hear about. This can't be undone. \
+         You can join again later.</p>\
+         <form method=\"post\" action=\"/p/{t}/leave\"><button>Yes, erase me</button></form>\
+         <p><a href=\"/p/{t}\">No, take me back</a></p>", chapter = esc(&s.hub_name)))
 }
 
 /// `POST /p/:token/leave`
@@ -739,5 +764,48 @@ mod tests {
         assert_eq!(load_book(&s).unwrap().contacts.len(), before, "no second entry for the same address");
         assert!(state_of(&s).chapter.citizens.is_empty(), "a chapter person is not also a citizen");
         assert!(load_prefs(&s.paths.root).unwrap().prefs[&nat.party_id].announcements);
+
+        // Joining again adds to what they chose; it never takes a choice away or turns email back on.
+        let partners = { drop(_serial); committee(&s, "Partnerships", vec![yem.clone()], vec![], false).await };
+        let _serial = COMMITMENT_LOCK.lock().await;
+        set_prefs(&s, &nat.party_id, Prefs { email: true, announcements: false, recaps: true, committees: vec![partners.clone()] },
+            AckVia::Link, None).await.expect("their own choices");
+        let mut again = join("Natalie", "natalie.lead@example.org");
+        again.recaps = false;
+        let id = request_join(&state_of(&s), &again, "src-n2", now).expect("taken");
+        confirm_join(&s, &id, now).await.expect("confirm");
+        let p = load_prefs(&s.paths.root).unwrap().prefs[&nat.party_id].clone();
+        assert!(p.recaps && p.committees == vec![partners.clone()], "what they chose is kept: {p:?}");
+        assert!(p.announcements, "and what the form asked for is added");
+        assert_eq!(join_adds_to(&Prefs { email: false, ..Prefs::default() }, &Prefs { email: true, ..Prefs::default() }).email, false);
+    }
+
+    #[tokio::test]
+    async fn leaving_from_a_preferences_link_asks_first() {
+        let (_dir, s) = fresh_rest_state(None).await;
+        let state = state_of(&s);
+        let now = Utc::now();
+        let id = request_join(&state, &join("Casey Newcomer", "casey@example.org"), "src-leave", now).expect("taken");
+        let me = { let _serial = COMMITMENT_LOCK.lock().await; confirm_join(&s, &id, now).await.expect("confirm") };
+        let key = link_key_or_create(&s.paths.root).unwrap();
+        let token = mint_prefs(&key, &me, now);
+        let text = |r: axum::response::Response| async move {
+            String::from_utf8(axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap()
+        };
+        // The preferences page links to the question; it has no button that erases.
+        let page = text(prefs_page(State(s.clone()), Path(token.clone())).await).await;
+        assert!(page.contains(&format!("href=\"/p/{token}/leave\"")) && !page.contains(&format!("action=\"/p/{token}/leave\"")));
+        // The question erases nothing.
+        let ask = prefs_leave_page(State(s.clone()), Path(token.clone())).await;
+        assert_eq!(ask.status(), StatusCode::OK);
+        let ask = text(ask).await;
+        assert!(ask.contains("can't be undone") && ask.contains(&format!("action=\"/p/{token}/leave\"")));
+        assert!(state_of(&s).chapter.citizens.contains(&me));
+        assert!(load_book(&s).unwrap().contacts.values().any(|c| c.address == "casey@example.org"));
+        // The button does.
+        assert_eq!(prefs_leave(State(s.clone()), Path(token.clone())).await.status(), StatusCode::OK);
+        assert!(!state_of(&s).chapter.citizens.contains(&me));
+        assert!(!load_book(&s).unwrap().contacts.values().any(|c| c.address == "casey@example.org"));
+        assert_eq!(prefs_leave_page(State(s.clone()), Path("not-a-token".into())).await.status(), StatusCode::NOT_FOUND);
     }
 }
