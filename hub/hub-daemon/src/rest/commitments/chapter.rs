@@ -284,6 +284,10 @@ fn save_notices(root: &std::path::Path, f: &NoticeFile) -> Result<(), ApiError> 
 
 /// A person's chapter page link, for someone who has never signed out everywhere (epoch 0).
 /// This is the link's original form, and what every link mailed before epochs existed is.
+///
+/// Tests only. A handler must mint in the person's current epoch (`home_url`, `mint_home_at`):
+/// a link from this function is dead for anyone who has signed out everywhere.
+#[cfg(test)]
 pub(crate) fn mint_home(key: &[u8; 32], party_id: &str, now: DateTime<Utc>) -> String {
     mint_home_at(key, party_id, 0, now)
 }
