@@ -90,6 +90,10 @@ pub(crate) fn caller_of(s: &RestState, state: &HubState, headers: &axum::http::H
                 if sess.epoch != state.chapter.epoch(&me).max(state.chapter.epoch(&sess.party_id)) {
                     return Err(ApiError::unauthorized("you signed out everywhere; sign in again"));
                 }
+                // A refresh token used twice ends its whole family, access tokens included.
+                if super::signin::family_revoked(&s.paths.root, &sess.family) {
+                    return Err(ApiError::unauthorized("that session was ended; sign in again"));
+                }
                 (sess.party_id.clone(), sess.evidence(), Some(sess.client_id.clone()))
             }
             Err(LinkError::Expired) => return Err(ApiError::unauthorized("that session has expired; refresh it or sign in again")),
