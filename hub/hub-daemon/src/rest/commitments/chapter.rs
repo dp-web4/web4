@@ -427,9 +427,12 @@ fn job_status(state: &HubState, book: &ContactBook, c: &Commitment) -> String {
     }
 }
 
-/// The date an item aims for: the end of its owner's first silence window.
+/// The date an item aims for: the date recorded on it. A silence window is capped at
+/// [`commitments::MAX_WINDOW_HOURS`], so a date further off than that can't be read back from
+/// the window; a job recorded without a date (an email's job, and every job opened before dates
+/// were recorded) aims for the end of its owner's first window, as before.
 fn target_of(c: &Commitment) -> Option<DateTime<Utc>> {
-    c.ladder.first().map(|h| c.opened_at + chrono::Duration::hours(i64::from(*h)))
+    c.due_at.or_else(|| c.ladder.first().map(|h| c.opened_at + chrono::Duration::hours(i64::from(*h))))
 }
 
 pub(crate) fn is_event_item(c: &Commitment) -> bool {
@@ -865,7 +868,8 @@ pub(crate) async fn plan_event(
             backup: item_backup,
             leads_role: ch::committee_role(&item_committee),
             ladder: vec![hours, BACKUP_WINDOW_HOURS],
-            due_at: None,
+            // The step's own date. The window above is capped, so for an event far off it ends first.
+            due_at: Some(target),
             recorded_by: s.sovereign_lct_id,
             basis,
             group: Some(ch::event_group(&event_id)),
@@ -2044,6 +2048,29 @@ mod tests {
         assert_eq!(lead_parties(&state, new).iter().map(|p| p.party_id.clone()).collect::<Vec<_>>(), vec![pat.party_id.clone()]);
     }
 
+    /// An event four months off: each checklist step keeps its own date, though no silence window
+    /// is longer than a month. The date used to be read back from the window, so every step of a
+    /// far-off event showed as due a month from the day it was planned.
+    #[tokio::test]
+    async fn a_checklist_step_keeps_its_date_when_the_event_is_far_off() {
+        let (_dir, s) = fresh_rest_state(None).await;
+        let (ev, al, sam) = (contact(&s, "Eve Events").await, contact(&s, "Alex Owner").await, contact(&s, "Sam Backup").await);
+        let events = committee(&s, "Technical Events", vec![ev.clone()], vec![al.clone(), sam.clone()], false).await;
+        let far = (Utc::now() + chrono::Duration::days(120)).with_timezone(&chapter_offset()).format("%Y-%m-%d").to_string();
+        let planned_far = {
+            let _serial = COMMITMENT_LOCK.lock().await;
+            plan_event(&s, PlanBody { title: "Spring summit".into(), date: far, time: "18:00".into(),
+                committee_id: events.clone(), owner: al.party_id.clone(), backup: sam.party_id.clone(), items: None },
+                &ev.party_id, AckVia::Link, None, false).await.expect("plan")
+        };
+        let state_far = state_of(&s);
+        let far_items = items_of_event(&state_far, planned_far["event_id"].as_str().unwrap());
+        let far_venue = far_items.iter().find(|c| c.title.ends_with("Venue and sponsors confirmed")).unwrap();
+        assert_eq!(far_venue.ladder[0], commitments::MAX_WINDOW_HOURS, "the silence window is still capped");
+        let days = (target_of(far_venue).expect("dated") - Utc::now()).num_days();
+        assert!((97..=100).contains(&days), "the venue step aims 21 days before the event, not a month from now: {days}");
+    }
+
     #[tokio::test]
     async fn a_planned_event_opens_its_checklist_and_mails_owner_and_backup_once() {
         let (_dir, s) = fresh_rest_state(None).await;
@@ -2067,6 +2094,11 @@ mod tests {
         // The venue item aims 21 days out: its owner window is about 9 days from now.
         let venue = items.iter().find(|c| c.title.ends_with("Venue and sponsors confirmed")).unwrap();
         assert!((200..=240).contains(&venue.ladder[0]), "venue window {:?}", venue.ladder);
+        // Its date is the end of that window, and is recorded on the job.
+        let aims = target_of(venue).expect("dated");
+        assert_eq!(venue.due_at, Some(aims));
+        assert!((aims - (venue.opened_at + chrono::Duration::hours(i64::from(venue.ladder[0])))).num_minutes().abs() <= 60);
+
 
         // Per-item "you're named" nudges are folded into one notice each for owner and backup.
         let book = load_book(&s).unwrap();
