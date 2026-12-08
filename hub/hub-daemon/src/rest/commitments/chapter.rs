@@ -1362,44 +1362,63 @@ pub(crate) async fn intake(s: &RestState, body: IntakeBody) -> Result<serde_json
     let from_address = check_address(&body.from_address)?;
     let _serial = COMMITMENT_LOCK.lock().await;
     let mut file = load_intake(&s.paths.root)?;
-    if let Some((rid, _)) = file.requests.iter().find(|(_, m)| m.message_id == message_id) {
+    let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
+    // A message is a duplicate once its request is on the record. The message is stored before
+    // its job is opened, so one whose job was never recorded (the write after the save failed) is
+    // still in the file: the retry finishes it under the same request, and is not a duplicate.
+    let stored = file.requests.iter().find(|(_, m)| m.message_id == message_id).map(|(rid, _)| rid.clone());
+    if let Some(rid) = stored.as_ref().filter(|rid| state.chapter.requests.contains_key(*rid)) {
         return Ok(serde_json::json!({ "received": true, "duplicate": true, "request_id": rid }));
     }
-    let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
+    // The chapter not being set up to take mail yet is the hub's state, not the message's fault:
+    // 503, so the carrier keeps the message and tries again. A 4xx here would tell it to quarantine
+    // every message that arrives until someone sets the inbox committee up.
+    let not_ready = |m: &str| ApiError { status: StatusCode::SERVICE_UNAVAILABLE, message: m.to_string() };
     let inbox = state.chapter.inbox()
-        .ok_or_else(|| ApiError::bad_request("no committee answers the chapter's address yet"))?;
+        .ok_or_else(|| not_ready("no committee answers the chapter's address yet"))?;
     let (owner, backup) = inbox.intake_pair()
-        .ok_or_else(|| ApiError::bad_request("the inbox committee needs two people"))?;
+        .ok_or_else(|| not_ready("the inbox committee needs two people"))?;
     let subject = clip(body.subject.lines().next().unwrap_or(""), MAX_SUBJECT_CHARS);
     let subject = if subject.is_empty() { "(no subject)".to_string() } else { subject };
-    let request_id = ch::new_id();
-    let commitment_id = Uuid::new_v4().to_string();
+    let resumed = stored.is_some();
+    let request_id = stored.unwrap_or_else(ch::new_id);
+    // The job an earlier try opened for this request, if that write landed and the next didn't.
+    let group = ch::request_group(&request_id);
+    let opened = state.commitments.values().find(|c| c.group.as_deref() == Some(group.as_str()))
+        .map(|c| c.commitment_id.clone());
+    let commitment_id = opened.clone().unwrap_or_else(|| Uuid::new_v4().to_string());
     let title: String = format!("Email: {subject}").chars().take(commitments::MAX_TITLE_LEN).collect();
-    let received_at = body.received_at.unwrap_or_else(Utc::now);
+    // A request finished on a retry keeps the time its message was stored with.
+    let received_at = file.requests.get(&request_id).map(|m| m.received_at)
+        .unwrap_or_else(|| body.received_at.unwrap_or_else(Utc::now));
     // The message goes to the intake file first: a job whose message is missing is worse than a
-    // stored message whose job failed to open (the carrier retries; dedup finds the message).
-    file.requests.insert(request_id.clone(), IntakeMessage {
-        message_id,
-        from_name: clip(&body.from_name, 80),
-        from_address,
-        subject,
-        excerpt: clip(&body.text, MAX_EXCERPT_CHARS),
-        received_at,
-    });
-    save_intake(&s.paths.root, &file)?;
-    checked_witness(s, HubEvent::CommitmentOpened {
-        commitment_id: commitment_id.clone(),
-        title,
-        owner: canonical(&state, &owner),
-        backup: canonical(&state, &backup),
-        leads_role: ch::committee_role(&inbox.committee_id),
-        ladder: request_ladder(),
-        due_at: None,
-        recorded_by: s.sovereign_lct_id,
-        basis: Basis::NamedByOther,
-        group: Some(ch::request_group(&request_id)),
-        target_at: None,
-    }).await?;
+    // stored message whose job failed to open (the carrier retries, and the retry finishes it).
+    if !resumed {
+        file.requests.insert(request_id.clone(), IntakeMessage {
+            message_id,
+            from_name: clip(&body.from_name, 80),
+            from_address,
+            subject,
+            excerpt: clip(&body.text, MAX_EXCERPT_CHARS),
+            received_at,
+        });
+        save_intake(&s.paths.root, &file)?;
+    }
+    if opened.is_none() {
+        checked_witness(s, HubEvent::CommitmentOpened {
+            commitment_id: commitment_id.clone(),
+            title,
+            owner: canonical(&state, &owner),
+            backup: canonical(&state, &backup),
+            leads_role: ch::committee_role(&inbox.committee_id),
+            ladder: request_ladder(),
+            due_at: None,
+            recorded_by: s.sovereign_lct_id,
+            basis: Basis::NamedByOther,
+            group: Some(group),
+            target_at: None,
+        }).await?;
+    }
     let index = chapter_witness(s, HubEvent::RequestReceived {
         request_id: request_id.clone(), commitment_id: commitment_id.clone(),
         committee_id: inbox.committee_id.clone(), channel: "email".into(), received_at,
@@ -2015,6 +2034,62 @@ mod tests {
     fn state_of(s: &RestState) -> HubState {
         let ledger = s.ledger.try_lock().expect("ledger");
         s.projected(&ledger)
+    }
+
+    /// The intake carrier quarantines a message on a 4xx and retries on a 5xx. A malformed message
+    /// is a 4xx; a chapter that cannot take mail yet is a 503, so no mail is set aside for it.
+    #[tokio::test]
+    async fn intake_says_which_refusals_are_the_message_and_which_are_the_hub() {
+        let (_dir, s) = fresh_rest_state(None).await;
+        let body = |id: &str, from: &str| IntakeBody { message_id: id.into(), from_name: String::new(),
+            from_address: from.into(), subject: "Hi".into(), text: String::new(), received_at: None };
+        let status = |r: Result<serde_json::Value, ApiError>| r.unwrap_err().status;
+        assert_eq!(status(intake(&s, body(&"x".repeat(301), "v@example.org")).await), StatusCode::BAD_REQUEST);
+        assert_eq!(status(intake(&s, body("<a@example.org>", "not an address")).await), StatusCode::BAD_REQUEST);
+        // No inbox committee yet. (A one-person inbox committee is refused at `committee_set`, so
+        // the "needs two people" arm is defensive and answers 503 the same way.)
+        assert_eq!(status(intake(&s, body("<a@example.org>", "v@example.org")).await), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    /// The message is stored before its job is opened. If the job was never recorded, the
+    /// carrier's retry used to be answered "duplicate" and the email never became a job. Now a
+    /// message is a duplicate only once its request is on the record, and the retry finishes it.
+    #[tokio::test]
+    async fn a_stored_message_with_no_job_is_finished_on_the_retry_not_called_a_duplicate() {
+        let (_dir, s) = fresh_rest_state(None).await;
+        let (nat, yem) = (contact(&s, "Natalie Lead").await, contact(&s, "Yemaya Co").await);
+        committee(&s, "Chapter leads", vec![nat.clone(), yem.clone()], vec![], true).await;
+        let body = || IntakeBody { message_id: "<half@example.org>".into(), from_name: "Venue Person".into(),
+            from_address: "venue@example.org".into(), subject: "Hosting?".into(), text: "We'd love to.".into(), received_at: None };
+        // The state a failed job write leaves: the message in the intake file, nothing on the record.
+        let rid = ch::new_id();
+        {
+            let _serial = COMMITMENT_LOCK.lock().await;
+            let mut file = load_intake(&s.paths.root).unwrap();
+            file.requests.insert(rid.clone(), IntakeMessage { message_id: "<half@example.org>".into(),
+                from_name: "Venue Person".into(), from_address: "venue@example.org".into(), subject: "Hosting?".into(),
+                excerpt: "We'd love to.".into(), received_at: Utc::now() });
+            save_intake(&s.paths.root, &file).unwrap();
+        }
+        assert!(state_of(&s).chapter.requests.is_empty() && state_of(&s).commitments.is_empty());
+
+        // The retry opens the job under the stored request, once.
+        let v = intake(&s, body()).await.expect("the retry is taken up");
+        assert_eq!(v["received"], true);
+        assert!(v.get("duplicate").is_none(), "{v}");
+        assert_eq!(v["request_id"], rid.as_str());
+        let state = state_of(&s);
+        assert_eq!(state.chapter.requests.len(), 1);
+        assert_eq!(state.chapter.requests[&rid].commitment_id, v["commitment_id"].as_str().unwrap());
+        assert_eq!(state.commitments.len(), 1);
+        assert_eq!(load_intake(&s.paths.root).unwrap().requests.len(), 1, "the message is stored once");
+
+        // And from then on it is a duplicate: nothing more is written.
+        let before = s.ledger.lock().await.len();
+        let again = intake(&s, body()).await.expect("duplicate");
+        assert_eq!((again["duplicate"].as_bool(), again["request_id"].as_str()), (Some(true), Some(rid.as_str())));
+        assert_eq!(s.ledger.lock().await.len(), before);
+        assert_eq!(state_of(&s).commitments.len(), 1);
     }
 
     async fn get_or_post(s: &RestState, method: &str, path: &str) -> (StatusCode, String) {
