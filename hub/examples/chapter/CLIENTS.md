@@ -73,7 +73,7 @@ A client that wants a person's own view, or wants to act for them, sends them to
 Three things a client must do:
 
 - **Check `state`.** Send a fresh random `state` with each sign-in, keep it with the browser that started it, and refuse a callback whose `state` isn't that one. The hub's page asks the person to open their mailed link in the same browser but can't enforce it; your `state` check is what stops someone else's sign-in being finished in your user's browser.
-- **Use each refresh token once.** A refresh (`grant_type=refresh_token`, with your `client_id`) answers with a new access token **and a new refresh token**. Keep the new one and drop the old. If an old one is ever presented again, the hub ends that whole session, for whoever holds it: it can't tell a thief from you. Don't fire two refreshes at once.
+- **Use each refresh token once.** A refresh (`grant_type=refresh_token`, with your `client_id`) answers with a new access token **and a new refresh token**. Keep the new one and drop the old. If an old one is ever presented again, the hub ends that whole session, for whoever holds it: it can't tell a thief from you. Don't fire two refreshes at once: **two tabs of one app refreshing at the same moment will end their own session**, because the second refresh reads as a reuse. Refresh behind a single lock shared by the tabs (a `BroadcastChannel`, a shared worker, or a server-side session as the chapter site does).
 - **A started sign-in lasts 30 minutes.** The mailed link can take a few minutes to arrive.
 
 What a session can do is what the person can do from their own chapter page. `GET /app/v1/me` says who the hub takes the caller to be, what they showed (`evidence`), and through which app.
