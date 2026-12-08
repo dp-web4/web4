@@ -565,7 +565,7 @@ pub(crate) fn write_schemas() -> serde_json::Value {
             "text": { "type": "string", "maxLength": 2000 }, "attended": { "type": "string", "maxLength": 40 },
         } },
         "BroadcastBody": { "type": "object", "properties": {
-            "kind": { "type": "string", "enum": ["announcement", "recap"] },
+            "kind": { "type": "string", "enum": ["announcement", "recap", "correction"] },
         } },
         "Prefs": { "type": "object", "properties": {
             "email": { "type": "boolean", "description": "Reach me by email. Someone holding a job can't turn this off." },

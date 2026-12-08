@@ -139,8 +139,8 @@ fn tools() -> Vec<Tool> {
             obj(&["event_id"], json!({ "event_id": s(), "listed": { "type": "boolean" }, "summary": s(), "place": s(), "address": s(), "url": s(), "image_url": s() })), None),
         write("lead_recap_publish", Role::Lead, "Publish a recap", "Publish the public account of an event that is over, or take it down (published: false).",
             obj(&["event_id"], json!({ "event_id": s(), "published": { "type": "boolean" }, "text": s(), "attended": s() })), None),
-        write("lead_broadcast", Role::Lead, "Send to the chapter's list", "Send an event's announcement or published recap to everyone who asked for that news.",
-            obj(&["event_id"], json!({ "event_id": s(), "kind": { "type": "string", "enum": ["announcement", "recap"] } })), Some("chapter_broadcast_sent")),
+        write("lead_broadcast", Role::Lead, "Send to the chapter's list", "Send an event's announcement, its published recap, or (kind: correction) its changed details to everyone who asked for that news.",
+            obj(&["event_id"], json!({ "event_id": s(), "kind": { "type": "string", "enum": ["announcement", "recap", "correction"] } })), Some("chapter_broadcast_sent")),
         write("lead_waiting_discard", Role::Lead, "Discard something waiting", "Discard something that is waiting for a second person.",
             obj(&["proposal_id"], json!({ "proposal_id": s() })), None),
     ]

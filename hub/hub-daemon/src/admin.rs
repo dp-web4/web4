@@ -1471,7 +1471,11 @@ fn event_summary(event: &HubEvent) -> String {
         ),
         HubEvent::ChapterBroadcastSent { broadcast_id, broadcast_kind: kind, event_id, audience_count, .. } => format!(
             "📣 {} for event <code>{}</code> sent to {} people (<code>{}</code>)",
-            if *kind == hub_lib::chapter::BroadcastKind::Recap { "recap" } else { "announcement" },
+            match kind {
+                hub_lib::chapter::BroadcastKind::Recap => "recap",
+                hub_lib::chapter::BroadcastKind::Announcement => "announcement",
+                hub_lib::chapter::BroadcastKind::Correction => "correction",
+            },
             html_escape(event_id), audience_count, html_escape(broadcast_id),
         ),
         HubEvent::ChapterCitizenJoined { party_id, .. } => format!(
