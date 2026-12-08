@@ -317,31 +317,56 @@ pub(crate) struct Lane<'a> {
 /// The timeline looks back two weeks, so what just went late is still on it, and ahead a quarter.
 const TIMELINE_BACK_DAYS: i64 = 14;
 const TIMELINE_AHEAD_DAYS: i64 = 92;
-const TL_WIDTH: f64 = 480.0;
+/// The chart is drawn 360 units wide: a phone's width, so its text is never scaled below its
+/// own size there, and on a wider page it only grows.
+const TL_WIDTH: f64 = 360.0;
 const TL_PAD: f64 = 6.0;
 const TL_HEAD: f64 = 22.0;
 const TL_LANE: f64 = 24.0;
-const TL_ROW: f64 = 34.0;
-const TL_TITLE_CHARS: usize = 34;
+const TL_ROW: f64 = 48.0;
+/// What a line of the chart may hold, so no line runs off its edge whatever a title, a name or a
+/// committee is called: each clip fits the chart's width even in the widest letters. The whole
+/// of each is in the row's `<title>` and in the list.
+const TL_TITLE_CHARS: usize = 28;
+const TL_NAME_CHARS: usize = 12;
+const TL_LANE_CHARS: usize = 24;
+/// The most characters any line of the chart holds: a clipped name, a state, a date and the dots
+/// between them. A test holds every line to it.
+#[cfg(test)]
+const TL_LINE_MAX_CHARS: usize = 40;
+
+fn clipped(s: &str, n: usize) -> String {
+    let mut t: String = s.chars().take(n).collect();
+    if s.chars().count() > n {
+        t.push('…');
+    }
+    t
+}
 
 /// Open milestones drawn on a timeline (`PRD_CHAPTER_LEADS_ASKS.md` §3.6): one bar per milestone,
 /// from when it was set to its date, coloured by where it stands on the silence ladder.
 ///
-/// It draws what the list beside it says, from the same views, so the two cannot disagree; every
-/// bar's line of words carries its state too, so colour is never the only signal. Nothing here
-/// is a link or a form. Empty when no milestone has a date, so a page with nothing planned shows
-/// no empty chart.
+/// - **It draws what the lists say,** from the same views, so the two cannot disagree. Every
+///   row carries its state in words too, so colour is never the only signal. Nothing here is a
+///   link or a form.
+/// - **Only what is inside the window is drawn as inside it.** A milestone dated after the window
+///   is counted and said, not drawn. One that was due before the window is still open and late,
+///   so it stays on: a stub at the left edge, with its date in words.
+/// - **Every line fits.** Each row is two short lines with fixed clips; the full title, both
+///   people and the state are in the row's `<title>`.
+/// - Empty when nothing would be drawn, so a page with nothing planned shows no empty chart.
 ///
 /// The link pages' policy allows no inline style, so this is SVG with geometry attributes only,
 /// and its colours are classes in `/c.css`.
 pub(crate) fn timeline_svg(lanes: &[Lane<'_>], now: DateTime<Utc>) -> String {
-    let dated = |lane: &Lane<'_>| lane.jobs.iter().filter(|j| j.item.target_at.is_some()).count();
-    let total: usize = lanes.iter().map(dated).sum();
-    if total == 0 {
-        return String::new();
-    }
     let start = now - chrono::Duration::days(TIMELINE_BACK_DAYS);
     let end = now + chrono::Duration::days(TIMELINE_AHEAD_DAYS);
+    let drawn_in = |lane: &Lane<'_>| lane.jobs.iter().filter(|j| j.item.target_at.is_some_and(|t| t <= end)).count();
+    let drawn: usize = lanes.iter().map(drawn_in).sum();
+    let later: usize = lanes.iter().map(|l| l.jobs.iter().filter(|j| j.item.target_at.is_some_and(|t| t > end)).count()).sum();
+    if drawn == 0 {
+        return String::new();
+    }
     let span = (end - start).num_seconds() as f64;
     let x = |t: DateTime<Utc>| {
         let f = ((t - start).num_seconds() as f64 / span).clamp(0.0, 1.0);
@@ -349,14 +374,16 @@ pub(crate) fn timeline_svg(lanes: &[Lane<'_>], now: DateTime<Utc>) -> String {
     };
 
     let mut rows = String::new();
+    let mut earlier = 0usize;
     let mut y = TL_HEAD;
-    for lane in lanes.iter().filter(|l| dated(l) > 0) {
+    for lane in lanes.iter().filter(|l| drawn_in(l) > 0) {
         if let Some(name) = lane.name {
-            rows.push_str(&format!("<text class=\"lane\" x=\"{TL_PAD}\" y=\"{:.0}\">{}</text>", y + 16.0, esc(name)));
+            rows.push_str(&format!("<text class=\"lane\" x=\"{TL_PAD}\" y=\"{:.0}\">{}</text>", y + 16.0,
+                esc(&clipped(name, TL_LANE_CHARS))));
             y += TL_LANE;
         }
         for j in lane.jobs {
-            let Some(target) = j.item.target_at else { continue };
+            let Some(target) = j.item.target_at.filter(|t| *t <= end) else { continue };
             let class = if j.item.late {
                 "late"
             } else if j.item.state == ItemState::OnTrack {
@@ -364,22 +391,37 @@ pub(crate) fn timeline_svg(lanes: &[Lane<'_>], now: DateTime<Utc>) -> String {
             } else {
                 "waiting"
             };
+            let short = if j.item.late {
+                "late"
+            } else {
+                match j.item.state {
+                    ItemState::WithBackup => "with backup",
+                    ItemState::WithLeads => "with leads",
+                    other => other.words(),
+                }
+            };
+            let day = j.item.target_day.clone().unwrap_or_default();
             let words = if j.item.late { format!("late: {}", j.item.state.words()) } else { j.item.state.words().to_string() };
-            let mut title: String = j.item.title.chars().take(TL_TITLE_CHARS).collect();
-            if j.item.title.chars().count() > TL_TITLE_CHARS {
-                title.push('…');
-            }
-            let by = j.item.target_day.as_deref().map(|d| format!(" · {d}")).unwrap_or_default();
-            let label = format!("{title} · {} · {words}{by}", first_name(&j.item.owner.name));
-            rows.push_str(&format!("<text x=\"{TL_PAD}\" y=\"{:.0}\">{}</text>", y + 12.0, esc(&label)));
-            let (x0, x1) = (x(j.opened_at.min(target)), x(target));
             rows.push_str(&format!(
-                "<rect class=\"bar {class}\" x=\"{x0:.1}\" y=\"{:.0}\" width=\"{:.1}\" height=\"8\" rx=\"4\"/>",
-                y + 18.0, (x1 - x0).max(3.0)));
-            // The date itself, unless it is past the right-hand edge: then the bar just runs off it.
-            if target <= end {
-                rows.push_str(&format!("<circle class=\"{class}\" cx=\"{x1:.1}\" cy=\"{:.0}\" r=\"5\"/>", y + 22.0));
+                "<g><title>{}</title><text x=\"{TL_PAD}\" y=\"{:.0}\">{}</text>\
+                 <text class=\"sub\" x=\"{TL_PAD}\" y=\"{:.0}\">{}</text>",
+                esc(&format!("{}: {}, backup {}. {words}. Due {day}.", j.item.title, j.item.owner.name, j.item.backup.name)),
+                y + 12.0, esc(&clipped(&j.item.title, TL_TITLE_CHARS)),
+                y + 26.0, esc(&format!("{} · {short} · {day}", clipped(&first_name(&j.item.owner.name), TL_NAME_CHARS)))));
+            if target < start {
+                // Due before the window opens, and still open: a stub at the edge, not a bar that
+                // would put its date inside the window.
+                earlier += 1;
+                rows.push_str(&format!(
+                    "<rect class=\"bar {class} off\" x=\"{TL_PAD}\" y=\"{:.0}\" width=\"10\" height=\"8\" rx=\"4\"/>", y + 32.0));
+            } else {
+                let (x0, x1) = (x(j.opened_at.min(target)), x(target));
+                rows.push_str(&format!(
+                    "<rect class=\"bar {class}\" x=\"{x0:.1}\" y=\"{:.0}\" width=\"{:.1}\" height=\"8\" rx=\"4\"/>\
+                     <circle class=\"{class}\" cx=\"{x1:.1}\" cy=\"{:.0}\" r=\"5\"/>",
+                    y + 32.0, (x1 - x0).max(3.0), y + 36.0));
             }
+            rows.push_str("</g>");
             y += TL_ROW;
         }
     }
@@ -409,13 +451,21 @@ pub(crate) fn timeline_svg(lanes: &[Lane<'_>], now: DateTime<Utc>) -> String {
         "<line class=\"today\" x1=\"{tx:.1}\" y1=\"{:.0}\" x2=\"{tx:.1}\" y2=\"{y:.0}\"/>\
          <text class=\"axis\" x=\"{:.1}\" y=\"{:.0}\">today</text>", TL_HEAD - 6.0, tx + 3.0, y + 12.0));
 
+    let (from, to) = (local_day(start), local_day(end));
+    let mut notes = String::from("Each bar runs from when a milestone was set to its date. Green is on track, amber is \
+        waiting on someone, red is late.");
+    if earlier > 0 {
+        notes.push_str(&format!(" A short red mark at the left edge is one that was due before {from}."));
+    }
+    if later > 0 {
+        notes.push_str(&format!(" {later} more {} dated after {to} and {} drawn.",
+            if later == 1 { "is" } else { "are" }, if later == 1 { "isn't" } else { "aren't" }));
+    }
     format!(
         "<svg class=\"timeline\" viewBox=\"0 0 {TL_WIDTH} {:.0}\" role=\"img\" \
-         aria-label=\"Timeline of {total} milestone{} over the next three months. The list below says the same in words.\">\
-         {grid}{rows}</svg>\
-         <p class=\"muted\">Each bar runs from when a milestone was set to its date. Green is on track, amber is \
-         waiting on someone, red is late.</p>",
-        y + 18.0, if total == 1 { "" } else { "s" })
+         aria-label=\"Timeline of {drawn} open milestone{} from {from} to {to}. The lists on this page say the same in words.\">\
+         {grid}{rows}</svg><p class=\"muted\">{}</p>",
+        y + 18.0, if drawn == 1 { "" } else { "s" }, esc(&notes))
 }
 
 fn milestone_rows(key: &[u8; 32], me: &str, jobs: &[JobView], now: DateTime<Utc>) -> String {
@@ -772,23 +822,61 @@ mod tests {
         // The timeline draws that milestone, and says in words what the colour says.
         let chart = timeline_svg(&[Lane { name: Some("Partnerships"), jobs: &people.milestones }], now);
         assert!(chart.starts_with("<svg class=\"timeline\""), "{chart}");
-        assert!(chart.contains("February venue booked · Quinn · on track"), "{chart}");
+        assert!(chart.contains(">February venue booked</text>") && chart.contains(">Quinn · on track · "), "{chart}");
+        assert!(chart.contains("<title>February venue booked: Quinn Q, backup Pat Partner. on track. Due "), "{chart}");
         assert!(chart.contains("class=\"bar ontrack\"") && chart.contains("<circle class=\"ontrack\""), "{chart}");
         assert!(chart.contains(">Partnerships</text>") && chart.contains(">today</text>"), "{chart}");
-        assert!(chart.contains("Timeline of 1 milestone over"), "{chart}");
+        assert!(chart.contains("Timeline of 1 open milestone from "), "{chart}");
         // Nothing in it is a link, a form or a style attribute (the link pages allow no inline style).
         for banned in ["<a ", "href", "<form", "style=", "<script"] {
             assert!(!chart.contains(banned), "{banned}: {chart}");
         }
-        // A committee with nothing dated draws nothing, and a title is escaped and clipped.
-        assert_eq!(timeline_svg(&[Lane { name: Some("Marketing"), jobs: &[] }], now), "");
-        let mut odd = people.milestones[0].clone();
-        odd.item.title = format!("<b>{}", "x".repeat(60));
-        odd.item.late = true;
-        let chart = timeline_svg(&[Lane { name: None, jobs: &[odd] }], now);
-        assert!(chart.contains("&lt;b&gt;") && !chart.contains("<b>") && chart.contains("…"), "{chart}");
-        assert!(chart.contains("class=\"bar late\"") && chart.contains("late: on track"), "{chart}");
+        assert_eq!(timeline_svg(&[Lane { name: Some("Marketing"), jobs: &[] }], now), "", "nothing dated, nothing drawn");
+
+        // Only what is inside the window is drawn as inside it.
+        let at = |days: i64, title: &str, late: bool| {
+            let mut j = people.milestones[0].clone();
+            j.item.title = title.to_string();
+            j.item.target_at = Some(now + chrono::Duration::days(days));
+            j.item.target_day = j.item.target_at.map(local_day);
+            j.item.late = late;
+            j
+        };
+        // Dated after the window: said, not drawn. Alone, there is no chart at all.
+        let far = at(TIMELINE_AHEAD_DAYS + 30, "Summer venue", false);
+        assert_eq!(timeline_svg(&[Lane { name: None, jobs: &[far.clone()] }], now), "");
+        let chart = timeline_svg(&[Lane { name: None, jobs: &[people.milestones[0].clone(), far.clone()] }], now);
+        assert!(!chart.contains("Summer venue"), "{chart}");
+        assert!(chart.contains("Timeline of 1 open milestone from ") && chart.contains("1 more is dated after "), "{chart}");
+        assert_eq!(chart.matches("<circle").count(), 1, "{chart}");
+        // Due before the window, and still open: a mark at the edge with its date in words, and
+        // no dot that would put its date inside the window.
+        let old = at(-(TIMELINE_BACK_DAYS + 30), "Autumn recap", true);
+        let chart = timeline_svg(&[Lane { name: None, jobs: &[old.clone(), people.milestones[0].clone()] }], now);
+        assert!(chart.contains("class=\"bar late off\" x=\"6\"") && chart.contains("width=\"10\""), "{chart}");
+        assert!(chart.contains(&format!("late · {}", old.item.target_day.as_deref().unwrap())), "{chart}");
+        assert!(chart.contains("was due before ") && chart.contains("Timeline of 2 open milestones from "), "{chart}");
+        assert_eq!(chart.matches("<circle").count(), 1, "the late one has no dot: {chart}");
         assert!(!chart.contains("class=\"lane\""), "an unnamed lane has no heading");
+        // The edges of the window themselves are inside it.
+        let chart = timeline_svg(&[Lane { name: None, jobs: &[at(TIMELINE_AHEAD_DAYS - 1, "Edge", false), at(-(TIMELINE_BACK_DAYS - 1), "Just late", true)] }], now);
+        assert_eq!(chart.matches("<circle").count(), 2, "{chart}");
+        assert!(!chart.contains(" off\"") && !chart.contains("more is dated"), "{chart}");
+
+        // No line runs off the chart, whatever things are called; the whole of it is in the title.
+        let mut long = at(20, &format!("<b>{}", "W".repeat(76)), false);
+        long.item.owner.name = format!("{} Smith", "W".repeat(40));
+        long.item.state = ItemState::WithBackup;
+        let lane_name = "W".repeat(70);
+        let chart = timeline_svg(&[Lane { name: Some(lane_name.as_str()), jobs: &[long.clone(), old] }], now);
+        let svg = &chart[..chart.find("</svg>").unwrap()];
+        for line in svg.split("</text>") {
+            let words = line.rsplit('>').next().unwrap().replace("&lt;", "<").replace("&gt;", ">");
+            assert!(words.chars().count() <= TL_LINE_MAX_CHARS, "{} characters: {words}", words.chars().count());
+        }
+        assert!(chart.contains("&lt;b&gt;") && !chart.contains("<b>") && chart.contains("… · with backup · "), "{chart}");
+        assert!(chart.contains(&format!("<title>&lt;b&gt;{}: {} Smith, backup ", "W".repeat(76), "W".repeat(40))), "{chart}");
+        assert!(chart.contains("class=\"bar waiting\""), "{chart}");
 
         // The milestone is a job like any other: the sweep moves it to the backup when its date
         // passes in silence, and then to the committee's leads.
