@@ -404,7 +404,7 @@ It adds about 770 lines across 20 files, and changes no component of his.
 **Not done: the data layer is not replaced.** His organizer studio (event authoring, needs, partners, budgets, social drafts) and admin area still read his own database, so they are **off** in hub mode. Leads use the hub's own pages or an assistant for that work. Porting those screens onto the contract is the rest of this slice, and it is the larger part: about sixty files call his database directly. It should follow the simplified UI the leads asked for, not reproduce every screen.
 
 **Still open, and not ours alone:**
-- **The license.** The volunteer said he'll add an open-source license (dp suggested MIT or Apache 2.0). Nothing of his is copied before it is in his repository.
+- **The license: done.** The volunteer's repository has carried an MIT license since 2026-12-07. The fork (§6) was made after that; nothing of his was copied before it.
 - **Attribution, and his role in the fork.** Between dp and the volunteer.
 
 ## 7. Not in this slice
