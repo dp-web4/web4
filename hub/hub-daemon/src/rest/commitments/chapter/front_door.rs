@@ -435,6 +435,20 @@ pub(crate) fn event_controls(state: &HubState, book: &ContactBook, file: &FrontF
     let count = |kind: BroadcastKind| audience(state, book, prefs, kind_of(kind), &e.committee_id).len();
     let tell = |kind: BroadcastKind, what: &str| -> String {
         if sent(kind) {
+            // An edit after sending stops the rest of the deliveries (broadcast_notices). Say so:
+            // otherwise a lead who fixes a typo never learns the mail stopped.
+            let shown = match kind {
+                BroadcastKind::Announcement => e.listing.as_ref(),
+                BroadcastKind::Recap => e.recap.as_ref(),
+            }.map(|p| p.sha256.as_str());
+            let stopped = state.chapter.broadcasts.values()
+                .any(|b| b.event_id == e.event_id && b.kind == kind && shown != Some(b.content_sha256.as_str()));
+            if stopped {
+                return format!("<p class=\"ok\">The {what} was sent to the chapter's list.</p>\
+                    <p class=\"muted\">It stopped going out when the details changed. People who already got it have the \
+                    earlier words. Nobody is mailed the new ones: tell people another way, or put the details back as \
+                    they were and it carries on.</p>");
+            }
             return format!("<p class=\"ok\">The {what} was sent to the chapter's list.</p>");
         }
         if !leads_it {
@@ -703,8 +717,13 @@ mod tests {
         // A re-listing after it was sent stops delivery: the new words are nobody's broadcast.
         list_event(&s, &event_id, &moved, &quinn.party_id, AckVia::Link, None).await.expect("re-list");
         assert!(mails(&s).is_empty(), "the changed listing is not mailed under the old confirmation");
+        // The event page tells whoever runs it that the mail stopped.
+        let controls = |s: &RestState| event_controls(&state_of(s), &book, &load_front(&s.paths.root).unwrap(),
+            &load_prefs(&s.paths.root).unwrap(), "tok", &event_id, &pat.party_id);
+        assert!(controls(&s).contains("stopped going out when the details changed"));
         list_event(&s, &event_id, &details(), &quinn.party_id, AckVia::Link, None).await.expect("list as before");
         assert_eq!(mails(&s).len(), 1);
+        assert!(!controls(&s).contains("stopped going out"));
         assert_eq!(header_safe("Hub: a\r\nBcc: x"), "Hub: a  Bcc: x");
         // Sent once.
         assert_eq!(send_broadcast(&s, &event_id, BroadcastKind::Announcement, &pat.party_id, AckVia::MemberAct, None).await
