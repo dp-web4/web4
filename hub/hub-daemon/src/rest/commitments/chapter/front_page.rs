@@ -1377,12 +1377,16 @@ fn mailto(addr: &str, subject: &str) -> String {
     format!("mailto:{addr}?subject={}", q(subject))
 }
 
+/// The way in every chapter has: hear from it. The form is the hub's own (`/join`); nothing is
+/// kept until the address confirms (PRD_CHAPTER_LEADS_ASKS §4.4).
+const JOIN_WAY: &str = "<li><b>Hear from us</b><span>Upcoming events and what happened, by email.</span><a href=\"/join\">Join the list</a></li>";
+
 /// The Get involved flyer.
 fn get_involved(p: &PageContent, luma: Option<&str>) -> String {
     let mut h = String::from("<section class=\"flyer tl\" aria-labelledby=\"gi\"><h2 class=\"label\" id=\"gi\">Get involved</h2><ul class=\"ways\">");
     if p.ways_in.is_empty() {
         let (url, text) = luma.map_or((CHAPTER_PAGE, "Chapter page"), |u| (u, "Follow on Luma"));
-        h.push_str(&format!("<li><b>Come to an event</b><a {}>{text}</a></li></ul></section>", ext(url)));
+        h.push_str(&format!("<li><b>Come to an event</b><a {}>{text}</a></li>{JOIN_WAY}</ul></section>", ext(url)));
         return h;
     }
     for w in &p.ways_in {
@@ -1398,6 +1402,7 @@ fn get_involved(p: &PageContent, luma: Option<&str>) -> String {
         h.push_str(&format!("<li><b>{}</b>{}{action}</li>", esc(&w.title),
             if w.text.is_empty() { String::new() } else { format!("<span>{}</span>", esc(&w.text)) }));
     }
+    h.push_str(JOIN_WAY);
     h.push_str("</ul></section>");
     h
 }

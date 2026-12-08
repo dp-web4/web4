@@ -219,9 +219,24 @@ Each carries `link_digest` as an optional field, like every chapter act. `propos
 - A person who holds an open job must keep at least one channel. The settings page won't turn the last one off until they hand those jobs on, and it says so.
 - `chapter_prefs_changed { party_id, via }` records that a change happened, not what it was.
 
+**As built (slice 7):**
+- The form is the hub's own page, `/join`, linked from every front page's Get involved section; a client uses `POST /app/v1/join`. Both answer the same whatever happened.
+- The limits: one waiting request per address, five per source per hour, and `HUB_CHAPTER_JOINS_PER_DAY` per day (50 unless the host sets it; 0 closes joining).
+  - **The daily cap is also a mail budget.** Each request sends one confirmation mail to an address the requester typed, so the cap is the most mail a stranger can make the chapter's sender send in a day. Lowering it protects the sender's reputation at the cost of turning newcomers away on a busy day.
+  - **A source is counted by address.** Behind a proxy or tunnel, the host names the header that carries it (`HUB_CLIENT_IP_HEADER`); otherwise the hub uses the hop the nearest proxy added. It never uses the hop the visitor wrote.
+- **Joining again adds, never replaces.** A known person who confirms a second join keeps every choice they made; the form's choices are added. Email stays as they set it.
+- **Leaving from a preferences link takes a second page.** That link rides in every message for a long time, and erasing can't be undone.
+- The confirmation link shows a button and changes nothing when opened, so a mail scanner joins nobody. Pressing the button is the first moment anything is stored.
+- Someone the chapter already knows by that address keeps their one entry: they asked for more mail, and nothing else changes.
+- A person's preferences link (`/p/:token`) rides in what they are sent, and is on each chapter person's own page. A citizen leaves from it, which erases them (`chapter_citizen_left`).
+- Someone who never chose hears nothing broadcast: announcements and recaps are off until asked for.
+- A citizen's link opens the contract as a visitor's: they receive, and read what anyone reads.
+- **Channels:** preferences carry email on or off. A person who holds an open job can't turn it off. The carrier now dispatches each row on the channel the hub names, and a row for a channel it has no sender for **fails and is reported as failed**; it is never sent by email instead.
+- **Not built yet:** the Slack, SMS and WhatsApp senders, and confirming an address on those channels. Email is the only channel a person can choose today, and the preferences page says so.
+
 **Channels.**
 - `hub-nudge` gains a channel interface: `send(channel, recipient, message)`, returning delivered, failed or unsupported.
-- **Fix web4#1012 first:** a pass where every send failed must exit non-zero. No new channel is added before that.
+- **Fix web4#1012 first:** a pass where every send failed must exit non-zero. No new channel is added before that. Done in slice 7: a one-shot run ends as a failed unit when a pass could not run, or when every send in the run failed. Some sent and some failed is not a failed run; each failure is already reported to the hub and the next run retries.
 - **Order:** email (built), then Slack by bot token, then SMS and WhatsApp through a provider the operator picks. Each channel's login stays in the carrier, as the SMTP login does.
 - Every send is reported to the hub, as now. The record names the channel, never the address.
 
@@ -263,7 +278,7 @@ This is what any front end builds against. The hub's own pages move onto it too,
 | `POST /app/v1/committees/:id/plan`, `/milestones`, `/needs`, `/needs/:id/{offer,close}` | §4.2 |
 | `POST /app/v1/events/:id/recap`, `/broadcasts` | §4.5 |
 | `POST /app/v1/proposals/:id/{confirm,discard}` | The second hand |
-| `PUT /app/v1/prefs` | §4.4 |
+| `POST /app/v1/prefs` | §4.4 |
 | `POST /app/v1/join` | The join form (no session) |
 
 - **Every write answers one of three ways:**

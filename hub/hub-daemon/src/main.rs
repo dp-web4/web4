@@ -3521,6 +3521,7 @@ mod tests {
             "/app/v1/committees/:id/needs",
             "/app/v1/committees/:id/plan",
             "/app/v1/events",
+            "/app/v1/join",
             "/app/v1/needs/:need_id/close",
             "/g/:token",
             "/h/:token/agent/ask",
@@ -3536,6 +3537,9 @@ mod tests {
             "/h/:token/people/set",
             "/h/:token/plan",
             "/h/:token/todo",
+            // Joining from the front door (PRD_CHAPTER_LEADS_ASKS §4.4): a form, driven end-to-end
+            // through request_join / confirm_join by rest/commitments/chapter/citizens.rs.
+            "/join",
             // Commitments K5c/K5c2: signed envelopes; driven end-to-end by the `me` tests in
             // rest/commitments/me.rs.
             "/me/act",
@@ -3547,6 +3551,8 @@ mod tests {
             "/oauth/authorize/:id/link",
             "/oauth/authorize/:id/mail",
             "/oauth/token",
+            // A person's own preferences form; driven through set_prefs by citizens.rs.
+            "/p/:token",
             "/v1/auth/challenge",
             "/v1/hubs/:hub_id/channel",
             "/v1/hubs/:hub_id/constellation/enroll",

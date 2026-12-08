@@ -1329,6 +1329,27 @@ pub enum HubEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         link_digest: Option<String>,
     },
+    /// Someone joined the chapter from its front page and confirmed their address
+    /// (`PRD_CHAPTER_LEADS_ASKS.md` §4.4). They hold the base role and nothing else: they
+    /// receive what they asked for, and cannot act through the hub. Their name and address are
+    /// in the contact book, off the record; only the opaque id is here.
+    ChapterCitizenJoined {
+        party_id: String,
+        via: crate::commitments::AckVia,
+    },
+    /// A citizen left: they hear nothing more, and their name and address are erased.
+    ChapterCitizenLeft {
+        party_id: String,
+        via: crate::commitments::AckVia,
+    },
+    /// A person changed how, or about what, the chapter reaches them. That it changed is
+    /// recorded; what it changed to is not (it lives in the operator's preferences file).
+    ChapterPrefsChanged {
+        party_id: String,
+        via: crate::commitments::AckVia,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link_digest: Option<String>,
+    },
     /// The operator registered a client: a front end that may sign people in through the hub
     /// and call its contract from a browser (`PRD_CHAPTER_LEADS_ASKS.md` §4.6, §4.7). Naming an
     /// origin widens who can drive the hub from a browser, so it is a recorded act.
@@ -1634,6 +1655,9 @@ impl HubEvent {
         "client_registered",
         "client_revoked",
         "party_credentials_voided",
+        "chapter_citizen_joined",
+        "chapter_citizen_left",
+        "chapter_prefs_changed",
         "chapter_maintainer_appointed",
         "chapter_maintainer_revoked",
         "chapter_page_set",
@@ -1759,6 +1783,9 @@ impl HubEvent {
             Self::ClientRegistered { .. } => "client_registered",
             Self::ClientRevoked { .. } => "client_revoked",
             Self::PartyCredentialsVoided { .. } => "party_credentials_voided",
+            Self::ChapterCitizenJoined { .. } => "chapter_citizen_joined",
+            Self::ChapterCitizenLeft { .. } => "chapter_citizen_left",
+            Self::ChapterPrefsChanged { .. } => "chapter_prefs_changed",
             Self::ChapterMaintainerAppointed { .. } => "chapter_maintainer_appointed",
             Self::ChapterMaintainerRevoked { .. } => "chapter_maintainer_revoked",
             Self::ChapterPageSet { .. } => "chapter_page_set",

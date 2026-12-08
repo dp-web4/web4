@@ -482,6 +482,8 @@ pub struct Chapter {
     pub clients: BTreeMap<String, Client>,
     /// Each person's credential epoch. Absent is zero.
     pub epochs: BTreeMap<String, u64>,
+    /// People who joined from the front page: they receive, and cannot act.
+    pub citizens: std::collections::BTreeSet<String>,
 }
 
 impl Chapter {
@@ -669,6 +671,27 @@ pub fn check(chapter: &Chapter, event: &HubEvent) -> Result<(), Refusal> {
         return Err(Refusal::Invalid("a confirmation names the waiting act it confirms".into()));
     }
     match event {
+        HubEvent::ChapterCitizenJoined { party_id, .. } => {
+            if party_id.is_empty() {
+                return Err(Refusal::Invalid("a joiner has an id".into()));
+            }
+            if chapter.citizens.contains(party_id) {
+                return Err(Refusal::Conflict("they already joined".into()));
+            }
+            Ok(())
+        }
+        HubEvent::ChapterCitizenLeft { party_id, .. } => {
+            if !chapter.citizens.contains(party_id) {
+                return Err(Refusal::Unknown("they aren't on the list".into()));
+            }
+            Ok(())
+        }
+        HubEvent::ChapterPrefsChanged { party_id, .. } => {
+            if party_id.is_empty() {
+                return Err(Refusal::Invalid("a preference change names whose it is".into()));
+            }
+            Ok(())
+        }
         HubEvent::ClientRegistered { client_id, name, redirect_uris, origins, .. } => {
             if client_id.is_empty() {
                 return Err(Refusal::Invalid("a client has an id".into()));
@@ -1005,6 +1028,12 @@ pub fn fold(chapter: &mut Chapter, event: &HubEvent, ts: DateTime<Utc>, index: u
         }
     }
     match event {
+        HubEvent::ChapterCitizenJoined { party_id, .. } => {
+            chapter.citizens.insert(party_id.clone());
+        }
+        HubEvent::ChapterCitizenLeft { party_id, .. } => {
+            chapter.citizens.remove(party_id);
+        }
         HubEvent::ClientRegistered { client_id, name, redirect_uris, origins, .. } => {
             chapter.clients.insert(client_id.clone(), Client {
                 client_id: client_id.clone(), name: name.trim().to_string(), redirect_uris: redirect_uris.clone(),
@@ -1256,6 +1285,9 @@ pub fn rebind(chapter: &mut Chapter, party_id: &str, member: &str) {
         if p.by == party_id {
             p.by = member.to_string();
         }
+    }
+    if chapter.citizens.remove(party_id) {
+        chapter.citizens.insert(member.to_string());
     }
     // A contact who joins keeps their epoch: sessions issued to the contact stay as they were.
     if let Some(e) = chapter.epochs.remove(party_id) {
@@ -1591,6 +1623,22 @@ mod tests {
         assert_eq!((c.epoch("p"), c.epoch("someone-else")), (2, 0));
         rebind(&mut c, "p", "member");
         assert_eq!((c.epoch("member"), c.epoch("p")), (2, 0));
+    }
+
+    #[test]
+    fn a_citizen_joins_once_and_leaves_once() {
+        let mut c = Chapter::default();
+        let join = HubEvent::ChapterCitizenJoined { party_id: "p".into(), via: AckVia::Link };
+        let left = HubEvent::ChapterCitizenLeft { party_id: "p".into(), via: AckVia::Link };
+        assert!(check(&c, &left).is_err());
+        fold(&mut c, &join, Utc::now(), 1);
+        assert!(c.citizens.contains("p") && check(&c, &join).is_err());
+        // Joining gives no committee, so the chapter doesn't count them among its people.
+        assert!(!c.knows("p"));
+        rebind(&mut c, "p", "member");
+        assert!(c.citizens.contains("member") && !c.citizens.contains("p"));
+        fold(&mut c, &HubEvent::ChapterCitizenLeft { party_id: "member".into(), via: AckVia::Link }, Utc::now(), 2);
+        assert!(c.citizens.is_empty());
     }
 
 }

@@ -36,6 +36,8 @@ mod signin;
 pub(crate) use signin::*;
 mod app_writes;
 pub(crate) use app_writes::*;
+mod citizens;
+pub(crate) use citizens::*;
 
 const HOME_LABEL: &[u8] = b"web4-hub chapter home v1\n";
 const HOME_TTL_DAYS: i64 = 45;
@@ -613,6 +615,8 @@ pub(crate) async fn home_page(State(s): State<RestState>, Path(token): Path<Stri
             backups = options(&state, &book, &people, people.iter().map(|p| p.party_id.as_str()).find(|p| *p != me)),
         ));
     }
+    html.push_str(&format!("<p><a href=\"/p/{}\">What the chapter emails you about</a></p>",
+        esc(&mint_prefs(&claim.key, &me, now))));
     html.push_str(&format!("<form method=\"post\" action=\"/h/{}/signout\" class=\"row\"><span class=\"muted\">Signed in to the chapter \
         from another app or site?</span><button>Sign out of every app</button></form>", esc(&claim.token)));
     html.push_str(&format!("<p class=\"muted\">This page is yours: it comes from your own link, so please don't forward it. \
@@ -1454,6 +1458,14 @@ pub(crate) fn due_notices(
     // Someone offered to help with a need: the committee's leads hear once each.
     for (id, lead, subject, body) in offer_notices(state, book) {
         push(id, &lead, subject, body);
+    }
+    // Someone asked to join: one confirmation, to the address they typed. Nothing about them is
+    // in the contact book yet, so these rows carry the address themselves.
+    for row in join_notices(chapter, base, key, now) {
+        let id = row["notice_id"].as_str().unwrap_or_default();
+        if !file.sent.contains(id) && file.failures.get(id).copied().unwrap_or(0) < NOTICE_MAX_ATTEMPTS {
+            out.push(row);
+        }
     }
     out
 }

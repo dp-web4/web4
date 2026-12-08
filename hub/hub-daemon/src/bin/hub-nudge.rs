@@ -126,6 +126,9 @@ struct Nudge {
     /// The movement link in `body` (K4), if the hub minted one. A dry run withholds it.
     #[serde(default)]
     link: Option<String>,
+    /// How this person asked to be reached. Absent is email, as it has always been.
+    #[serde(default)]
+    channel: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -186,6 +189,36 @@ trait Hub {
 #[async_trait::async_trait]
 trait Mailer {
     async fn send(&self, to: &str, subject: &str, body: &str) -> Result<()>;
+}
+
+/// The channel a row with no `channel` goes out on.
+const EMAIL: &str = "email";
+
+/// Send one message on the channel the hub named for it (`PRD_CHAPTER_LEADS_ASKS.md` §4.4).
+///
+/// This is the one place a channel is chosen. Email is the only sender today. A row that names
+/// a channel this carrier has no sender for **fails**, and is reported to the hub as a failed
+/// send like any other: it is never sent by email instead, because the person asked not to be
+/// reached that way.
+async fn deliver(mail: &dyn Mailer, channel: Option<&str>, to: &str, subject: &str, body: &str) -> Result<()> {
+    match channel.unwrap_or(EMAIL) {
+        EMAIL => mail.send(to, subject, body).await,
+        other => bail!("this carrier has no sender for the channel {other:?}"),
+    }
+}
+
+/// Whether a one-shot run should end as a failed unit. It should when a pass could not run, and
+/// when **every** send in the run failed: a carrier whose mailer is broken for everyone must not
+/// end as SUCCESS (web4 issue 1012). Some sent and some failed is not a failed run: each failure
+/// is already reported to the hub, and the next run retries.
+fn one_shot_failure(passes_failed: u32, sent: u32, failed: u32) -> Option<String> {
+    if passes_failed > 0 {
+        return Some(format!("{passes_failed} of 2 passes failed; the warnings above say why"));
+    }
+    if failed > 0 && sent == 0 {
+        return Some(format!("every send in this run failed ({failed} of {failed}); the warnings above say why"));
+    }
+    None
 }
 
 struct HttpHub {
@@ -488,7 +521,7 @@ async fn pass(
                     println!("{}", dry_run_line(address, &n));
                     continue;
                 }
-                let ok = match mail.send(address, &n.subject, &n.body).await {
+                let ok = match deliver(mail, n.channel.as_deref(), address, &n.subject, &n.body).await {
                     Ok(()) => { r.sent += 1; true }
                     Err(e) => {
                         tracing::warn!("send for {} entry {} failed: {e:#}", n.commitment_id, n.about_index);
@@ -542,6 +575,9 @@ struct Notice {
     address: String,
     subject: String,
     body: String,
+    /// How this person asked to be reached. Absent is email.
+    #[serde(default)]
+    channel: Option<String>,
 }
 
 /// Send the chapter notices the hub lists. A hub with no chapter routes answers 404, and that is
@@ -557,7 +593,7 @@ struct Notice {
 /// was lost (but which the hub may have recorded) could count a single failed send several times
 /// and drop the welcome. Left alone, the worst case is one uncounted failure: the hub lists the
 /// notice again and the next pass makes a real second attempt.
-async fn notice_pass(hub: &dyn Hub, mail: &dyn Mailer, state: &mut CarrierState, dry_run: bool) -> Result<u32> {
+async fn notice_pass(hub: &dyn Hub, mail: &dyn Mailer, state: &mut CarrierState, dry_run: bool) -> Result<(u32, u32)> {
     if !dry_run {
         let pending = std::mem::take(&mut state.unreported_notices);
         let mut first_err = None;
@@ -580,16 +616,16 @@ async fn notice_pass(hub: &dyn Hub, mail: &dyn Mailer, state: &mut CarrierState,
                 until they are", state.unreported_notices.len())));
         }
     }
-    let Some(notices) = hub.notices().await? else { return Ok(0) };
-    let mut sent = 0;
+    let Some(notices) = hub.notices().await? else { return Ok((0, 0)) };
+    let (mut sent, mut failed) = (0, 0);
     for n in notices {
         if dry_run {
             println!("would send notice {} to {}: {}", n.notice_id, n.address, n.subject);
             continue;
         }
-        let ok = match mail.send(&n.address, &n.subject, &n.body).await {
+        let ok = match deliver(mail, n.channel.as_deref(), &n.address, &n.subject, &n.body).await {
             Ok(()) => { sent += 1; true }
-            Err(e) => { tracing::warn!("notice {} failed: {e:#}", n.notice_id); false }
+            Err(e) => { failed += 1; tracing::warn!("notice {} failed: {e:#}", n.notice_id); false }
         };
         if let Err(e) = hub.notice_sent(&n.notice_id, ok).await {
             if !ok {
@@ -603,7 +639,7 @@ async fn notice_pass(hub: &dyn Hub, mail: &dyn Mailer, state: &mut CarrierState,
                 re-reported before the next notice is sent", n.notice_id)));
         }
     }
-    Ok(sent)
+    Ok((sent, failed))
 }
 
 #[tokio::main]
@@ -623,15 +659,23 @@ async fn main() -> Result<()> {
     let alert_after = chrono::Duration::hours(i64::from(cfg.locked_alert_hours));
     loop {
         let mut state = CarrierState::load(&cfg.state_file)?;
-        let mut failed = 0;
+        let (mut passes_failed, mut sent, mut failed) = (0, 0, 0);
         match pass(&hub, &mail, &cfg.operator_address, alert_after, &mut state, Utc::now(), args.dry_run).await {
-            Ok(r) => tracing::info!(?r, "nudge pass"),
-            Err(e) => { failed += 1; tracing::warn!("nudge pass failed: {e:#}") }
+            Ok(r) => {
+                sent += r.sent;
+                failed += r.failed;
+                tracing::info!(?r, "nudge pass")
+            }
+            Err(e) => { passes_failed += 1; tracing::warn!("nudge pass failed: {e:#}") }
         }
         match notice_pass(&hub, &mail, &mut state, args.dry_run).await {
-            Ok(0) => {}
-            Ok(n) => tracing::info!(sent = n, "chapter notices"),
-            Err(e) => { failed += 1; tracing::warn!("notice pass failed: {e:#}") }
+            Ok((0, 0)) => {}
+            Ok((s, f)) => {
+                sent += s;
+                failed += f;
+                tracing::info!(sent = s, failed = f, "chapter notices")
+            }
+            Err(e) => { passes_failed += 1; tracing::warn!("notice pass failed: {e:#}") }
         }
         if !args.dry_run {
             state.save(&cfg.state_file)?;
@@ -639,9 +683,11 @@ async fn main() -> Result<()> {
         match args.every {
             Some(secs) => tokio::time::sleep(std::time::Duration::from_secs(secs)).await,
             // A one-shot run under a timer: a failed pass is a failed unit, not SUCCESS with
-            // `sent: 0` in the journal.
-            None if failed > 0 => bail!("{failed} of 2 passes failed; the warnings above say why"),
-            None => return Ok(()),
+            // `sent: 0` in the journal. So is a run where every send failed.
+            None => match one_shot_failure(passes_failed, sent, failed) {
+                Some(why) => bail!("{why}"),
+                None => return Ok(()),
+            },
         }
     }
 }
@@ -734,6 +780,7 @@ mod tests {
             commitment_id: "c".into(), about_index: 7, party: Party { party_id: party.into() },
             address: address.map(Into::into), held: held.map(Into::into),
             subject: "Venue AV: you're the backup".into(), body: "Alex owns Venue AV.".into(), link: None,
+            channel: None,
         }
     }
 
@@ -940,7 +987,7 @@ mod tests {
     }
 
     fn notice(id: &str, address: &str) -> Notice {
-        Notice { notice_id: id.into(), address: address.into(), subject: "Welcome to the chapter".into(),
+        Notice { channel: None, notice_id: id.into(), address: address.into(), subject: "Welcome to the chapter".into(),
             body: "Your page: https://hub.example.org/p/x".into() }
     }
 
@@ -978,7 +1025,7 @@ mod tests {
         assert_eq!(mail.sent.lock().unwrap().len(), 1);
         // Back: the old report lands first, and only the notice nobody has had goes out.
         hub.broken.store(false, std::sync::atomic::Ordering::SeqCst);
-        assert_eq!(notice_pass(&hub, &mail, &mut state, false).await.unwrap(), 1);
+        assert_eq!(notice_pass(&hub, &mail, &mut state, false).await.unwrap().0, 1);
         let to: Vec<String> = mail.sent.lock().unwrap().iter().map(|(t, _)| t.clone()).collect();
         assert_eq!(to, vec!["n@example.org", "y@example.org"]);
         assert!(state.unreported_notices.is_empty());
@@ -1019,8 +1066,8 @@ mod tests {
         assert!(state.unreported_notices.is_empty(), "a failed-send report is never kept for replay");
         // Passes 2 and 3 replay nothing, so the hub still counts one failure and still lists the
         // welcome; pass 2 makes a real second attempt, which delivers.
-        assert_eq!(notice_pass(&hub, &mail, &mut state, false).await.unwrap(), 1);
-        assert_eq!(notice_pass(&hub, &mail, &mut state, false).await.unwrap(), 0, "delivered and recorded: not sent again");
+        assert_eq!(notice_pass(&hub, &mail, &mut state, false).await.unwrap().0, 1);
+        assert_eq!(notice_pass(&hub, &mail, &mut state, false).await.unwrap().0, 0, "delivered and recorded: not sent again");
         assert_eq!(hub.notice_failures.lock().unwrap().get("welcome.natalie").copied(), Some(1),
             "one real failure, counted once");
         assert_eq!(*mail.attempts.lock().unwrap(),
@@ -1037,7 +1084,7 @@ mod tests {
             NoticeReport { notice_id: "welcome.yemaya".into(), ok: false },
             NoticeReport { notice_id: "welcome.natalie".into(), ok: true },
         ], ..Default::default() };
-        assert_eq!(notice_pass(&hub, &mail, &mut state, false).await.unwrap(), 0);
+        assert_eq!(notice_pass(&hub, &mail, &mut state, false).await.unwrap().0, 0);
         assert!(state.unreported_notices.is_empty());
         assert_eq!(hub.notice_reports.lock().unwrap().clone(), vec![("welcome.natalie".to_string(), true)]);
         assert!(hub.notice_failures.lock().unwrap().is_empty());
@@ -1120,8 +1167,49 @@ mod tests {
         let mut state = CarrierState::default();
         let hub = http_hub(&base, Some("s3cret"));
         assert!(matches!(hub.nudges().await, HubAnswer::Nudges(ref v) if v.is_empty()));
-        assert_eq!(notice_pass(&hub, &mail, &mut state, false).await.unwrap(), 1);
+        assert_eq!(notice_pass(&hub, &mail, &mut state, false).await.unwrap().0, 1);
         assert_eq!(mail.sent.lock().unwrap()[0].0, "n@example.org");
         assert_eq!(seen.lock().unwrap().clone(), vec![serde_json::json!({ "notice_id": "welcome.natalie", "ok": true })]);
     }
+    #[test]
+    fn a_one_shot_run_where_every_send_failed_is_a_failed_unit() {
+        // Issue 1012: a mailer broken for everyone used to end as SUCCESS.
+        assert!(one_shot_failure(0, 0, 3).is_some_and(|w| w.contains("every send")));
+        assert!(one_shot_failure(0, 0, 1).is_some());
+        // Nothing to send, or everything sent: fine.
+        assert_eq!(one_shot_failure(0, 0, 0), None);
+        assert_eq!(one_shot_failure(0, 4, 0), None);
+        // Some sent, some failed: each failure is reported to the hub and the next run retries.
+        assert_eq!(one_shot_failure(0, 2, 1), None);
+        // A pass that could not run at all fails the unit whatever was sent.
+        assert!(one_shot_failure(1, 5, 0).is_some_and(|w| w.contains("passes failed")));
+    }
+
+    #[tokio::test]
+    async fn a_pass_whose_mailer_fails_for_everyone_counts_only_failures() {
+        let hub = FakeHub::new(HubAnswer::Nudges(vec![nudge("p1", Some("a@example.org"), None)]));
+        let mail = FakeMail { sent: Mutex::new(vec![]), fail_to: Some("a@example.org".into()) };
+        let mut state = CarrierState::default();
+        let r = run(&hub, &mail, &mut state, 0).await;
+        assert_eq!((r.sent, r.failed), (0, 1));
+        assert!(one_shot_failure(0, r.sent, r.failed).is_some(), "that run must not end as SUCCESS");
+    }
+
+    #[tokio::test]
+    async fn a_row_on_a_channel_with_no_sender_fails_and_is_never_sent_by_email_instead() {
+        let mail = FakeMail { sent: Mutex::new(vec![]), fail_to: None };
+        assert!(deliver(&mail, None, "a@example.org", "s", "b").await.is_ok());
+        assert!(deliver(&mail, Some("email"), "a@example.org", "s", "b").await.is_ok());
+        let err = deliver(&mail, Some("slack"), "U123", "s", "b").await.unwrap_err();
+        assert!(err.to_string().contains("no sender for the channel"));
+        assert_eq!(mail.sent.lock().unwrap().len(), 2, "the slack row went nowhere");
+
+        let mut row = nudge("p1", Some("U123"), None);
+        row.channel = Some("slack".into());
+        let hub = FakeHub::new(HubAnswer::Nudges(vec![row]));
+        let mut state = CarrierState::default();
+        let r = run(&hub, &mail, &mut state, 0).await;
+        assert_eq!((r.sent, r.failed), (0, 1), "counted as a failed send, and reported as one");
+    }
+
 }

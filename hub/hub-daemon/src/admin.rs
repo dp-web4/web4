@@ -1463,6 +1463,15 @@ fn event_summary(event: &HubEvent) -> String {
             "✔ need <code>{}</code> closed: {}", html_escape(need_id),
             if *outcome == hub_lib::chapter::NeedOutcome::Filled { "filled" } else { "withdrawn" },
         ),
+        HubEvent::ChapterCitizenJoined { party_id, .. } => format!(
+            "📬 <code>{}</code> joined from the front page", html_escape(party_id),
+        ),
+        HubEvent::ChapterCitizenLeft { party_id, .. } => format!(
+            "📭 <code>{}</code> left the list; their details are erased", html_escape(party_id),
+        ),
+        HubEvent::ChapterPrefsChanged { party_id, .. } => format!(
+            "⚙ <code>{}</code> changed how the chapter reaches them", html_escape(party_id),
+        ),
         HubEvent::ClientRegistered { client_id, name, redirect_uris, origins, .. } => format!(
             "🔌 client “{}” <code>{}</code> registered: {} redirect address(es), {} origin(s)",
             html_escape(name), html_escape(client_id), redirect_uris.len(), origins.len(),

@@ -2626,6 +2626,13 @@ pub fn router(state: RestState) -> Router {
         .route("/app/v1/needs/:need_id/close", post(commitments::app_need_close))
         .route("/app/v1/proposals/:proposal_id/:what", post(commitments::app_proposal_act))
         .route("/app/v1/me/signout", post(commitments::app_signout))
+        .route("/app/v1/prefs", get(commitments::app_prefs_get).post(commitments::app_prefs_set))
+        .route("/app/v1/join", post(commitments::app_join))
+        // Joining from the front door, and a person's own preferences (PRD_CHAPTER_LEADS_ASKS §4.4).
+        .route("/join", get(commitments::join_page).post(commitments::join_post))
+        .route("/join/confirm/:token", get(commitments::join_confirm_page).post(commitments::join_confirm))
+        .route("/p/:token", get(commitments::prefs_page).post(commitments::prefs_post))
+        .route("/p/:token/leave", get(commitments::prefs_leave_page).post(commitments::prefs_leave))
         .route("/app/v1/events/:event_id", get(commitments::app_event))
         .route("/app/v1/jobs", get(commitments::app_jobs))
         .route("/app/v1/people", get(commitments::app_people))
