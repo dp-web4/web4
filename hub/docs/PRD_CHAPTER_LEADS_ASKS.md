@@ -402,12 +402,13 @@ A chapter volunteer has prototyped a chapter website: a polished public site, ev
 - **Sign-in** goes through the hub's tool (§4.7): code with PKCE, no secret, the session kept in httpOnly cookies. The fork's own accounts are off.
 - **My chapter** reads `GET /app/v1/me` and shows what needs the person, what is theirs and what they back up. Its buttons ask the hub (`POST /app/v1/jobs/:id/:act`) and show its answer.
 - **The whole chapter** reads `GET /app/v1/committees` and `/events`: every committee's goal, milestones and needs, what is late, and each event's progress, with "I can help" asking the hub. **An event's page** reads `GET /app/v1/events/:id`: every item with its owner, backup, date and state. These are the leads' asks A1 and A2, in the second front end.
+- **A lead's tools** on the same page, for a committee the hub says they may edit: set the goal, post and close a need, add a milestone, plan an event, and confirm or discard what waits for a second lead. Each form asks the contract and shows the hub's answer (saved, waiting, or refused with the hub's reason). They work without JavaScript.
 - **Sign out of every app** ends the session at the hub.
 - With the hub's address unset the fork behaves as before; its own tests for the touched areas pass unchanged.
 
-It adds about 1,000 lines across 22 files, and changes no component of his.
+It adds about 1,200 lines across 24 files, and changes no component of his.
 
-**Not done: the data layer is not replaced.** His organizer studio (event authoring, needs, partners, budgets, social drafts) and admin area still read his own database, so they are **off** in hub mode. Leads use the hub's own pages or an assistant for that work. Porting those screens onto the contract is the rest of this slice, and it is the larger part: about sixty files call his database directly. It should follow the simplified UI the leads asked for, not reproduce every screen.
+**Not done: the data layer is not replaced.** His organizer studio (event authoring, needs, partners, budgets, social drafts) and admin area still read his own database, so they are **off** in hub mode. A lead's core work is on the new page above instead. Listing an event publicly, recaps and the broadcast are still done from the hub's own pages; partners, budgets and social drafts have no home on the hub. Porting those screens onto the contract is the rest of this slice, and it is the larger part: about sixty files call his database directly. It should follow the simplified UI the leads asked for, not reproduce every screen.
 
 **Still open, and not ours alone:**
 - **The license: done.** The volunteer's repository has carried an MIT license since 2026-12-07. The fork (§6) was made after that; nothing of his was copied before it.
