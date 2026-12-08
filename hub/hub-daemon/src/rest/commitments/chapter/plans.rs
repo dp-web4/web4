@@ -307,13 +307,13 @@ fn need_rows(token: &str, needs: &[NeedView]) -> String {
     h
 }
 
-fn milestone_rows(key: &[u8; 32], me: &str, jobs: &[JobView], now: DateTime<Utc>) -> String {
+fn milestone_rows(key: &[u8; 32], me: &str, epoch: u64, jobs: &[JobView], now: DateTime<Utc>) -> String {
     if jobs.is_empty() {
         return "<p class=\"muted\">No milestones yet.</p>".to_string();
     }
     let mut h = String::from("<ul class=\"items\">");
     for j in jobs {
-        h.push_str(&event_item_row(key, me, &j.item, now));
+        h.push_str(&event_item_row(key, me, epoch, &j.item, now));
     }
     h.push_str("</ul>");
     h
@@ -365,7 +365,7 @@ pub(crate) async fn committee_page(
     html.push_str("</section>");
 
     html.push_str("<section><h2>Milestones</h2>");
-    html.push_str(&milestone_rows(&claim.key, &me, &people.milestones, now));
+    html.push_str(&milestone_rows(&claim.key, &me, party_epoch(&state, &me), &people.milestones, now));
     if leads_it {
         let everyone = chapter_people(&state);
         html.push_str(&format!(
@@ -399,7 +399,7 @@ pub(crate) async fn committee_page(
     if !people.late.is_empty() {
         html.push_str("<section><h2>Late</h2><ul class=\"items\">");
         for j in &people.late {
-            html.push_str(&event_item_row(&claim.key, &me, &j.item, now));
+            html.push_str(&event_item_row(&claim.key, &me, party_epoch(&state, &me), &j.item, now));
         }
         html.push_str("</ul></section>");
     }
@@ -439,7 +439,7 @@ pub(crate) async fn team_page(State(s): State<RestState>, Path(token): Path<Stri
             .filter(|j| j.item.target_at.map_or(true, |d| d <= horizon)).cloned().collect();
         if !soon.is_empty() {
             html.push_str("<h3>Coming up</h3>");
-            html.push_str(&milestone_rows(&claim.key, &me, &soon, now));
+            html.push_str(&milestone_rows(&claim.key, &me, party_epoch(&state, &me), &soon, now));
         }
         if !v.needs.is_empty() {
             html.push_str("<h3>Needs</h3>");
