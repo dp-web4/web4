@@ -201,6 +201,7 @@ async fn open_commitment(s: &RestState, body: OpenBody) -> Result<serde_json::Va
         recorded_by,
         basis,
         group: None,
+        target_at: None,
     }).await?;
     Ok(serde_json::json!({ "opened": true, "commitment_id": commitment_id, "entry_index": entry_index }))
 }
@@ -626,8 +627,8 @@ pub(crate) fn due_nudges(
             };
             let (subject, mut body) = chapter_nudge_message(state, c, &t, &name)
                 .unwrap_or_else(|| c.nudge_message(&t, &name));
-            let link = links.map(|m| format!("{}/c/{}", m.base, mint_link(m.key, &c.commitment_id, &t.party.party_id,
-                now + chrono::Duration::days(LINK_TTL_DAYS))));
+            let link = links.map(|m| format!("{}/c/{}", m.base, mint_link_at(m.key, &c.commitment_id, &t.party.party_id,
+                party_epoch(state, &t.party.party_id), now + chrono::Duration::days(LINK_TTL_DAYS))));
             if let Some(link) = &link {
                 if state.chapter.request_of_commitment(&c.commitment_id).is_some() {
                     body.push_str(&format!("\n\nRead it and answer: {link}"));
@@ -759,6 +760,10 @@ async fn record_delivery(s: &RestState, body: DeliveredBody) -> Result<serde_jso
 pub(crate) const LINK_TTL_DAYS: i64 = 30;
 /// Domain separation: this key MACs nothing else, but the label says what a MAC is for.
 const LINK_MAC_LABEL: &[u8] = b"web4-hub commitment link v1\n";
+/// A job link minted after its person signed out everywhere: it also names their epoch.
+const LINK_EPOCH_LABEL: &[u8] = b"web4-hub commitment link v2\n";
+#[cfg(test)]
+pub(crate) const LINK_EPOCH_LABEL_FOR_TESTS: &[u8] = LINK_EPOCH_LABEL;
 const LINK_MAC_LEN: usize = 16;
 
 fn link_key_path(root: &std::path::Path) -> std::path::PathBuf {
@@ -847,14 +852,64 @@ pub(crate) fn read_token(label: &[u8], key: &[u8; 32], token: &str, n: usize, no
     Ok((parts.into_iter().map(str::to_string).collect(), token_digest(token)))
 }
 
+/// A person's credential epoch, read as who they are now: the number of times they have signed
+/// out everywhere. A contact who joined keeps the contact's epoch, so read both and take the later.
+pub(crate) fn party_epoch(state: &HubState, party_id: &str) -> u64 {
+    state.chapter.epoch(&state.invites.canonical_id(party_id)).max(state.chapter.epoch(party_id))
+}
+
+/// Mint a token that is good only in one of its person's epochs (`PRD_CHAPTER_LEADS_ASKS.md`
+/// §4.7), so signing out everywhere ends it. Epoch 0 keeps the token's original form under `v1`:
+/// a person who has never signed out everywhere has exactly the links they always had. A later
+/// epoch is one more field, under `v2`, so it is under the MAC.
+pub(crate) fn mint_token_at(v1: &[u8], v2: &[u8], key: &[u8; 32], fields: &[&str], epoch: u64, expires: DateTime<Utc>) -> String {
+    if epoch == 0 {
+        mint_token(v1, key, fields, expires)
+    } else {
+        let epoch = epoch.to_string();
+        let mut all: Vec<&str> = fields.to_vec();
+        all.push(&epoch);
+        mint_token(v2, key, &all, expires)
+    }
+}
+
+/// Read a token minted by [`mint_token_at`]: its `n` fields, its digest and the epoch it was
+/// minted in. The caller compares the epoch with the person's current one.
+pub(crate) fn read_token_at(v1: &[u8], v2: &[u8], key: &[u8; 32], token: &str, n: usize, now: DateTime<Utc>)
+    -> Result<(Vec<String>, String, u64), LinkError>
+{
+    match read_token(v1, key, token, n, now) {
+        Ok((fields, digest)) => Ok((fields, digest, 0)),
+        Err(LinkError::Expired) => Err(LinkError::Expired),
+        Err(LinkError::Invalid) => {
+            let (mut fields, digest) = read_token(v2, key, token, n + 1, now)?;
+            let epoch: u64 = fields.pop().expect("n + 1 fields").parse().map_err(|_| LinkError::Invalid)?;
+            // Epoch 0 has one spelling, the original one.
+            if epoch == 0 {
+                return Err(LinkError::Invalid);
+            }
+            Ok((fields, digest, epoch))
+        }
+    }
+}
+
 /// What the ledger records in place of a token: the first 128 bits of its SHA-256, in hex.
 pub(crate) fn token_digest(token: &str) -> String {
     use sha2::Digest;
     hex::encode(sha2::Sha256::digest(token.as_bytes()))[..commitments::LINK_DIGEST_LEN].to_string()
 }
 
+/// A job link for someone who has never signed out everywhere (epoch 0), in the link's original
+/// form. Tests only: a handler mints in the person's current epoch ([`mint_link_at`]).
+#[cfg(test)]
 pub(crate) fn mint_link(key: &[u8; 32], commitment_id: &str, party_id: &str, expires: DateTime<Utc>) -> String {
-    mint_token(LINK_MAC_LABEL, key, &[commitment_id, party_id], expires)
+    mint_link_at(key, commitment_id, party_id, 0, expires)
+}
+
+/// A job link in its person's current epoch ([`party_epoch`]). Signing out everywhere ends it,
+/// so a job link mailed before then can't open the job or the chapter page it links to.
+pub(crate) fn mint_link_at(key: &[u8; 32], commitment_id: &str, party_id: &str, epoch: u64, expires: DateTime<Utc>) -> String {
+    mint_token_at(LINK_MAC_LABEL, LINK_EPOCH_LABEL, key, &[commitment_id, party_id], epoch, expires)
 }
 
 /// What a verified link says, and the digest the ledger records in place of the token.
@@ -863,6 +918,8 @@ pub(crate) struct LinkClaim {
     pub commitment_id: String,
     pub party_id: String,
     pub digest: String,
+    /// The epoch the link was minted in. [`verified_link`] holds it to the person's current one.
+    pub epoch: u64,
 }
 
 /// The claim with its party read as who they are now (K5b2): a link mailed to a contact keeps
@@ -880,10 +937,10 @@ pub(crate) enum LinkError {
 }
 
 pub(crate) fn read_link(key: &[u8; 32], token: &str, now: DateTime<Utc>) -> Result<LinkClaim, LinkError> {
-    let (mut fields, digest) = read_token(LINK_MAC_LABEL, key, token, 2, now)?;
+    let (mut fields, digest, epoch) = read_token_at(LINK_MAC_LABEL, LINK_EPOCH_LABEL, key, token, 2, now)?;
     let party_id = fields.pop().expect("two fields");
     let commitment_id = fields.pop().expect("two fields");
-    Ok(LinkClaim { commitment_id, party_id, digest })
+    Ok(LinkClaim { commitment_id, party_id, digest, epoch })
 }
 
 /// Where links point: `HUB_PUBLIC_BASE_URL`, the origin people reach the hub at. Unset, nudges
@@ -1109,8 +1166,9 @@ fn link_error_page(e: LinkError) -> axum::response::Response {
     }
 }
 
-/// The key and the claim, or the page to answer with instead.
-fn verified_link(s: &RestState, token: &str) -> Result<LinkClaim, axum::response::Response> {
+/// The key and the claim, or the page to answer with instead. A link minted before its person
+/// last signed out everywhere reads as expired: it was theirs, and it is over.
+async fn verified_link(s: &RestState, token: &str) -> Result<LinkClaim, axum::response::Response> {
     let key = match read_link_key(&s.paths.root) {
         Ok(Some(key)) => key,
         Ok(None) => return Err(link_error_page(LinkError::Invalid)),
@@ -1120,7 +1178,12 @@ fn verified_link(s: &RestState, token: &str) -> Result<LinkClaim, axum::response
                 "<h1>Something went wrong</h1><p>Please try again later.</p>"));
         }
     };
-    read_link(&key, token, Utc::now()).map_err(link_error_page)
+    let claim = read_link(&key, token, Utc::now()).map_err(link_error_page)?;
+    let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
+    if claim.epoch != party_epoch(&state, &claim.party_id) {
+        return Err(link_error_page(LinkError::Expired));
+    }
+    Ok(claim)
 }
 
 /// `GET /c/:token` — the page a nudge links to: the job, where it stands, and the answers open
@@ -1128,14 +1191,14 @@ fn verified_link(s: &RestState, token: &str) -> Result<LinkClaim, axum::response
 ///
 /// surface: commitment_link_page   act: none (a read of one commitment by one of its parties)
 /// S: low/reversible [construct: no write; names shown are the ones the nudge already carried]
-/// R: pass [construct: read_link, an HMAC over (commitment, party, expiry)]   W: n/a (read)
+/// R: pass [construct: verified_link, an HMAC over (commitment, party, epoch, expiry), the epoch the person's current one]   W: n/a (read)
 /// O: n/a   A: n/a (read)   V: n/a
 /// verdict: PASS
 pub(super) async fn link_page(
     State(s): State<RestState>,
     Path(token): Path<String>,
 ) -> axum::response::Response {
-    let claim = match verified_link(&s, &token) {
+    let claim = match verified_link(&s, &token).await {
         Ok(claim) => claim,
         Err(page) => return page,
     };
@@ -1201,7 +1264,7 @@ pub(super) async fn link_page(
     if state.chapter.knows(&claim.party_id) {
         if let Ok(Some(key)) = read_link_key(&s.paths.root) {
             html.push_str(&format!("<p><a href=\"/h/{}\">Your chapter page</a></p>",
-                esc(&mint_home_at(&key, &claim.party_id, state.chapter.epoch(&state.invites.canonical_id(&claim.party_id)), Utc::now()))));
+                esc(&mint_home_at(&key, &claim.party_id, party_epoch(&state, &claim.party_id), Utc::now()))));
         }
     }
     link_page_response(StatusCode::OK, &title, &html)
@@ -1213,7 +1276,7 @@ pub(super) async fn link_page(
 /// surface: commitment_link_act   act: record movement, an acknowledgement or done, as a named party
 /// S: low/reversible for movement; med for acknowledge and done [construct: acknowledge decides
 ///    whether a later miss can carry a delta (§5.1); done ends the commitment]
-/// R: weak (possession of the link) [construct: read_link, HMAC over commitment + party + expiry]
+/// R: weak (possession of the link) [construct: verified_link, HMAC over commitment + party + epoch + expiry, the epoch the person's current one]
 /// W: escalate-for-ack [construct: the link binds one commitment and one party, expires, and acknowledges once (link_acks)]
 /// O: pass [construct: read_link, then act_by_link re-derives role and offered answers under COMMITMENT_LOCK before checked_witness]
 /// A: pass [construct: every entry carries via=link and the token's digest]
@@ -1223,7 +1286,7 @@ pub(super) async fn link_act(
     State(s): State<RestState>,
     Path((token, act)): Path<(String, String)>,
 ) -> axum::response::Response {
-    let claim = match verified_link(&s, &token) {
+    let claim = match verified_link(&s, &token).await {
         Ok(claim) => claim,
         Err(page) => return page,
     };

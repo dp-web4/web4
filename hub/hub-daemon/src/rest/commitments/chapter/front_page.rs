@@ -39,6 +39,8 @@ mod page_agent;
 pub(crate) use page_agent::*;
 
 const MAINTAINER_LABEL: &[u8] = b"web4-hub chapter maintainer v1\n";
+/// A maintainer link minted after its lead signed out everywhere: it also names their epoch.
+const MAINTAINER_EPOCH_LABEL: &[u8] = b"web4-hub chapter maintainer v2\n";
 const MAINTAINER_TTL_DAYS: i64 = 30;
 /// The R6 role a chapter lead acts in from their own page.
 pub(crate) const ROLE_CHAPTER_LEAD: &str = "chapter_lead";
@@ -480,13 +482,22 @@ fn require_chapter_lead(state: &HubState, me: &str) -> Result<(), ApiError> {
 // Appointing and stopping a page maintainer
 // ---------------------------------------------------------------------------------------------
 
+/// A maintainer link for a lead who has never signed out everywhere (epoch 0). Tests only.
+#[cfg(test)]
 fn mint_maintainer(key: &[u8; 32], maintainer_id: &str, expires: DateTime<Utc>) -> String {
-    mint_token(MAINTAINER_LABEL, key, &[maintainer_id], expires)
+    mint_maintainer_at(key, maintainer_id, 0, expires)
 }
 
-/// The link an assistant acts through. Deterministic, so its lead can see it again.
-pub(crate) fn maintainer_url(base: &str, key: &[u8; 32], m: &Maintainer) -> String {
-    format!("{base}/a/{}", mint_maintainer(key, &m.maintainer_id, m.expires_at))
+/// A maintainer link in its appointing lead's epoch: the assistant acts in their name, so their
+/// signing out everywhere ends it, as it ends their own assistant's link.
+fn mint_maintainer_at(key: &[u8; 32], maintainer_id: &str, epoch: u64, expires: DateTime<Utc>) -> String {
+    mint_token_at(MAINTAINER_LABEL, MAINTAINER_EPOCH_LABEL, key, &[maintainer_id], epoch, expires)
+}
+
+/// The link an assistant acts through. Deterministic within the lead's epoch, so they can see it
+/// again; after they sign out everywhere it is a new link, and the old one is over.
+pub(crate) fn maintainer_url(state: &HubState, base: &str, key: &[u8; 32], m: &Maintainer) -> String {
+    format!("{base}/a/{}", mint_maintainer_at(key, &m.maintainer_id, party_epoch(state, &m.appointed_by), m.expires_at))
 }
 
 /// A chapter lead appoints their own assistant as page maintainer. The caller holds
@@ -534,14 +545,20 @@ fn json_refusal(status: StatusCode, msg: &str) -> ApiError {
 fn verified_maintainer(s: &RestState, state: &HubState, token: &str) -> Result<MaintainerClaim, ApiError> {
     let key = read_link_key(&s.paths.root).map_err(ApiError::internal)?
         .ok_or_else(|| json_refusal(StatusCode::NOT_FOUND, "this link doesn't work"))?;
-    let (mut fields, digest) = read_token(MAINTAINER_LABEL, &key, token, 1, Utc::now()).map_err(|e| match e {
+    let refusal = |e| match e {
         LinkError::Invalid => json_refusal(StatusCode::NOT_FOUND, "this link doesn't work"),
         LinkError::Expired => json_refusal(StatusCode::GONE,
             "this link has expired: ask the co-lead who appointed you for a new one"),
-    })?;
+    };
+    let (mut fields, digest, epoch) = read_token_at(MAINTAINER_LABEL, MAINTAINER_EPOCH_LABEL, &key, token, 1, Utc::now())
+        .map_err(refusal)?;
     let id = fields.pop().expect("one field");
     let m = state.chapter.live_maintainer(&id).cloned()
         .ok_or_else(|| json_refusal(StatusCode::FORBIDDEN, "a co-lead stopped this assistant: this link no longer acts"))?;
+    // A link from before its lead last signed out everywhere reads as expired.
+    if epoch != party_epoch(state, &m.appointed_by) {
+        return Err(refusal(LinkError::Expired));
+    }
     // The chapter's own assistant acts only through the jobs the hub hands its runner, never
     // through a maintainer link.
     if m.role != PAGE_MAINTAINER {
@@ -579,7 +596,7 @@ async fn law_line(s: &RestState, claim: &MaintainerClaim, part: PagePart) -> Str
 /// `GET /a/:token` — the role packet: everything an assistant needs to keep the page, in one read.
 ///
 /// surface: chapter_maintainer_packet   act: none (a read)
-/// S: low [no write]   R: pass [HMAC over maintainer + expiry; live, unrevoked, its lead still leads]
+/// S: low [no write]   R: pass [HMAC over maintainer + epoch + expiry, the epoch its lead's current one; live, unrevoked, its lead still leads]
 /// W: n/a   O: n/a   A: n/a   V: n/a — discloses only what the front page and brief already say,
 ///    committee names and purposes, and the appointing lead's first name.
 /// verdict: PASS
@@ -733,7 +750,7 @@ pub(crate) async fn maintainer_page_get(State(s): State<RestState>, Path(token):
 ///
 /// surface: chapter_maintainer_page   act: chapter_page_set (part page)
 /// S: low/reversible [public content; any chapter lead undoes it; versions kept by digest]
-/// R: pass [maintainer link: HMAC + live appointment + its lead still a chapter lead, re-read under
+/// R: pass [maintainer link: HMAC + its lead's current epoch + live appointment + its lead still a chapter lead, re-read under
 ///    COMMITMENT_LOCK]
 /// W: pass [the ledger names the answerable lead, `via: maintainer`, and the maintainer id]
 /// O: pass [the law decides before anything is stored; deny stores nothing]
@@ -854,7 +871,7 @@ pub(crate) async fn front_page_section(s: &RestState, state: &HubState, book: &C
         let mine = state.invites.canonical_id(&m.appointed_by) == me && m.role == PAGE_MAINTAINER;
         let link = if mine {
             link_base().map(|b| format!("<details><summary>Its link</summary><pre>{}</pre></details>",
-                esc(&maintainer_url(&b, key, m)))).unwrap_or_default()
+                esc(&maintainer_url(state, &b, key, m)))).unwrap_or_default()
         } else { String::new() };
         html.push_str(&format!("<form method=\"post\" action=\"/h/{tok}/maintainers/{}/stop\" class=\"row\">\
             <span>{} <span class=\"muted\">({}'s, until {})</span></span><button class=\"secondary\">Stop it</button></form>{}",
@@ -916,7 +933,7 @@ pub(crate) async fn home_maintainer_add(
         let Some(base) = link_base() else {
             return Ok("<h1>Appointed</h1><p>The hub has no public address yet, so there's no link to give. Ask the operator to set it.</p>".into());
         };
-        let url = maintainer_url(&base, &key, &m);
+        let url = maintainer_url(&state, &base, &key, &m);
         Ok(format!("<h1>{} keeps the front page now</h1>\
             <p>Copy this into a conversation with {}. It's a private link: whoever has it can change the page in your name, \
             so give it only to your own assistant. It works for {} days, and any co-lead can stop it sooner.</p>\
@@ -1673,6 +1690,40 @@ mod tests {
     async fn a_hub_without_a_chapter_keeps_its_own_page() {
         let (_dir, s) = fresh_rest_state(None).await;
         assert!(chapter_front_page(&s).await.is_none());
+    }
+
+    /// Audit SEC-02: the page-maintainer link acts in its lead's name, so their signing out
+    /// everywhere ends it; the link their page shows after is a new one, and works.
+    #[tokio::test]
+    async fn signing_out_everywhere_ends_the_maintainer_link_the_lead_handed_out() {
+        let (_dir, s, nat, yem, _aug) = chapter(None).await;
+        let (id, yem_id, key) = {
+            let _serial = COMMITMENT_LOCK.lock().await;
+            (appoint_maintainer(&s, &nat.party_id, "Claude", Some("d".repeat(32))).await.expect("appoint"),
+             appoint_maintainer(&s, &yem.party_id, "Claude", Some("d".repeat(32))).await.expect("appoint"),
+             link_key_or_create(&s.paths.root).unwrap())
+        };
+        let state = state_of(&s);
+        let token = |state: &HubState, id: &str| maintainer_url(state, "https://x", &key, &state.chapter.maintainers[id])
+            .rsplit('/').next().unwrap().to_string();
+        let (old, yem_old) = (token(&state, &id), token(&state, &yem_id));
+        assert_eq!(old, mint_maintainer(&key, &id, state.chapter.maintainers[&id].expires_at), "epoch 0 keeps the original form");
+        assert!(verified_maintainer(&s, &state, &old).is_ok());
+
+        { let _serial = COMMITMENT_LOCK.lock().await; void_credentials(&s, &nat.party_id, AckVia::Link, None).await.expect("void"); }
+        let state = state_of(&s);
+        // Natalie's old link reads as expired, like any expired maintainer link.
+        let refused = verified_maintainer(&s, &state, &old).err().expect("refused");
+        assert_eq!(refused.status, StatusCode::GONE, "{}", refused.message);
+        // Yemaya's assistant is hers, and she didn't sign out.
+        assert!(verified_maintainer(&s, &state, &yem_old).is_ok());
+        // The link Natalie's page shows now is a new one, and it acts.
+        let fresh = token(&state, &id);
+        assert_ne!(fresh, old);
+        assert!(verified_maintainer(&s, &state, &fresh).is_ok());
+        // The epoch is under the MAC.
+        assert_eq!(verified_maintainer(&s, &state, &fresh.replacen(".1.", ".2.", 1)).err().map(|e| e.status),
+            Some(StatusCode::NOT_FOUND));
     }
 
     #[tokio::test]

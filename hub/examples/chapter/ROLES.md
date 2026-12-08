@@ -30,8 +30,9 @@ sent in their welcome email and refreshed in each notice or nudge.
 - **The link is the login.** Anyone who has it acts as that person. Don't forward it.
 - It **expires after 45 days**. Each new email from the hub carries a fresh one.
 - **A person can end their own links.** "Sign out everywhere" on their chapter page ends every
-  chapter link in their email, every app they signed in to and their assistant's link, and hands
-  them a new link on the spot. Use it when a link was forwarded by mistake.
+  chapter link and job link in their email, every app they signed in to and their assistant's
+  links (a page-maintainer link they handed out included), and hands them a new link on the spot.
+  The "change what you hear about" link in an older email can then only stop the chapter's email. Use it when a link was forwarded by mistake.
 - **To cut someone else off,** a chapter lead removes them from every committee; their page then
   shows "not on a committee", and every action re-checks their role. The host can also void
   *every* link at once (everyone then needs a new email).
