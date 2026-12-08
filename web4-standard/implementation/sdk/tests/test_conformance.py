@@ -645,7 +645,7 @@ class TestR6R7Conformance:
 
 
 # ══════════════════════════════════════════════════════════════════
-#  SOCIETY/ROLE CONFORMANCE (society-roles.json — 9 vectors)
+#  SOCIETY/ROLE CONFORMANCE (society-roles.json — 11 vectors)
 # ══════════════════════════════════════════════════════════════════
 
 
@@ -659,7 +659,7 @@ class TestSocietyRoleConformance:
     # ── soc-001: Solo founder bootstrap ────────────────────────
 
     def test_bootstrap_solo_founder(self) -> None:
-        """soc-001: Solo founder bootstraps society — fills all 8 base-mandatory roles."""
+        """soc-001: Solo founder bootstraps society — fills all 9 base-mandatory roles."""
         vec = self.suite["bootstrap_vectors"][0]
         inp = vec["input"]
         roles = bootstrap_society_roles(inp["founder_lct"])
@@ -722,7 +722,7 @@ class TestSocietyRoleConformance:
     # ── role-001: Base mandatory roles ─────────────────────────
 
     def test_base_mandatory_roles(self) -> None:
-        """role-001: 8 base-mandatory roles per spec — exact set, exact order."""
+        """role-001: 9 base-mandatory roles per spec — exact set, exact order."""
         vec = self.suite["role_vectors"][0]
         exp = vec["expected"]
 
@@ -838,7 +838,7 @@ class TestSocietyRoleConformance:
         """mvs-001: Operational society with single filler fails differentiation check."""
         vec = self.suite["minimum_viable_vectors"][0]
 
-        # Create all 8 base-mandatory roles filled by same entity
+        # Create all 9 base-mandatory roles filled by same entity
         founder = "lct:web4:human:alice"
         roles = bootstrap_society_roles(founder)
 
@@ -870,6 +870,19 @@ class TestSocietyRoleConformance:
         """mvs-003: Society missing ONLY the Maintainer fails validation."""
         vec = self.suite["minimum_viable_vectors"][2]
         assert vec["id"] == "mvs-003"
+        self._check_missing_only(vec)
+
+    # ── mvs-004: Missing only Membership fails validation ──────
+
+    def test_mvs_missing_only_membership(self) -> None:
+        """mvs-004: Society missing ONLY Membership fails validation."""
+        vec = self.suite["minimum_viable_vectors"][3]
+        assert vec["id"] == "mvs-004"
+        self._check_missing_only(vec)
+
+    @staticmethod
+    def _check_missing_only(vec: dict) -> None:
+        """Shared body for the missing-only-one-role cutover falsifiers."""
         missing_role = vec["missing_role"]
 
         roles = [

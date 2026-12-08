@@ -5,6 +5,14 @@ All notable changes to the Web4 Python SDK.
 ## [Unreleased]
 
 ### Changed
+- **BREAKING: 9 base-mandatory roles** — `SocietyRole.MEMBERSHIP` (`"membership"`,
+  `society-roles.md` §2.10, the society's front door: admission, outside relationships, and what
+  the society exposes) added and included in `BASE_MANDATORY_ROLES` (now 9, spec order,
+  Membership last); `bootstrap_society_roles()` returns 9 assignments and
+  `validate_minimum_viable()` reports a missing Membership. `SocietyRole.CITIZEN`'s description is
+  now "Base standing"; `ADMINISTRATOR`'s is lifecycle after admission. Parity with `web4-core`
+  `SocietyRole::base_mandatory()`, pinned by exact-wire tests on both sides and conformance
+  vectors role-001 / mvs-004 (`society-roles.json` 0.3.0).
 - **BREAKING: 8 base-mandatory roles** — `SocietyRole.MAINTAINER` (`"maintainer"`,
   `society-roles.md` §2.8) added and included in `BASE_MANDATORY_ROLES` (now 8, spec order,
   Maintainer last); `bootstrap_society_roles()` returns 8 assignments and

@@ -23,7 +23,7 @@ derived by formula from the rows, not asserted. each one is a gap, a conflict, o
 - **high-stakes rules nothing enforces** (9): disclose-before-first-contact, records-open-to-the-administrator, emergency-cessation, adverse-events-reported, member-executes-contracts, listed-counterparties-only, member-moves-money, repeat-customers-skip-disclosure, data-stays-in-the-aic
 - **machine-checkable rules with no executable binding yet** (2): emergency-cessation, wind-down-may-continue
 - **societies with an unfilled base-mandatory role** (0): none
-- **non-hearth societies that don't declare all 8 base-mandatory role slots** (3): Delaware regulatory sandbox (L0), Example Parts AIC (L1, fictional), The manager's desk (L2)
+- **non-hearth societies that don't declare all 9 base-mandatory role slots** (3): Delaware regulatory sandbox (L0), Example Parts AIC (L1, fictional), The manager's desk (L2)
 - **role slots nobody fills** (0): none
 - **norms with no conformance scenario** (1): OA-REPEAT-NO-DISCLOSURE
 - **norms the transpiler refuses because their rule is conflicted** (1): OA-REPEAT-NO-DISCLOSURE

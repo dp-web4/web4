@@ -400,7 +400,10 @@ enum Command {
     AssignRole {
         hub_dir: PathBuf,
         /// One of: sovereign | law_oracle | policy_entity | treasurer
-        /// | administrator | archivist | citizen | maintainer | witness | auditor.
+        /// | administrator | archivist | citizen | maintainer | membership
+        /// | witness | auditor.
+        /// Today, assigning membership records the seat only: join requests
+        /// still go to the operator admission queue, not to its filler.
         role: String,
         /// The member LCT id.
         member_lct_id: Uuid,
@@ -841,12 +844,13 @@ fn parse_role(s: &str) -> Result<SocietyRole> {
         "archivist" => Archivist,
         "citizen" => Citizen,
         "maintainer" => Maintainer,
+        "membership" => Membership,
         "witness" => Witness,
         "auditor" => Auditor,
         other => return Err(anyhow::anyhow!(
             "unknown role '{}'. Expected one of: sovereign, law_oracle, \
              policy_entity, treasurer, administrator, archivist, citizen, \
-             maintainer, witness, auditor", other
+             maintainer, membership, witness, auditor", other
         )),
     })
 }

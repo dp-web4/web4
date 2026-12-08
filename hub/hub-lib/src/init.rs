@@ -7,8 +7,9 @@
 //! 1. Validate hub dir doesn't already contain a society (idempotent).
 //! 2. Load the Sovereign identity (LCT + keypair) from the path given.
 //! 3. Compose a founding charter (Charter::found), hash it.
-//! 4. Bootstrap a web4_core::Society — wires all 8 base-mandatory roles with
-//!    the Sovereign as initial filler for each (solo founder pattern).
+//! 4. Bootstrap a web4_core::Society — wires all 9 base-mandatory roles with
+//!    the Sovereign as initial filler for each (solo founder pattern), then
+//!    keeps only the genesis roles (`FOUNDER_ROLES_AT_GENESIS`).
 //! 5. Persist: charter.json, society.json, config.toml. Leave ledger.jsonl
 //!    empty (sprint 2 populates).
 //!
@@ -29,17 +30,22 @@ use crate::store::{open_hub_store_with, BackendKind};
 
 /// Roles the founder fills at genesis per V2-1 architecture.
 ///
-/// Founder is Sovereign (constitutional) + Citizen (base membership).
+/// Founder is Sovereign (constitutional) + Citizen (base standing) +
+/// Membership (the front door). `society-roles.md` §2.10: Membership MUST be
+/// filled at genesis — by the Sovereign's entity unless the charter names
+/// another — so admission and relationship requests never reach an unfilled
+/// front door. `Charter::found` names no other filler, so the Sovereign LCT
+/// fills it; it is handed on with `hub assign-role membership`.
 /// Other roles (LawOracle, PolicyEntity, Treasurer, Administrator, Archivist,
 /// Maintainer) start unfilled. Assignment happens via `hub assign-role` per hub law.
 /// Witness + Auditor are context-mandatory and stay unfilled until federation
 /// or trust-issuance starts.
 pub const FOUNDER_ROLES_AT_GENESIS: &[SocietyRole] =
-    &[SocietyRole::Sovereign, SocietyRole::Citizen];
+    &[SocietyRole::Sovereign, SocietyRole::Citizen, SocietyRole::Membership];
 
 /// V2-1 transitional helper: walks the society's role map after
-/// `Society::bootstrap` (which fills all 8 base-mandatory roles by default)
-/// and drops every role assignment except Sovereign + Citizen.
+/// `Society::bootstrap` (which fills all 9 base-mandatory roles by default)
+/// and drops every role assignment except Sovereign + Citizen + Membership.
 ///
 /// Will be replaced when web4-core PR U1 lands a "fill which roles at
 /// bootstrap" API. See `web4/hub/docs/V2-V3-ARCHITECTURE.md` §Track U.
@@ -543,10 +549,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn init_fills_only_sovereign_and_citizen_at_genesis() {
-        // V2-1: founder fills Sovereign + Citizen only. Other 6 base-mandatory
-        // roles (LawOracle, PolicyEntity, Treasurer, Administrator, Archivist,
-        // Maintainer)
+    async fn init_fills_only_sovereign_citizen_and_membership_at_genesis() {
+        // V2-1 + society-roles.md §2.10: founder fills Sovereign + Citizen +
+        // Membership only. The other 6 base-mandatory roles (LawOracle,
+        // PolicyEntity, Treasurer, Administrator, Archivist, Maintainer)
         // start unfilled and are assigned later per hub law.
         let tmp = tempdir().unwrap();
         let sovereign_path = fresh_sovereign(tmp.path());
@@ -565,8 +571,8 @@ mod tests {
             other => panic!("expected Initialized, got {:?}", other),
         };
 
-        assert_eq!(role_lcts.len(), 2,
-            "V2-1: only 2 roles wired at genesis (Sovereign + Citizen), got {}: {:?}",
+        assert_eq!(role_lcts.len(), 3,
+            "only 3 roles wired at genesis (Sovereign + Citizen + Membership), got {}: {:?}",
             role_lcts.len(),
             role_lcts.iter().map(|(r, _)| format!("{:?}", r)).collect::<Vec<_>>());
 
@@ -576,13 +582,15 @@ mod tests {
             .collect();
         assert!(role_set.contains("Sovereign"));
         assert!(role_set.contains("Citizen"));
+        assert!(role_set.contains("Membership"));
 
         // Verify the society state on disk reflects this too
         let society = load_society(&hub_dir).await.unwrap();
-        assert_eq!(society.roles.len(), 2,
-            "society.json should hold 2 role assignments at genesis (V2-1)");
+        assert_eq!(society.roles.len(), 3,
+            "society.json should hold 3 role assignments at genesis");
         assert!(society.roles.contains_key("sovereign"));
         assert!(society.roles.contains_key("citizen"));
+        assert!(society.roles.contains_key("membership"));
         for unfilled in &["law_oracle", "policy_entity", "treasurer",
                           "administrator", "archivist", "maintainer"] {
             assert!(!society.roles.contains_key(*unfilled),
@@ -591,7 +599,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn founder_lct_holds_both_sovereign_and_citizen() {
+    async fn founder_lct_holds_sovereign_citizen_and_membership() {
         let tmp = tempdir().unwrap();
         let sovereign_path = fresh_sovereign(tmp.path());
         let hub_dir = tmp.path().join("lisbon");
@@ -610,6 +618,12 @@ mod tests {
         assert_eq!(sovereign.filling_entity_lct_id, citizen.filling_entity_lct_id,
             "founder should fill both Sovereign and Citizen at genesis");
         assert_eq!(sovereign.filling_entity_lct_id, society.founder_lct_id);
+        // society-roles.md §2.10: Membership MUST be filled at genesis, by the
+        // Sovereign's entity when the charter names no other filler.
+        let membership = society.get_role(&SocietyRole::Membership)
+            .expect("Membership must be filled at genesis (§2.10)");
+        assert_eq!(membership.filling_entity_lct_id, sovereign.filling_entity_lct_id,
+            "the Sovereign's entity fills Membership at genesis");
     }
 
     #[tokio::test]

@@ -1,9 +1,9 @@
 """
 Web4 Society Roles — the role taxonomy per society-roles.md.
 
-Every Web4 society MUST fill 8 base-mandatory roles:
+Every Web4 society MUST fill 9 base-mandatory roles:
 Sovereign, LawOracle, PolicyEntity, Treasurer, Administrator, Archivist, Citizen,
-Maintainer.
+Maintainer, Membership.
 
 A role:
 - Has its own LCT (authority binds to role, not filling entity)
@@ -12,7 +12,7 @@ A role:
 - Can be rotated without breaking accountability chains
 
 The role taxonomy has three tiers:
-- **Base-mandatory** (8): Must exist in every society
+- **Base-mandatory** (9): Must exist in every society
 - **Context-mandatory**: Required when certain conditions hold
   (e.g., Witness is mandatory when outward roles exist)
 - **Optional**: Societies may define additional roles
@@ -44,13 +44,13 @@ __all__ = [
 class SocietyRole(str, Enum):
     """Society roles per society-roles.md §2-§4.
 
-    The 8 base-mandatory roles that every Web4 society must fill,
+    The 9 base-mandatory roles that every Web4 society must fill,
     plus context-mandatory and optional roles.
 
     Uses str mixin for JSON-friendly serialization (value is the string key).
     """
 
-    # ── Base-mandatory (8) ──────────────────────────────────────
+    # ── Base-mandatory (9) ──────────────────────────────────────
 
     SOVEREIGN = "sovereign"
     """Final authority for charter amendment, identity recovery,
@@ -70,7 +70,8 @@ class SocietyRole(str, Enum):
     ATP/ADP movements. Conservation invariant: sum(ATP) + sum(ADP) = const."""
 
     ADMINISTRATOR = "administrator"
-    """Operational execution: citizen lifecycle management, R6/R7 dispatch
+    """Operational execution: citizen lifecycle after admission (suspend,
+    reinstate, exit — admission itself belongs to Membership), R6/R7 dispatch
     routing, infrastructure liveness, day-to-day society operations."""
 
     ARCHIVIST = "archivist"
@@ -78,8 +79,9 @@ class SocietyRole(str, Enum):
     policy enforcement, historical queries. The society's memory."""
 
     CITIZEN = "citizen"
-    """Base membership role. Every entity holds Citizen first; additional
-    roles layer on top. Citizen is the genesis role — immutable once granted."""
+    """Base standing. Every entity holds Citizen first; additional roles
+    layer on top. Citizen is the standing a member holds; Membership is the
+    role that grants it. Citizen is the genesis role — immutable once granted."""
 
     MAINTAINER = "maintainer"
     """Periodic examination of the entity's own standing state, and repair of
@@ -88,6 +90,14 @@ class SocietyRole(str, Enum):
     owner and a clearing condition. MRH bounds what is relevant to examine;
     law and delegated scope bound what it may read or repair — the role
     confers attention, not authority (§2.9)."""
+
+    MEMBERSHIP = "membership"
+    """The society's front door: admission, outside relationships, and what
+    the society exposes (society-roles.md §2.10). Decides admission and
+    relationship requests (accept, refuse, revoke) under the society's law
+    and proposes — does not unilaterally widen — what is exposed outside.
+    Filled at genesis by the Sovereign's entity unless the charter names
+    another, so requests never reach an unfilled front door."""
 
     # ── Context-mandatory ───────────────────────────────────────
 
@@ -101,7 +111,7 @@ class SocietyRole(str, Enum):
 
     @property
     def is_base_mandatory(self) -> bool:
-        """Returns True if this is one of the 8 base-mandatory roles."""
+        """Returns True if this is one of the 9 base-mandatory roles."""
         return self in _BASE_MANDATORY_SET
 
     @property
@@ -121,10 +131,11 @@ _BASE_MANDATORY_SET = frozenset(
         SocietyRole.ARCHIVIST,
         SocietyRole.CITIZEN,
         SocietyRole.MAINTAINER,
+        SocietyRole.MEMBERSHIP,
     }
 )
 
-#: Ordered list of the 8 base-mandatory roles (society-roles.md §2.1–§2.8).
+#: Ordered list of the 9 base-mandatory roles (society-roles.md §2.1–§2.8, §2.10).
 #: Order and wire values match ``web4-core/src/role.rs::SocietyRole::base_mandatory()``.
 BASE_MANDATORY_ROLES: List[SocietyRole] = [
     SocietyRole.SOVEREIGN,
@@ -135,6 +146,7 @@ BASE_MANDATORY_ROLES: List[SocietyRole] = [
     SocietyRole.ARCHIVIST,
     SocietyRole.CITIZEN,
     SocietyRole.MAINTAINER,
+    SocietyRole.MEMBERSHIP,
 ]
 
 _ROLE_DESCRIPTIONS: Dict[SocietyRole, str] = {
@@ -142,10 +154,14 @@ _ROLE_DESCRIPTIONS: Dict[SocietyRole, str] = {
     SocietyRole.LAW_ORACLE: "Publishes and interprets machine-readable laws",
     SocietyRole.POLICY_ENTITY: "Evaluates action requests against law, returns signed decisions",
     SocietyRole.TREASURER: "Operates treasury, mints ATP, enforces conservation",
-    SocietyRole.ADMINISTRATOR: "Citizen lifecycle, dispatch routing, operations",
+    SocietyRole.ADMINISTRATOR: "Citizen lifecycle after admission, dispatch routing, operations",
     SocietyRole.ARCHIVIST: "Ledger integrity, chain maintenance, historical queries",
-    SocietyRole.CITIZEN: "Base membership role — genesis role, immutable once granted",
+    SocietyRole.CITIZEN: "Base standing — genesis role, immutable once granted",
     SocietyRole.MAINTAINER: "Periodic examination and repair of the entity's standing state",
+    SocietyRole.MEMBERSHIP: (
+        "The society's front door: admission, outside relationships, "
+        "and what the society exposes (society-roles.md §2.10)"
+    ),
     SocietyRole.WITNESS: "Independent attestation of other roles' actions",
     SocietyRole.AUDITOR: "T3/V3 validation and trust auditing",
 }
@@ -309,7 +325,7 @@ def bootstrap_society_roles(
     """Create role assignments for solo-founder genesis.
 
     Per inter-society-protocol.md §2.1: a single entity MAY found a society.
-    "Solo founder wears many hats." The founder fills all 8 base-mandatory
+    "Solo founder wears many hats." The founder fills all 9 base-mandatory
     roles. Each role gets its own LCT ID (supplied by ``role_lct_factory``
     or generated as deterministic strings).
 
@@ -324,7 +340,7 @@ def bootstrap_society_roles(
             If None, generates deterministic IDs as ``{founder_lct_id}:role:{role_value}``.
 
     Returns:
-        List of 8 RoleAssignment objects, one per base-mandatory role,
+        List of 9 RoleAssignment objects, one per base-mandatory role,
         all with the founder as both assigner and filler.
     """
     assignments: List[RoleAssignment] = []
@@ -384,7 +400,7 @@ def validate_minimum_viable(
     """
     errors: List[str] = []
 
-    # 1. All 8 base-mandatory roles must be filled
+    # 1. All 9 base-mandatory roles must be filled
     assigned_roles = {ra.role for ra in roles}
     for role in BASE_MANDATORY_ROLES:
         if role not in assigned_roles:
