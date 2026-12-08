@@ -1111,7 +1111,9 @@ async fn run_init_law(output: PathBuf, force: bool) -> Result<()> {
     println!("Next steps:");
     println!("  1. Edit {} — adjust norms, admission, atp_issuance, etc.", output.display());
     println!("  2. Apply to a chapter:  {} set-law <chapter-dir> {}", hub_cmd(), output.display());
-    println!("  3. If serve is running: curl -X POST http://<host>/v1/admin/reload-law");
+    println!("  3. If serve is running, on the serving host (operator plane):");
+    println!("       curl -X POST http://127.0.0.1:8772/v1/admin/reload-law");
+    println!("     (with HUB_OPERATOR_AUTH=token add -H \"X-Operator-Token: <token>\")");
     Ok(())
 }
 
@@ -3074,6 +3076,9 @@ mod tests {
             ("POST", "/admin/api/commitments/nudges/delivered"),
             ("POST", "/admin/api/contacts/members/m"),
             ("POST", "/admin/api/contacts/members/m/erase"),
+            // Audit SEC-03: re-reads law + the whole ledger under the ledger lock and
+            // activates whatever `hub set-law` staged. An operator act, never public.
+            ("POST", "/v1/admin/reload-law"),
         ];
 
         #[tokio::test]
@@ -3300,6 +3305,34 @@ mod tests {
             assert!(sqlite.supports_proposals(), "sqlite stores proposals now (web4#810)");
             let file = hub_lib::store::FileBackend::new(hub_lib::hub::HubPaths::new(tmp.path()));
             assert!(file.supports_proposals(), "the file backend always did");
+        }
+
+        /// Audit SEC-03, end to end on the one route it is about: the public plane
+        /// has no `reload-law` at all, and the operator plane runs the handler to a
+        /// real reload (200, `reloaded: true`) — not merely "routed somewhere".
+        #[tokio::test]
+        async fn reload_law_is_served_by_the_operator_plane_and_not_the_public_one() {
+            let (_tmp, public, op) = planes().await;
+            assert_eq!(
+                status(&public, "POST", "/v1/admin/reload-law").await,
+                StatusCode::NOT_FOUND,
+                "reload-law is reachable on the public (network-facing) plane"
+            );
+            let resp = op
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/v1/admin/reload-law")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "the operator plane lost reload-law");
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(v["reloaded"], serde_json::json!(true), "{v}");
         }
 
         /// And the operator plane must actually carry every route the first test
@@ -4028,6 +4061,53 @@ mod tests {
                 StatusCode::FORBIDDEN,
                 "expected the operator-auth gate to answer first; 503 means the lock gate is \
                  outermost and discloses lock state to an unauthorized caller"
+            );
+        }
+
+        /// Audit SEC-03: `reload-law` now sits behind the same outermost gate as
+        /// every other operator route. Asserted on an UNLOCKED hub, so the lock
+        /// gate passes and the operator-auth gate is the only thing that can say
+        /// no: a non-loopback peer is refused, a loopback one reaches the reload.
+        #[tokio::test]
+        async fn reload_law_on_the_operator_plane_is_behind_operator_auth() {
+            let (_tmp, rest) = fresh_rest_state(None).await;
+            let mcp = McpState::open_with_law_and_ledger(
+                rest.paths.root.clone(),
+                rest.law.clone(),
+                rest.ledger.clone(),
+                rest.signer.clone(),
+                rest.sovereign_lct_id,
+                rest.store_key.clone(),
+                rest.hub_id,
+                rest.hub_name.clone(),
+                rest.resolver.clone(),
+            )
+            .await
+            .unwrap();
+            assert!(!rest.is_locked(), "fixture must be unlocked so only operator auth can refuse");
+            let mut operator = rest.clone();
+            operator.operator_plane = true;
+            let op_auth = crate::rest::OperatorAuth::from_env(&rest.paths.root).unwrap();
+            let app = operator_plane_app(operator_plane_router(mcp, operator), rest.clone(), op_auth);
+            let call = |peer: &str| {
+                let mut req = Request::builder()
+                    .method("POST")
+                    .uri("/v1/admin/reload-law")
+                    .body(Body::empty())
+                    .unwrap();
+                req.extensions_mut()
+                    .insert(ConnectInfo(peer.parse::<SocketAddr>().unwrap()));
+                app.clone().oneshot(req)
+            };
+            assert_eq!(
+                call("203.0.113.7:44444").await.unwrap().status(),
+                StatusCode::FORBIDDEN,
+                "a non-loopback caller reached reload-law past the operator-auth gate"
+            );
+            assert_eq!(
+                call("127.0.0.1:44444").await.unwrap().status(),
+                StatusCode::OK,
+                "a loopback operator could not reload law"
             );
         }
 

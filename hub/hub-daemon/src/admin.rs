@@ -1038,7 +1038,8 @@ async fn law(State(s): State<RestState>) -> Result<Html<String>, AdminError> {
             body.push_str(
                 "<p class=\"muted\">No law set. Open-admission applies by default.</p>\
                  <p>Set one via <code>hub set-law &lt;hub-dir&gt; law.yaml</code>, \
-                 then <code>POST /v1/admin/reload-law</code>.</p>",
+                 then <code>POST /v1/admin/reload-law</code> on the operator plane \
+                 (<code>127.0.0.1:8772</code>).</p>",
             );
         }
         Some(yaml) => {

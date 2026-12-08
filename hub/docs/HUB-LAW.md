@@ -139,8 +139,11 @@ hub set-law ./my-chapter ./hub-law.yaml --diff-summary "raise ATP ceiling"
 # 3. Read back the law currently in force
 hub get-law ./my-chapter
 
-# If `hub serve` is running, reload the live law slot without a restart:
-curl -X POST http://<host>/v1/admin/reload-law
+# If `hub serve` is running, reload the live law slot without a restart.
+# This is an operator act: it is served on the operator plane only
+# (127.0.0.1, --admin-port, default 8772), not the public port.
+curl -X POST http://127.0.0.1:8772/v1/admin/reload-law
+# With HUB_OPERATOR_AUTH=token, add: -H "X-Operator-Token: <token>"
 # -> {"reloaded":true,"version":"1.0.0","law_integrity":"ok"}
 ```
 

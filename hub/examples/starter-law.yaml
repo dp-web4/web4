@@ -21,7 +21,9 @@
 #
 # This file is a template. Edit it, then apply with:
 #   hub set-law <chapter-dir> ./hub-law.yaml
-#   curl -X POST http://localhost:8770/v1/admin/reload-law   # if serve is running
+#   curl -X POST http://127.0.0.1:8772/v1/admin/reload-law   # if serve is running
+#     (operator plane only, on the serving host; with HUB_OPERATOR_AUTH=token
+#      add -H "X-Operator-Token: <token>")
 #
 # Full schema: web4-standard/core-spec/hub-law-schema.md
 # Hub interpreter: web4/hub/hub-lib/src/law.rs

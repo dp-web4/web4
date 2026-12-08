@@ -2766,7 +2766,8 @@ pub fn router(state: RestState) -> Router {
         // PAIRED-CHANNELS Sprint D: message relay on a confirmed pair.
         .route("/v1/hubs/:hub_id/pairs/:pair_id/messages",
                post(post_pair_message).get(get_pair_messages))
-        .route("/v1/admin/reload-law", post(reload_law))
+        // `/v1/admin/reload-law` is NOT here: it is an operator act and is served
+        // only by `admin_api_router` on the loopback operator plane (audit SEC-03).
         // Browser access to the contract and the token route: answered only for an origin a
         // registered client names (PRD_CHAPTER_LEADS_ASKS §4.6). Every other path passes untouched.
         .layer(axum::middleware::from_fn_with_state(state.clone(), commitments::app_cors))
@@ -8410,6 +8411,12 @@ async fn admin_ledger_tail(
 
 pub fn admin_api_router(state: RestState) -> Router {
     Router::new()
+        // Re-reads law and the full ledger under the ledger lock, and activates
+        // whatever law `hub set-law` staged on disk. An operator act: it lives on
+        // the operator plane (loopback + operator auth), never the public one
+        // (audit SEC-03). The `/v1/admin/` path is kept so existing operator
+        // tooling changes only its port.
+        .route("/v1/admin/reload-law", post(reload_law))
         .route("/admin/api/admission-limits", post(admin_set_admission_limits))
         .route("/admin/api/ledger", get(admin_ledger_tail))
         .route("/admin/api/joins", get(admin_list_joins))
