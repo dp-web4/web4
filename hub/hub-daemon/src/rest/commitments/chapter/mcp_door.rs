@@ -425,7 +425,7 @@ pub(crate) async fn mcp_resource_metadata() -> axum::response::Response {
 /// V: present [construct: party_credentials_voided; the evidence gate's agent rules]
 /// verdict: PASS
 pub(crate) async fn home_agent_link(State(s): State<RestState>, Path(token): Path<String>) -> axum::response::Response {
-    let claim = match verified_home(&s, &token) {
+    let claim = match verified_home(&s, &token).await {
         Ok(c) => c,
         Err(page) => return page,
     };

@@ -474,7 +474,7 @@ where
     F: FnOnce(RestState, String, String, String) -> Fut,
     Fut: std::future::Future<Output = Result<String, ApiError>>,
 {
-    let claim = match verified_home(&s, &token) {
+    let claim = match verified_home(&s, &token).await {
         Ok(c) => c,
         Err(page) => return page,
     };

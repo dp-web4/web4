@@ -324,7 +324,7 @@ fn milestone_rows(key: &[u8; 32], me: &str, jobs: &[JobView], now: DateTime<Utc>
 pub(crate) async fn committee_page(
     State(s): State<RestState>, Path((token, committee_id)): Path<(String, String)>,
 ) -> axum::response::Response {
-    let claim = match verified_home(&s, &token) {
+    let claim = match verified_home(&s, &token).await {
         Ok(c) => c,
         Err(page) => return page,
     };
@@ -409,7 +409,7 @@ pub(crate) async fn committee_page(
 /// `GET /h/:token/team`: every committee side by side: its goal, its next milestones, what it
 /// needs, and what's late. A reading view; editing happens on each committee's own page.
 pub(crate) async fn team_page(State(s): State<RestState>, Path(token): Path<String>) -> axum::response::Response {
-    let claim = match verified_home(&s, &token) {
+    let claim = match verified_home(&s, &token).await {
         Ok(c) => c,
         Err(page) => return page,
     };
@@ -463,7 +463,7 @@ where
     F: FnOnce(RestState, String, Option<String>) -> Fut,
     Fut: std::future::Future<Output = Result<String, ApiError>>,
 {
-    let claim = match verified_home(&s, &token) {
+    let claim = match verified_home(&s, &token).await {
         Ok(c) => c,
         Err(page) => return page,
     };

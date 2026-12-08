@@ -636,7 +636,7 @@ pub(crate) fn due_nudges(
                 }
             }
             if let Some(m) = links.filter(|_| state.chapter.knows(&t.party.party_id)) {
-                body.push_str(&format!("\nYour chapter page: {}", home_url(m.base, m.key, &t.party.party_id, now)));
+                body.push_str(&format!("\nYour chapter page: {}", home_url(state, m.base, m.key, &t.party.party_id, now)));
             }
             rows.push(serde_json::json!({
                 "commitment_id": c.commitment_id,
@@ -1194,7 +1194,7 @@ pub(super) async fn link_page(
     if state.chapter.knows(&claim.party_id) {
         if let Ok(Some(key)) = read_link_key(&s.paths.root) {
             html.push_str(&format!("<p><a href=\"/h/{}\">Your chapter page</a></p>",
-                esc(&mint_home(&key, &claim.party_id, Utc::now()))));
+                esc(&mint_home_at(&key, &claim.party_id, state.chapter.epoch(&state.invites.canonical_id(&claim.party_id)), Utc::now()))));
         }
     }
     link_page_response(StatusCode::OK, &title, &html)
