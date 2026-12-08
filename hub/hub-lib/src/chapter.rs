@@ -48,6 +48,54 @@ pub const MAX_GOAL_LEN: usize = 280;
 pub const MAX_NEED_LEN: usize = 200;
 /// Open needs a committee may have at once. A list longer than this stops being read.
 pub const MAX_OPEN_NEEDS: usize = 12;
+/// How long an act waits for a second hand before it can no longer be confirmed.
+pub const ACT_PROPOSAL_TTL_DAYS: i64 = 7;
+/// The acts that can wait for a second hand: each carries `proposal_id` and `confirmed_by`.
+pub const SECOND_HAND_ACTIONS: [&str; 3] = ["committee_plan_set", "committee_need_posted", "committee_need_closed"];
+
+/// The proposal an act carries out, and who confirmed it, when it waited for a second hand.
+pub fn second_hand_of(event: &HubEvent) -> Option<(&Option<String>, &Option<String>)> {
+    match event {
+        HubEvent::CommitteePlanSet { proposal_id, confirmed_by, .. }
+        | HubEvent::CommitteeNeedPosted { proposal_id, confirmed_by, .. }
+        | HubEvent::CommitteeNeedClosed { proposal_id, confirmed_by, .. } => Some((proposal_id, confirmed_by)),
+        _ => None,
+    }
+}
+
+fn confirmed_via_of(event: &HubEvent) -> Option<AckVia> {
+    match event {
+        HubEvent::CommitteePlanSet { confirmed_via, .. }
+        | HubEvent::CommitteeNeedPosted { confirmed_via, .. }
+        | HubEvent::CommitteeNeedClosed { confirmed_via, .. } => *confirmed_via,
+        _ => None,
+    }
+}
+
+/// `event` with its second-hand fields set (to confirm it: the proposal, who confirms, and
+/// what they showed) or cleared (to name what waits).
+pub fn with_second_hand(event: &HubEvent, proposal: Option<String>, confirmer: Option<(String, AckVia)>) -> HubEvent {
+    let mut e = event.clone();
+    match &mut e {
+        HubEvent::CommitteePlanSet { proposal_id, confirmed_by, confirmed_via, .. }
+        | HubEvent::CommitteeNeedPosted { proposal_id, confirmed_by, confirmed_via, .. }
+        | HubEvent::CommitteeNeedClosed { proposal_id, confirmed_by, confirmed_via, .. } => {
+            *proposal_id = proposal;
+            *confirmed_via = confirmer.as_ref().map(|c| c.1);
+            *confirmed_by = confirmer.map(|c| c.0);
+        }
+        _ => {}
+    }
+    e
+}
+
+/// The digest that names an act while it waits: SHA-256 of the act as it would be recorded
+/// with no second hand. A confirmation must carry out exactly that act.
+pub fn act_digest(event: &HubEvent) -> String {
+    let bare = with_second_hand(event, None, None);
+    let bytes = serde_json::to_vec(&bare).expect("an event serializes");
+    format!("sha256:{}", web4_core::crypto::sha256_hex(&bytes))
+}
 
 pub fn committee_role(committee_id: &str) -> String {
     format!("{COMMITTEE_PREFIX}{committee_id}")
@@ -193,6 +241,43 @@ pub struct Need {
 impl Need {
     pub fn is_open(&self) -> bool {
         self.closed.is_none()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActProposalEnd {
+    Confirmed,
+    Discarded,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ActProposalClosed {
+    pub how: ActProposalEnd,
+    pub by: String,
+    pub at: DateTime<Utc>,
+    pub index: u64,
+}
+
+/// An act the chapter's law sent to a second person.
+#[derive(Clone, Debug, Serialize)]
+pub struct ActProposal {
+    pub proposal_id: String,
+    pub action: String,
+    pub sha256: String,
+    pub role: String,
+    pub by: String,
+    pub via: AckVia,
+    pub norm: String,
+    pub at: DateTime<Utc>,
+    pub index: u64,
+    pub closed: Option<ActProposalClosed>,
+}
+
+impl ActProposal {
+    /// Still waiting, and young enough to be confirmed.
+    pub fn is_waiting(&self, now: DateTime<Utc>) -> bool {
+        self.closed.is_none() && now < self.at + chrono::Duration::days(ACT_PROPOSAL_TTL_DAYS)
     }
 }
 
@@ -347,6 +432,8 @@ pub struct Chapter {
     pub plans: BTreeMap<String, Plan>,
     /// Every need ever posted, open or closed, by id.
     pub needs: BTreeMap<String, Need>,
+    /// Every act that waited for a second hand, by proposal id.
+    pub act_proposals: BTreeMap<String, ActProposal>,
 }
 
 impl Chapter {
@@ -497,7 +584,53 @@ fn live_committee<'a>(chapter: &'a Chapter, id: &str) -> Result<&'a Committee, R
 /// The checks a chapter event must pass against the projection it would extend. Whether a party
 /// exists (member or contact) is the caller's check, as in K1.
 pub fn check(chapter: &Chapter, event: &HubEvent) -> Result<(), Refusal> {
+    // An act that carries out a proposal: it must be that proposal's exact act, still open, and
+    // confirmed by someone other than whoever proposed it.
+    if let Some((Some(pid), confirmer)) = second_hand_of(event) {
+        let p = chapter.act_proposals.get(pid).ok_or_else(|| Refusal::Unknown(format!("no waiting act {pid}")))?;
+        if p.closed.is_some() {
+            return Err(Refusal::Conflict("that isn't waiting any more".into()));
+        }
+        if p.action != event.kind() || p.sha256 != act_digest(event) {
+            return Err(Refusal::Invalid("that isn't the act that was waiting".into()));
+        }
+        match confirmer {
+            Some(c) if !c.is_empty() && *c != p.by => {}
+            _ => return Err(Refusal::Invalid("someone other than the person who asked has to confirm it".into())),
+        }
+        // A person confirms, on evidence of their own: never an agent, never a relay.
+        if !confirmed_via_of(event).is_some_and(AckVia::is_persons_own) {
+            return Err(Refusal::Invalid("a person has to confirm it themselves".into()));
+        }
+    } else if let Some((None, Some(_))) = second_hand_of(event) {
+        return Err(Refusal::Invalid("a confirmation names the waiting act it confirms".into()));
+    }
     match event {
+        HubEvent::ChapterActProposed { proposal_id, action, sha256, role, by, norm, .. } => {
+            if proposal_id.is_empty() || by.is_empty() || role.is_empty() || norm.is_empty() {
+                return Err(Refusal::Invalid("a waiting act names its id, who asked, in what role, and the norm".into()));
+            }
+            if chapter.act_proposals.contains_key(proposal_id) {
+                return Err(Refusal::Conflict(format!("waiting act {proposal_id} already exists")));
+            }
+            if !SECOND_HAND_ACTIONS.contains(&action.as_str()) {
+                return Err(Refusal::Invalid(format!("{action} can't wait for a second hand")));
+            }
+            if !is_digest(sha256) {
+                return Err(Refusal::Invalid("a waiting act is named by its digest".into()));
+            }
+            Ok(())
+        }
+        HubEvent::ChapterActDiscarded { proposal_id, by, .. } => {
+            if by.is_empty() {
+                return Err(Refusal::Invalid("a discard names who did it".into()));
+            }
+            match chapter.act_proposals.get(proposal_id) {
+                None => Err(Refusal::Unknown(format!("no waiting act {proposal_id}"))),
+                Some(p) if p.closed.is_some() => Err(Refusal::Conflict("that isn't waiting any more".into())),
+                Some(_) => Ok(()),
+            }
+        }
         HubEvent::ChapterMaintainerAppointed { maintainer_id, role, label, appointed_by, via, link_digest, .. } => {
             if maintainer_id.is_empty() || appointed_by.is_empty() {
                 return Err(Refusal::Invalid("a maintainer needs an id and the lead who appointed it".into()));
@@ -767,7 +900,23 @@ pub fn fold(chapter: &mut Chapter, event: &HubEvent, ts: DateTime<Utc>, index: u
     if check(chapter, event).is_err() {
         return;
     }
+    if let Some((Some(pid), Some(confirmer))) = second_hand_of(event) {
+        if let Some(p) = chapter.act_proposals.get_mut(pid) {
+            p.closed = Some(ActProposalClosed { how: ActProposalEnd::Confirmed, by: confirmer.clone(), at: ts, index });
+        }
+    }
     match event {
+        HubEvent::ChapterActProposed { proposal_id, action, sha256, role, by, via, norm, .. } => {
+            chapter.act_proposals.insert(proposal_id.clone(), ActProposal {
+                proposal_id: proposal_id.clone(), action: action.clone(), sha256: sha256.clone(), role: role.clone(),
+                by: by.clone(), via: *via, norm: norm.clone(), at: ts, index, closed: None,
+            });
+        }
+        HubEvent::ChapterActDiscarded { proposal_id, by, .. } => {
+            if let Some(p) = chapter.act_proposals.get_mut(proposal_id) {
+                p.closed = Some(ActProposalClosed { how: ActProposalEnd::Discarded, by: by.clone(), at: ts, index });
+            }
+        }
         HubEvent::CommitteePlanSet { committee_id, period, goal, by, via, .. } => {
             chapter.plans.insert(format!("{committee_id}:{period}"), Plan {
                 committee_id: committee_id.clone(),
@@ -995,6 +1144,16 @@ pub fn rebind(chapter: &mut Chapter, party_id: &str, member: &str) {
             p.by = member.to_string();
         }
     }
+    for p in chapter.act_proposals.values_mut() {
+        if p.by == party_id {
+            p.by = member.to_string();
+        }
+        if let Some(c) = p.closed.as_mut() {
+            if c.by == party_id {
+                c.by = member.to_string();
+            }
+        }
+    }
     for n in chapter.needs.values_mut() {
         if n.by == party_id {
             n.by = member.to_string();
@@ -1137,7 +1296,7 @@ mod tests {
     fn a_plan_is_one_goal_per_committee_per_quarter() {
         let mut c = with_committee();
         let set = |period: &str, goal: &str| HubEvent::CommitteePlanSet { committee_id: "k1".into(), period: period.into(),
-            goal: goal.into(), by: "lead".into(), via: AckVia::Link, link_digest: None };
+            goal: goal.into(), by: "lead".into(), via: AckVia::Link, link_digest: None, proposal_id: None, confirmed_by: None, confirmed_via: None };
         assert!(check(&c, &set("2027-Q1", "Run four demo nights")).is_ok());
         for bad in ["2027", "2027-Q5", "2027-q1", "27-Q1", "2027-Q1 "] {
             assert!(check(&c, &set(bad, "x")).is_err(), "{bad:?} is not a quarter");
@@ -1145,7 +1304,8 @@ mod tests {
         assert!(check(&c, &set("2027-Q1", "  ")).is_err());
         assert!(check(&c, &set("2027-Q1", &"x".repeat(MAX_GOAL_LEN + 1))).is_err());
         assert!(check(&c, &HubEvent::CommitteePlanSet { committee_id: "nope".into(), period: "2027-Q1".into(),
-            goal: "x".into(), by: "lead".into(), via: AckVia::Link, link_digest: None }).is_err());
+            goal: "x".into(), by: "lead".into(), via: AckVia::Link, link_digest: None, proposal_id: None,
+            confirmed_by: None, confirmed_via: None }).is_err());
         fold(&mut c, &set("2027-Q1", "Run four demo nights"), Utc::now(), 2);
         fold(&mut c, &set("2027-Q2", "Find a home venue"), Utc::now(), 3);
         fold(&mut c, &set("2027-Q1", " Run six demo nights "), Utc::now(), 4);
@@ -1173,11 +1333,12 @@ mod tests {
     fn a_need_is_posted_offered_on_once_each_and_closed_once() {
         let mut c = with_committee();
         let post = |id: &str, text: &str| HubEvent::CommitteeNeedPosted { need_id: id.into(), committee_id: "k1".into(),
-            text: text.into(), public: true, by: "lead".into(), via: AckVia::Link, link_digest: None };
+            text: text.into(), public: true, by: "lead".into(), via: AckVia::Link, link_digest: None, proposal_id: None,
+            confirmed_by: None, confirmed_via: None };
         let offer = |id: &str, by: &str| HubEvent::CommitteeNeedOffered { need_id: id.into(), by: by.into(),
             via: AckVia::Link, link_digest: None };
         let close = |id: &str| HubEvent::CommitteeNeedClosed { need_id: id.into(), outcome: NeedOutcome::Filled,
-            by: "lead".into(), via: AckVia::Link, link_digest: None };
+            by: "lead".into(), via: AckVia::Link, link_digest: None, proposal_id: None, confirmed_by: None, confirmed_via: None };
         assert!(check(&c, &post("n1", "")).is_err());
         assert!(check(&c, &post("n1", &"x".repeat(MAX_NEED_LEN + 1))).is_err());
         assert!(check(&c, &offer("n1", "mem")).is_err(), "no such need yet");
@@ -1200,6 +1361,66 @@ mod tests {
         // A contact who joins keeps what they posted and offered.
         rebind(&mut c, "mem", "member-id");
         assert_eq!(c.needs["n1"].offers[0].by, "member-id");
+    }
+
+    #[test]
+    fn an_act_that_waits_is_confirmed_exactly_by_someone_else_or_discarded() {
+        let mut c = with_committee();
+        let plan = HubEvent::CommitteePlanSet { committee_id: "k1".into(), period: "2027-Q1".into(), goal: "Six demo nights".into(),
+            by: "lead".into(), via: AckVia::Link, link_digest: None, proposal_id: None, confirmed_by: None, confirmed_via: None };
+        let sha = act_digest(&plan);
+        let propose = |id: &str, action: &str, sha: &str| HubEvent::ChapterActProposed { proposal_id: id.into(), action: action.into(),
+            sha256: sha.into(), role: "committee_lead".into(), by: "lead".into(), via: AckVia::Link, norm: "N".into(), link_digest: None };
+        assert!(check(&c, &propose("p1", "member_removed", &sha)).is_err(), "only listed acts can wait");
+        assert!(check(&c, &propose("p1", "committee_plan_set", "not-a-digest")).is_err());
+        fold(&mut c, &propose("p1", "committee_plan_set", &sha), Utc::now(), 2);
+        assert!(check(&c, &propose("p1", "committee_plan_set", &sha)).is_err(), "an id is used once");
+        // Nothing happened yet.
+        assert!(c.plan("k1", "2027-Q1").is_none());
+        assert!(c.act_proposals["p1"].is_waiting(Utc::now()));
+        assert!(!c.act_proposals["p1"].is_waiting(Utc::now() + chrono::Duration::days(ACT_PROPOSAL_TTL_DAYS + 1)));
+
+        // The digest names the act with no second hand, so confirming doesn't change it.
+        let confirmed = with_second_hand(&plan, Some("p1".into()), Some(("other".into(), AckVia::Link)));
+        assert_eq!(act_digest(&confirmed), sha);
+        // The proposer can't confirm their own; a different act can't ride the proposal; a
+        // confirmation must name the proposal.
+        assert!(check(&c, &with_second_hand(&plan, Some("p1".into()), Some(("lead".into(), AckVia::Link)))).is_err());
+        assert!(check(&c, &with_second_hand(&plan, Some("p1".into()), None)).is_err());
+        assert!(check(&c, &with_second_hand(&plan, Some("p1".into()), Some(("other".into(), AckVia::AgentLink)))).is_err(),
+            "an agent can't be the second hand");
+        assert!(check(&c, &with_second_hand(&plan, Some("p1".into()), Some(("other".into(), AckVia::Operator)))).is_err());
+        assert!(check(&c, &with_second_hand(&plan, None, Some(("other".into(), AckVia::Link)))).is_err());
+        let other_goal = HubEvent::CommitteePlanSet { committee_id: "k1".into(), period: "2027-Q1".into(), goal: "Something else".into(),
+            by: "lead".into(), via: AckVia::Link, link_digest: None, proposal_id: Some("p1".into()), confirmed_by: Some("other".into()), confirmed_via: Some(AckVia::Link) };
+        assert!(check(&c, &other_goal).is_err(), "a confirmation carries out exactly what waited");
+        assert!(check(&c, &with_second_hand(&plan, Some("nope".into()), Some(("other".into(), AckVia::Link)))).is_err());
+
+        fold(&mut c, &confirmed, Utc::now(), 3);
+        assert_eq!(c.plan("k1", "2027-Q1").map(|p| p.goal.as_str()), Some("Six demo nights"));
+        assert_eq!(c.act_proposals["p1"].closed.as_ref().map(|x| (x.how, x.by.as_str())), Some((ActProposalEnd::Confirmed, "other")));
+        assert!(check(&c, &confirmed).is_err(), "a proposal is carried out once");
+
+        // A discarded one can't be confirmed.
+        let need = HubEvent::CommitteeNeedPosted { need_id: "n9".into(), committee_id: "k1".into(), text: "A van".into(),
+            public: false, by: "lead".into(), via: AckVia::Link, link_digest: None, proposal_id: None, confirmed_by: None, confirmed_via: None };
+        fold(&mut c, &propose("p2", "committee_need_posted", &act_digest(&need)), Utc::now(), 4);
+        let discard = HubEvent::ChapterActDiscarded { proposal_id: "p2".into(), by: "lead".into(), via: AckVia::Link, link_digest: None };
+        fold(&mut c, &discard, Utc::now(), 5);
+        assert!(check(&c, &discard).is_err());
+        assert!(check(&c, &with_second_hand(&need, Some("p2".into()), Some(("other".into(), AckVia::Link)))).is_err());
+        assert!(c.needs.is_empty());
+    }
+
+    #[test]
+    fn evidence_classes_rank_as_the_prd_says() {
+        use AckVia::*;
+        assert_eq!([Link, AgentLink, Session, MemberAct].map(AckVia::evidence_rank), [1, 1, 2, 3]);
+        assert_eq!([Link, AgentLink, Session, MemberAct, Operator].map(AckVia::evidence),
+            ["link", "agent_link", "session", "member_act", "operator"]);
+        assert!(!AgentLink.is_persons_own() && !Operator.is_persons_own());
+        assert_eq!(serde_json::to_string(&AgentLink).unwrap(), "\"agent_link\"");
+        assert_eq!(serde_json::to_string(&Session).unwrap(), "\"session\"");
     }
 
 }

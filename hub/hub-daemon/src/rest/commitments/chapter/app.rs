@@ -830,7 +830,7 @@ pub(crate) async fn app_openapi() -> axum::response::Response {
 
 /// The routes of the contract, as OpenAPI names them. The router and the description are both
 /// checked against this list (see the tests), so a route can't ship undescribed.
-pub(crate) const APP_ROUTES: [(&str, &str, &str); 9] = [
+pub(crate) const APP_ROUTES: [(&str, &str, &str); 10] = [
     ("/app/v1/openapi.json", "Contract", "This description."),
     ("/app/v1/chapter", "Chapter", "The public chapter: front page content, events, committees."),
     ("/app/v1/me", "Me", "Who the hub takes the caller to be, their roles, and what needs them."),
@@ -840,6 +840,7 @@ pub(crate) const APP_ROUTES: [(&str, &str, &str); 9] = [
     ("/app/v1/events/{event_id}", "Event", "Where one event stands: every item with its owner, backup, date and state."),
     ("/app/v1/jobs", "Jobs", "Jobs with people, dates and state. Chapter people only."),
     ("/app/v1/people", "People", "The roster. Chapter people only."),
+    ("/app/v1/proposals", "Proposals", "What is waiting for a second person: what the caller asked for, and what they can confirm."),
 ];
 
 fn openapi() -> serde_json::Value {
@@ -861,6 +862,7 @@ fn openapi() -> serde_json::Value {
         ("/app/v1/events/{event_id}", r("Event")),
         ("/app/v1/jobs", list("Job")),
         ("/app/v1/people", list("PersonRow")),
+        ("/app/v1/proposals", list("Waiting")),
     ].into_iter().collect();
     let refusal = |what: &str| json!({ "description": what,
         "content": { "application/json": { "schema": r("Refusal") } } });
@@ -988,9 +990,17 @@ fn openapi() -> serde_json::Value {
                 "Event": obj(&event_required, event_props),
                 "Me": obj(&["signed_in", "chapter_lead", "leads", "member_of", "needs_me", "mine", "backing"], json!({
                     "signed_in": b(), "person": r("Person"),
-                    "evidence": { "type": "string", "enum": ["link"], "description": "What the caller showed the hub." },
+                    "evidence": { "type": "string", "enum": ["link", "agent_link", "session", "member_act"],
+                        "description": "What the caller showed the hub." },
                     "chapter_lead": b(), "leads": list("CommitteeRef"), "member_of": list("CommitteeRef"),
                     "needs_me": list("Job"), "mine": list("Job"), "backing": list("Job"),
+                })),
+                "Waiting": obj(&["proposal_id", "summary", "asked_by", "waiting_since", "expires_at", "mine", "can_confirm", "can_discard"], json!({
+                    "proposal_id": s(),
+                    "summary": { "type": "string", "description": "What would happen, in plain words." },
+                    "asked_by": r("Person"), "waiting_since": t(), "expires_at": t(),
+                    "mine": { "type": "boolean", "description": "The caller asked for it." },
+                    "can_confirm": b(), "can_discard": b(),
                 })),
                 "PersonRow": obj(&["id", "name", "committees"], json!({
                     "id": s(), "name": s(),

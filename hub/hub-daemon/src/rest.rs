@@ -2620,6 +2620,7 @@ pub fn router(state: RestState) -> Router {
         .route("/app/v1/events/:event_id", get(commitments::app_event))
         .route("/app/v1/jobs", get(commitments::app_jobs))
         .route("/app/v1/people", get(commitments::app_people))
+        .route("/app/v1/proposals", get(commitments::app_proposals))
         .route("/h/:token/people/add", post(commitments::home_people_add))
         .route("/h/:token/people/set", post(commitments::home_people_set))
         .route("/h/:token/committees/add", post(commitments::home_committee_add))
@@ -2633,6 +2634,9 @@ pub fn router(state: RestState) -> Router {
         .route("/h/:token/k/:committee_id/need", post(commitments::home_need_post))
         .route("/h/:token/needs/:need_id/offer", post(commitments::home_need_offer))
         .route("/h/:token/needs/:need_id/close", post(commitments::home_need_close))
+        // The second hand (§3.3): confirm or discard an act the chapter's law sent to a second lead.
+        .route("/h/:token/waiting/:proposal_id/confirm", post(commitments::home_waiting_confirm))
+        .route("/h/:token/waiting/:proposal_id/discard", post(commitments::home_waiting_discard))
         // The front page (PRD_CHAPTER_FRONT_PAGE): a lead's controls, and the page maintainer's link.
         .route("/h/:token/maintainers/add", post(commitments::home_maintainer_add))
         .route("/h/:token/maintainers/:maintainer_id/stop", post(commitments::home_maintainer_stop))

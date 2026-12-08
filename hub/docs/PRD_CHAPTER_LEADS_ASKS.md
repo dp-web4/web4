@@ -95,10 +95,14 @@ Law answers as it does now:
 - **Who may confirm:** another holder of the role the act needs, on evidence that is not an agent link. The proposer can't confirm their own. If no other holder exists, it goes to the role above (committee leads, then chapter leads, then the operator).
 - **What they confirm:** the proposal's id and digest, so they approve exactly what they looked at. Confirming is their own recorded act.
 - **A waiting proposal expires** after 7 days, and can be discarded by the proposer or any confirmer.
-- **Step-up instead of waiting.** When stronger evidence would let the person act alone, the hub's answer says so and gives a confirm link to a hub page. There the person's browser key signs the same proposal, and it is recorded `via: member_act`.
+- **Step-up instead of waiting.** When stronger evidence would let the person act alone, the hub's answer says so. The hub page where the person's browser key does the act (`via: member_act`) arrives with the sign-in work (§4.7); until then they discard the waiting act and do it again from a page that holds their key.
 - This is a quorum of two. A role's own M-of-N (`role_quorum_set`) is the later general form; this slice does not wait for it.
 
-**Records:** `chapter_act_proposed { proposal_id, action, sha256, by, via, norm }`, `chapter_act_discarded { proposal_id, by, via }`. A confirmed act is the act's own event, carrying `proposal_id` and `confirmed_by`. Both fields are optional and serialized only when set, so existing entries hash as before.
+**Records:** `chapter_act_proposed { proposal_id, action, sha256, role, by, via, norm }`, `chapter_act_discarded { proposal_id, by, via }`. A confirmed act is the act's own event, carrying `proposal_id`, `confirmed_by` and `confirmed_via` (what the confirmer showed). The three fields are optional and serialized only when set, so existing entries hash as before. The waiting act's content is in the operator's `chapter-waiting.json` under its digest; the record holds the digest.
+
+**Which acts can wait:** `committee_plan_set`, `committee_need_posted` and `committee_need_closed` today. Each later act joins the list when it is built. An act that law escalates and that can't wait yet is refused, with the norm named.
+
+**When the floor applies:** when the chapter's law doesn't name the act (`r6.request.action == <act>` or `in [...]`). A law that names it decides alone.
 
 ### 3.4 Roles, and what each can reach
 

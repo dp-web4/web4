@@ -86,9 +86,46 @@ pub enum Outcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AckVia {
+    /// An envelope signed by the key in the person's own browser (K5).
     MemberAct,
+    /// Possession of a link the hub mailed to this person (K4, the chapter page).
     Link,
     Operator,
+    /// Possession of a role link a person gave their own agent. The agent's acts stay distinct
+    /// from the person's own (`PRD_CHAPTER_LEADS_ASKS.md` §3.2).
+    AgentLink,
+    /// A token from the hub's sign-in tool, held by a registered client.
+    Session,
+}
+
+impl AckVia {
+    /// The evidence class law sees as `r6.resource.evidence`.
+    pub fn evidence(self) -> &'static str {
+        match self {
+            AckVia::Link => "link",
+            AckVia::AgentLink => "agent_link",
+            AckVia::Session => "session",
+            AckVia::MemberAct => "member_act",
+            AckVia::Operator => "operator",
+        }
+    }
+
+    /// The default reading of how strong the evidence is, as `r6.resource.evidence_rank`. A
+    /// reading, not a verdict: law may weigh the classes differently. The operator's relay is
+    /// the operator's word, not the person's, so it ranks below every act of the person's own.
+    pub fn evidence_rank(self) -> u8 {
+        match self {
+            AckVia::Operator => 0,
+            AckVia::Link | AckVia::AgentLink => 1,
+            AckVia::Session => 2,
+            AckVia::MemberAct => 3,
+        }
+    }
+
+    /// Whether this is the person acting, as opposed to their agent or the operator's relay.
+    pub fn is_persons_own(self) -> bool {
+        matches!(self, AckVia::Link | AckVia::Session | AckVia::MemberAct)
+    }
 }
 
 /// Where the queue stands: who is expected to move next.
@@ -215,7 +252,7 @@ impl Commitment {
     /// K2 gates every delta on this (PRD §5.1).
     pub fn owner_acknowledged(&self) -> bool {
         self.basis == Basis::TakenBySelf
-            || matches!(self.acknowledged.get(&self.owner.party_id), Some(AckVia::MemberAct | AckVia::Link))
+            || self.acknowledged.get(&self.owner.party_id).is_some_and(|via| via.is_persons_own())
     }
 
     /// The party a queue position names. Leads is a role, not a party.
