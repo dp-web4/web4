@@ -727,6 +727,10 @@ pub struct JoinRequest {
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_at: Option<DateTime<Utc>>,
+    /// The role the resolver decided in (`"membership"` / `"operator"`); `None`
+    /// while pending, and on resolutions recorded before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_as: Option<String>,
     /// The invite the join carried (commitments K5b), bound when the operator admits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invite_party_id: Option<String>,
@@ -1191,12 +1195,13 @@ impl HubState {
                     resolved_by: None,
                     reason: None,
                     resolved_at: None,
+                    resolved_as: None,
                     invite_party_id: invite_party_id.clone(),
                     invite_digest: invite_digest.clone(),
                 });
             }
             HubEvent::MemberJoinResolved {
-                request_id, approved, resolved_by, reason, resolved_at,
+                request_id, approved, resolved_by, reason, resolved_at, resolved_as,
             } => {
                 let member_lct = self.pending_joins.get(request_id).map(|jr| jr.member_lct_id);
                 if let Some(jr) = self.pending_joins.get_mut(request_id) {
@@ -1204,6 +1209,7 @@ impl HubState {
                     jr.resolved_by = Some(*resolved_by);
                     jr.reason = reason.clone();
                     jr.resolved_at = Some(*resolved_at);
+                    jr.resolved_as = resolved_as.clone();
                 }
                 // Admission standing: a denial increments the repeat counter; an
                 // approval (now a member) clears it.

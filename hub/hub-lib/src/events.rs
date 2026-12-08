@@ -405,10 +405,12 @@ pub enum HubEvent {
         invite_digest: Option<String>,
     },
 
-    /// An operator (Sovereign) resolved a pending join request — approved or
-    /// denied. On approval a `MemberAdded` is recorded alongside (the actual
-    /// admission); this event closes the queue entry, recording who decided and
-    /// why. The membrane is fully auditable: request → resolution, both witnessed.
+    /// A pending join request was resolved — approved or denied — by the
+    /// holder of the society's Membership role (`society-roles.md` §2.10) over
+    /// the channel, or by the operator plane as an override. On approval a
+    /// `MemberAdded` is recorded alongside (the actual admission); this event
+    /// closes the queue entry, recording who decided, in which role, and why.
+    /// The membrane is fully auditable: request → resolution, both witnessed.
     MemberJoinResolved {
         request_id: Uuid,
         approved: bool,
@@ -416,6 +418,16 @@ pub enum HubEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
         resolved_at: DateTime<Utc>,
+        /// The role `resolved_by` decided in: `"membership"` (the Membership
+        /// role's holder, channel tools) or `"operator"` (the loopback operator
+        /// plane, which signs as the Sovereign and overrides the role). §2.10:
+        /// each decision is recorded with the role and its current filler.
+        /// `None` on entries written before this field existed — those were all
+        /// operator-plane resolutions. Skipped when `None`, so an old entry
+        /// re-serializes byte-identically and its `entry_hash` still verifies
+        /// (pinned by `old_member_join_resolved_rehashes_identically`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resolved_as: Option<String>,
     },
 
     /// A blocked applicant (≥ admission `repeat_limit` denials) requested a

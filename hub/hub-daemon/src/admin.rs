@@ -1522,11 +1522,12 @@ fn event_summary(event: &HubEvent) -> String {
             short(member_lct_id),
             name.as_deref().map(html_escape).unwrap_or_default(),
         ),
-        HubEvent::MemberJoinResolved { request_id, approved, resolved_by, reason, .. } => format!(
-            "🚪 join {} (req {}) by {}{}",
+        HubEvent::MemberJoinResolved { request_id, approved, resolved_by, reason, resolved_as, .. } => format!(
+            "🚪 join {} (req {}) by {}{}{}",
             if *approved { "APPROVED" } else { "DENIED" },
             short(request_id),
             short(resolved_by),
+            resolved_as.as_deref().map(|r| format!(" as {}", html_escape(r))).unwrap_or_default(),
             reason.as_deref().map(|r| format!(" — {}", html_escape(r))).unwrap_or_default(),
         ),
         HubEvent::MemberJoinReviewRequested { member_lct_id, .. } => format!(

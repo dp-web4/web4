@@ -225,8 +225,14 @@ Joining is admission-by-law. A join request (the encrypted
 - **Deny** → `HTTP 403`, rejected.
 - **Escalate** → a `MemberJoinRequested` event is **witnessed** with status
   `pending_review`, and the applicant gets a `request_id` to poll. That witnessed
-  pending event *is* the admission queue the operator actions — nothing is
-  silently dropped.
+  pending event *is* the admission queue — nothing is silently dropped. The queue
+  belongs to whoever fills the **Membership** role (`society-roles.md` §2.10): the
+  hub drops a `notify:join_pending` notice in their mailbox, and they decide with
+  the channel tools `membership_list_joins` / `membership_resolve_join` (gated like
+  any channel tool, as `read:membership_list_joins` / `read:membership_resolve_join`,
+  then refused to anyone not holding Membership). The loopback operator plane
+  (`/admin/api/joins`) remains the Sovereign's override; each `MemberJoinResolved`
+  records `resolved_by` and `resolved_as` (`"membership"` or `"operator"`).
 
 The `admission` section of the law (`open`, `requires_sponsor`, `sponsor_role`,
 `min_trust_score`) is the natural place to express this, but any norm matching
