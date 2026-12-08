@@ -31,7 +31,11 @@ const SIGNIN_LABEL: &[u8] = b"web4-hub sign-in v1\n";
 const CONSENT_LABEL: &[u8] = b"web4-hub consent v1\n";
 pub(crate) const ACCESS_TTL_SECS: i64 = 3600;
 const REFRESH_TTL_DAYS: i64 = 30;
-const PENDING_TTL_MINS: i64 = 15;
+/// How long a started sign-in lives. The mail can take a carrier pass (five minutes) to leave.
+const PENDING_TTL_MINS: i64 = 30;
+/// Sign-ins one source may have started and not finished. Without it, a loop of requests would
+/// push everyone else's started sign-ins out of the table.
+const MAX_PENDING_PER_SOURCE: usize = 20;
 const CODE_TTL_SECS: i64 = 60;
 /// Sign-in mails one address may be sent in an hour.
 const MAILS_PER_ADDRESS_PER_HOUR: usize = 3;
@@ -86,6 +90,10 @@ pub(crate) struct Session {
     pub client_id: String,
     pub basis: SignInBasis,
     pub epoch: u64,
+    /// The sign-in this token descends from. Every refresh stays in its family.
+    pub family: String,
+    /// Which refresh in the family this is. A refresh token is good once, at the family's current number.
+    pub seq: u64,
 }
 
 impl Session {
@@ -105,14 +113,14 @@ fn mint_session(key: &[u8; 32], sess: &Session, kind: SessionKind, now: DateTime
         SessionKind::Access => chrono::Duration::seconds(ACCESS_TTL_SECS),
         SessionKind::Refresh => chrono::Duration::days(REFRESH_TTL_DAYS),
     };
-    mint_token(SESSION_LABEL, key, &[&sess.party_id, &sess.client_id, sess.basis.tag(), &sess.epoch.to_string(), kind.tag()],
-        now + ttl)
+    mint_token(SESSION_LABEL, key, &[&sess.party_id, &sess.client_id, sess.basis.tag(), &sess.epoch.to_string(), kind.tag(),
+        &sess.family, &sess.seq.to_string()], now + ttl)
 }
 
 /// Read a session token of the wanted kind. A refresh token is not an access token, or the
 /// reverse: the kind is under the MAC.
 pub(crate) fn read_session(key: &[u8; 32], token: &str, kind: SessionKind, now: DateTime<Utc>) -> Result<Session, LinkError> {
-    let (f, _digest) = read_token(SESSION_LABEL, key, token, 5, now)?;
+    let (f, _digest) = read_token(SESSION_LABEL, key, token, 7, now)?;
     if f[4] != kind.tag() {
         return Err(LinkError::Invalid);
     }
@@ -121,7 +129,133 @@ pub(crate) fn read_session(key: &[u8; 32], token: &str, kind: SessionKind, now: 
         client_id: f[1].clone(),
         basis: SignInBasis::of(&f[2]).ok_or(LinkError::Invalid)?,
         epoch: f[3].parse().map_err(|_| LinkError::Invalid)?,
+        family: f[5].clone(),
+        seq: f[6].parse().map_err(|_| LinkError::Invalid)?,
     })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Session families: a refresh token is used once
+// ---------------------------------------------------------------------------------------------
+//
+// Every client here is public, so a refresh token is rotated on use and a reused one ends its
+// whole family (OAuth 2.1 §4.3.1, RFC 9700 §4.14.2). A stolen refresh token is then good until
+// either holder next refreshes, and the second to try ends the session for both.
+
+/// One sign-in and the refreshes that descend from it.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct Family {
+    party_id: String,
+    client_id: String,
+    /// The number the one good refresh token carries.
+    seq: u64,
+    expires: DateTime<Utc>,
+    #[serde(default)]
+    revoked: bool,
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+struct Families {
+    families: std::collections::BTreeMap<String, Family>,
+}
+
+/// What became of a refresh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rotation {
+    /// The token was the family's current one. The next carries this number.
+    Rotated(u64),
+    /// The token had been used already. The family is ended.
+    Reused,
+    /// No such family, or it has ended or run out.
+    Gone,
+}
+
+static FAMILIES: LazyLock<Mutex<HashMap<std::path::PathBuf, Families>>> = LazyLock::new(Default::default);
+
+fn families_path(root: &std::path::Path) -> std::path::PathBuf {
+    root.join("chapter-sessions.json")
+}
+
+/// Read or change the hub's session families. The file (0600, beside the contact book) is read
+/// once and written through on every change, with families past their time dropped.
+fn with_families<T>(root: &std::path::Path, now: DateTime<Utc>, f: impl FnOnce(&mut Families) -> (T, bool)) -> Result<T, ApiError> {
+    let mut all = FAMILIES.lock().expect("families");
+    if !all.contains_key(root) {
+        let loaded = match std::fs::read(families_path(root)) {
+            Ok(b) => serde_json::from_slice(&b).map_err(|e| ApiError::internal(anyhow::anyhow!("sessions file: {e}")))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Families::default(),
+            Err(e) => return Err(ApiError::internal(e.into())),
+        };
+        all.insert(root.to_path_buf(), loaded);
+    }
+    let fams = all.get_mut(root).expect("just inserted");
+    let (out, changed) = f(fams);
+    if changed {
+        fams.families.retain(|_, v| v.expires > now);
+        let bytes = serde_json::to_vec_pretty(fams).map_err(|e| ApiError::internal(e.into()))?;
+        hub_lib::atomic_file::write_atomic_mode(&families_path(root), bytes, 0o600).map_err(ApiError::internal)?;
+    }
+    Ok(out)
+}
+
+/// Start a family for a new sign-in.
+fn open_family(root: &std::path::Path, party_id: &str, client_id: &str, now: DateTime<Utc>) -> Result<String, ApiError> {
+    let id = random_id();
+    with_families(root, now, |f| {
+        f.families.insert(id.clone(), Family { party_id: party_id.into(), client_id: client_id.into(), seq: 0,
+            expires: now + chrono::Duration::days(REFRESH_TTL_DAYS), revoked: false });
+        ((), true)
+    })?;
+    Ok(id)
+}
+
+/// Use a refresh token: it must be its family's current one. Anything else ends the family.
+fn rotate_family(root: &std::path::Path, family: &str, seq: u64, now: DateTime<Utc>) -> Result<Rotation, ApiError> {
+    with_families(root, now, |f| match f.families.get_mut(family) {
+        None => (Rotation::Gone, false),
+        Some(fam) if fam.revoked || fam.expires <= now => (Rotation::Gone, false),
+        Some(fam) if fam.seq == seq => {
+            fam.seq += 1;
+            fam.expires = now + chrono::Duration::days(REFRESH_TTL_DAYS);
+            (Rotation::Rotated(fam.seq), true)
+        }
+        Some(fam) => {
+            fam.revoked = true;
+            (Rotation::Reused, true)
+        }
+    })
+}
+
+/// Whether a session's family was ended by a reused refresh token. Its access tokens end with it.
+/// A family the hub has no note of is not "ended": the token's own MAC, epoch and hour stand.
+pub(crate) fn family_revoked(root: &std::path::Path, family: &str) -> bool {
+    !family.is_empty()
+        && with_families(root, Utc::now(), |f| (f.families.get(family).is_some_and(|x| x.revoked), false)).unwrap_or(false)
+}
+
+/// Who a request came from, for per-source limits.
+///
+/// A peer that isn't loopback is the source: its headers are its own to write. Behind a local
+/// proxy or tunnel (a loopback peer), the source is read from a header:
+/// - the one the host names in `HUB_CLIENT_IP_HEADER` (for example `cf-connecting-ip`), or
+/// - failing that, the **last** `x-forwarded-for` hop: the one the nearest proxy appended. The
+///   first hop is whatever the client wrote, so it is never used.
+///
+/// A value that isn't an address falls back to the peer.
+pub(crate) fn source_from(headers: &axum::http::HeaderMap, peer: &SocketAddr, named: Option<&str>) -> String {
+    if !peer.ip().is_loopback() {
+        return peer.ip().to_string();
+    }
+    let header = named.map(str::trim).filter(|n| !n.is_empty()).unwrap_or("x-forwarded-for");
+    headers.get(header).and_then(|v| v.to_str().ok())
+        .and_then(|v| v.rsplit(',').next())
+        .and_then(|v| v.trim().parse::<std::net::IpAddr>().ok())
+        .map(|ip| ip.to_string())
+        .unwrap_or_else(|| peer.ip().to_string())
+}
+
+pub(crate) fn source_of(headers: &axum::http::HeaderMap, peer: &SocketAddr) -> String {
+    source_from(headers, peer, std::env::var("HUB_CLIENT_IP_HEADER").ok().as_deref())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -134,6 +268,7 @@ struct Pending {
     redirect_uri: String,
     challenge: String,
     state: String,
+    source: String,
     expires: DateTime<Utc>,
 }
 
@@ -324,11 +459,19 @@ fn prune<T>(map: &mut HashMap<String, T>, now: DateTime<Utc>, expires: impl Fn(&
 ///
 /// surface: oauth_authorize   act: none yet (opens a request that lives for minutes, in memory)
 /// S: low/reversible   R: n/a
-/// W: pass [construct: the client is registered and live, and the redirect address is one of its own, matched exactly]
+/// W: pass [construct: the client is registered and live, and the redirect address is one of its own, matched exactly;
+///    one source may hold MAX_PENDING_PER_SOURCE started sign-ins]
 /// O: n/a   A: n/a   V: n/a
 /// verdict: PASS
 pub(crate) async fn oauth_authorize(
-    State(s): State<RestState>, Query(q): Query<HashMap<String, String>>,
+    State(s): State<RestState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: axum::http::HeaderMap,
+    q: Query<HashMap<String, String>>,
+) -> axum::response::Response {
+    authorize_as(&source_of(&headers, &peer), State(s), q).await
+}
+
+async fn authorize_as(
+    source: &str, State(s): State<RestState>, Query(q): Query<HashMap<String, String>>,
 ) -> axum::response::Response {
     let get = |k: &str| q.get(k).map(String::as_str).unwrap_or("");
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
@@ -354,9 +497,13 @@ pub(crate) async fn oauth_authorize(
     {
         let mut pending = PENDING.lock().expect("pending");
         prune(&mut pending, now, |p| p.expires);
+        if pending.values().filter(|p| p.source == source).count() >= MAX_PENDING_PER_SOURCE {
+            return signin_page(StatusCode::TOO_MANY_REQUESTS, "Too many sign-ins",
+                "<h1>Too many sign-ins were started from here</h1><p>Finish one of them, or wait half an hour and try again.</p>");
+        }
         pending.insert(id.clone(), Pending {
             client_id: client.client_id.clone(), redirect_uri: get("redirect_uri").to_string(),
-            challenge: get("code_challenge").to_string(), state: get("state").to_string(),
+            challenge: get("code_challenge").to_string(), state: get("state").to_string(), source: source.to_string(),
             expires: now + chrono::Duration::minutes(PENDING_TTL_MINS),
         });
     }
@@ -580,7 +727,8 @@ fn token_answer(key: &[u8; 32], sess: &Session, now: DateTime<Utc>) -> axum::res
 /// surface: oauth_token   act: issue a session to a registered client for a person who agreed
 /// S: medium/reversible [construct: one hour, renewable for thirty days; voided by epoch or client]
 /// R: n/a   W: pass [construct: the code is single-use, a minute old at most, bound to the client, the redirect
-///    address and the PKCE challenge; a refresh re-reads the client and the person's epoch]
+///    address and the PKCE challenge; a refresh re-reads the client and the person's epoch, is good once,
+///    and a reused one ends its family (rotate_family)]
 /// O: pass [construct: the code is removed before it is checked, so a replay finds nothing]
 /// A: n/a [construct: a session is evidence, not an act; acts made with it carry via=session]
 /// V: present [construct: party_credentials_voided, client_revoked]
@@ -608,7 +756,11 @@ pub(crate) async fn oauth_token(
                 return oauth_error(StatusCode::BAD_REQUEST, "invalid_client", "that app's access was withdrawn");
             }
             let me = state.invites.canonical_id(&code.party_id);
-            let sess = Session { epoch: state.chapter.epoch(&me), party_id: me, client_id: code.client_id, basis: code.basis };
+            let Ok(family) = open_family(&s.paths.root, &me, &code.client_id, now) else {
+                return oauth_error(StatusCode::INTERNAL_SERVER_ERROR, "server_error", "the session couldn't be started; try again");
+            };
+            let sess = Session { epoch: state.chapter.epoch(&me), party_id: me, client_id: code.client_id, basis: code.basis,
+                family, seq: 0 };
             token_answer(&key, &sess, now)
         }
         "refresh_token" => {
@@ -616,7 +768,7 @@ pub(crate) async fn oauth_token(
                 Ok(sess) => sess,
                 Err(_) => return oauth_error(StatusCode::BAD_REQUEST, "invalid_grant", "that refresh token isn't good"),
             };
-            if !get("client_id").is_empty() && get("client_id") != sess.client_id {
+            if get("client_id") != sess.client_id {
                 return oauth_error(StatusCode::BAD_REQUEST, "invalid_grant", "that refresh token belongs to another app");
             }
             if state.chapter.live_client(&sess.client_id).is_none() {
@@ -626,7 +778,14 @@ pub(crate) async fn oauth_token(
             if sess.epoch != state.chapter.epoch(&me) || !knows(&state, &me) {
                 return oauth_error(StatusCode::BAD_REQUEST, "invalid_grant", "sign in again");
             }
-            token_answer(&key, &Session { party_id: me, ..sess }, now)
+            // Good once. A second use means two holders, so the family ends for both.
+            match rotate_family(&s.paths.root, &sess.family, sess.seq, now) {
+                Ok(Rotation::Rotated(seq)) => token_answer(&key, &Session { party_id: me, seq, ..sess }, now),
+                Ok(Rotation::Reused) =>
+                    oauth_error(StatusCode::BAD_REQUEST, "invalid_grant", "that refresh token was already used, so the session was ended; sign in again"),
+                Ok(Rotation::Gone) => oauth_error(StatusCode::BAD_REQUEST, "invalid_grant", "sign in again"),
+                Err(_) => oauth_error(StatusCode::INTERNAL_SERVER_ERROR, "server_error", "the session couldn't be refreshed; try again"),
+            }
         }
         _ => oauth_error(StatusCode::BAD_REQUEST, "unsupported_grant_type", "use authorization_code or refresh_token"),
     }
@@ -695,7 +854,8 @@ pub(crate) mod testing {
 
     /// A session for tests, as the token route would issue it.
     pub(crate) fn session_for(key: &[u8; 32], party_id: &str, client_id: &str, basis: SignInBasis, epoch: u64) -> String {
-        mint_session(key, &Session { party_id: party_id.into(), client_id: client_id.into(), basis, epoch },
+        mint_session(key, &Session { party_id: party_id.into(), client_id: client_id.into(), basis, epoch,
+            family: String::new(), seq: 0 },
             SessionKind::Access, Utc::now())
     }
 }
@@ -745,6 +905,88 @@ mod tests {
     const VERIFIER: &str = "a-verifier-that-is-long-enough-to-be-a-real-one-0123456789";
     const REDIRECT: &str = "https://site.example.org/auth/callback";
 
+    #[tokio::test]
+    async fn a_refresh_token_is_used_once_and_a_reused_one_ends_the_session_for_both_holders() {
+        let (_dir, s) = fresh_rest_state(None).await;
+        let (nat, yem) = (contact(&s, "Natalie Lead").await, contact(&s, "Yemaya Co").await);
+        committee(&s, "Chapter leads", vec![nat.clone(), yem.clone()], vec![], true).await;
+        let client_id = { let _serial = COMMITMENT_LOCK.lock().await;
+            register_client(&s, ClientBody { name: "Chapter app".into(), redirect_uris: vec!["https://app.example/cb".into()], origins: vec![] })
+                .await.unwrap()["client_id"].as_str().unwrap().to_string() };
+        let key = link_key_or_create(&s.paths.root).unwrap();
+        let now = Utc::now();
+        let family = open_family(&s.paths.root, &yem.party_id, &client_id, now).unwrap();
+        let sess = Session { party_id: yem.party_id.clone(), client_id: client_id.clone(), basis: SignInBasis::Email, epoch: 0,
+            family: family.clone(), seq: 0 };
+        let first = mint_session(&key, &sess, SessionKind::Refresh, now);
+        let refresh = |t: &str| oauth_token(State(s.clone()),
+            form(&[("grant_type", "refresh_token"), ("refresh_token", t), ("client_id", &client_id)]));
+        let tokens = |r: axum::response::Response| async move {
+            let v: serde_json::Value = serde_json::from_str(&body_text(r).await).unwrap();
+            (v["access_token"].as_str().unwrap().to_string(), v["refresh_token"].as_str().unwrap().to_string())
+        };
+
+        // The holder refreshes twice: each token works once and hands on the next.
+        let r = refresh(&first).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let (_, second) = tokens(r).await;
+        assert_ne!(second, first);
+        let r = refresh(&second).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let (access, third) = tokens(r).await;
+        let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
+        assert!(caller_of(&s, &state, &bearer(&access)).is_ok());
+
+        // Someone presents the first token again (a thief, or the holder after a theft). The hub
+        // can't tell which, so the session ends for both: the newest refresh and the access token too.
+        let r = refresh(&first).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        assert!(body_text(r).await.contains("already used"));
+        assert_eq!(refresh(&third).await.status(), StatusCode::BAD_REQUEST, "the family is ended");
+        assert_eq!(caller_of(&s, &state, &bearer(&access)).err().map(|e| e.status), Some(StatusCode::UNAUTHORIZED));
+        assert!(family_revoked(&s.paths.root, &family));
+
+        // It is on disk, 0600, so a restart doesn't forget which tokens were used.
+        let on_disk: Families = serde_json::from_slice(&std::fs::read(families_path(&s.paths.root)).unwrap()).unwrap();
+        assert!(on_disk.families[&family].revoked);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(families_path(&s.paths.root)).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        // A token from a family the hub never opened is refused.
+        let stray = mint_session(&key, &Session { family: "nope".into(), ..sess }, SessionKind::Refresh, now);
+        assert_eq!(refresh(&stray).await.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn one_source_can_only_start_so_many_sign_ins_and_a_forged_first_hop_is_not_a_source() {
+        let (_dir, s) = fresh_rest_state(None).await;
+        let client_id = { let _serial = COMMITMENT_LOCK.lock().await;
+            register_client(&s, ClientBody { name: "Chapter app".into(), redirect_uris: vec!["https://app.example/cb".into()], origins: vec![] })
+                .await.unwrap()["client_id"].as_str().unwrap().to_string() };
+        let ask = || query(&[("response_type", "code"), ("client_id", &client_id), ("redirect_uri", "https://app.example/cb"),
+            ("code_challenge", "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"), ("code_challenge_method", "S256"), ("state", "x")]);
+        for _ in 0..MAX_PENDING_PER_SOURCE {
+            assert_eq!(authorize_as("203.0.113.7", State(s.clone()), ask()).await.status(), StatusCode::OK);
+        }
+        assert_eq!(authorize_as("203.0.113.7", State(s.clone()), ask()).await.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(authorize_as("203.0.113.8", State(s.clone()), ask()).await.status(), StatusCode::OK, "someone else still can");
+
+        // Behind a local proxy, the source is the hop the proxy appended, never the one the client wrote.
+        let local: SocketAddr = "127.0.0.1:5000".parse().unwrap();
+        let far: SocketAddr = "198.51.100.9:5000".parse().unwrap();
+        let mut h = axum::http::HeaderMap::new();
+        h.insert("x-forwarded-for", "10.9.9.9, 203.0.113.50".parse().unwrap());
+        h.insert("cf-connecting-ip", "192.0.2.77".parse().unwrap());
+        assert_eq!(source_from(&h, &local, None), "203.0.113.50");
+        assert_eq!(source_from(&h, &local, Some("cf-connecting-ip")), "192.0.2.77", "only when the host names it");
+        assert_eq!(source_from(&h, &far, Some("cf-connecting-ip")), "198.51.100.9", "a direct peer's headers are its own");
+        h.insert("x-forwarded-for", "not an address".parse().unwrap());
+        assert_eq!(source_from(&h, &local, None), "127.0.0.1");
+        assert_eq!(source_from(&axum::http::HeaderMap::new(), &local, None), "127.0.0.1");
+    }
+
     #[test]
     fn pkce_s256_matches_the_rfc_s_own_example() {
         // RFC 7636, appendix B.
@@ -775,16 +1017,16 @@ mod tests {
             ("code_challenge", &challenge), ("code_challenge_method", "S256"), ("state", "xyz 1")]);
 
         // An unknown client, or a redirect address that isn't the client's own, gets a page and no redirect.
-        let r = oauth_authorize(State(s.clone()), ask("not-a-client", REDIRECT)).await;
+        let r = authorize_as("t", State(s.clone()), ask("not-a-client", REDIRECT)).await;
         assert_eq!(r.status(), StatusCode::BAD_REQUEST);
-        let r = oauth_authorize(State(s.clone()), ask(&client_id, "https://evil.example/cb")).await;
+        let r = authorize_as("t", State(s.clone()), ask(&client_id, "https://evil.example/cb")).await;
         assert_eq!(r.status(), StatusCode::BAD_REQUEST);
         assert!(!body_text(r).await.contains("evil.example"));
         // No PKCE, no sign-in.
-        let r = oauth_authorize(State(s.clone()), query(&[("response_type", "code"), ("client_id", &client_id), ("redirect_uri", REDIRECT)])).await;
+        let r = authorize_as("t", State(s.clone()), query(&[("response_type", "code"), ("client_id", &client_id), ("redirect_uri", REDIRECT)])).await;
         assert_eq!(r.status(), StatusCode::BAD_REQUEST);
 
-        let page = body_text(oauth_authorize(State(s.clone()), ask(&client_id, REDIRECT)).await).await;
+        let page = body_text(authorize_as("t", State(s.clone()), ask(&client_id, REDIRECT)).await).await;
         assert!(page.contains("Chapter site wants to show you your chapter"));
         let pending = between(&page, "/oauth/authorize/", "/mail").to_string();
 
@@ -830,7 +1072,7 @@ mod tests {
         assert_eq!(oauth_token(State(s.clone()), trade(&code, VERIFIER, &client_id)).await.status(), StatusCode::BAD_REQUEST);
 
         // Start again, and trade properly.
-        let page = body_text(oauth_authorize(State(s.clone()), ask(&client_id, REDIRECT)).await).await;
+        let page = body_text(authorize_as("t", State(s.clone()), ask(&client_id, REDIRECT)).await).await;
         let pending = between(&page, "/oauth/authorize/", "/mail").to_string();
         // This time by chapter link.
         let key = { let _serial = COMMITMENT_LOCK.lock().await; key_of(&s).unwrap() };
@@ -853,7 +1095,8 @@ mod tests {
         assert_eq!(caller.viewer.party(), Some(yem.party_id.as_str()));
         assert_eq!(caller.evidence, Some(Evidence { via: AckVia::Session, rank: 1 }));
         assert_eq!(caller.client_id.as_deref(), Some(client_id.as_str()));
-        let mailed_session = Session { party_id: nat.party_id.clone(), client_id: client_id.clone(), basis: SignInBasis::Email, epoch: 0 };
+        let mailed_session = Session { party_id: nat.party_id.clone(), client_id: client_id.clone(), basis: SignInBasis::Email, epoch: 0,
+            family: String::new(), seq: 0 };
         assert_eq!(mailed_session.evidence(), Evidence { via: AckVia::Session, rank: 2 });
         // A refresh token isn't an access token, and the reverse.
         assert_eq!(caller_of(&s, &state, &bearer(&refresh)).err().map(|e| e.status), Some(StatusCode::UNAUTHORIZED));
@@ -862,15 +1105,20 @@ mod tests {
         let link = mint_home(&key, &yem.party_id, Utc::now());
         assert_eq!(caller_of(&s, &state, &bearer(&link)).unwrap().evidence, Some(Evidence::from(AckVia::Link)));
 
-        // Refreshing gives a new session.
-        let again = oauth_token(State(s.clone()), form(&[("grant_type", "refresh_token"), ("refresh_token", &refresh)])).await;
+        // Refreshing gives a new session and a new refresh token. It has to name its client.
+        assert_eq!(oauth_token(State(s.clone()), form(&[("grant_type", "refresh_token"), ("refresh_token", &refresh)])).await.status(),
+            StatusCode::BAD_REQUEST, "a refresh names its client");
+        let again = oauth_token(State(s.clone()), form(&[("grant_type", "refresh_token"), ("refresh_token", &refresh), ("client_id", &client_id)])).await;
         assert_eq!(again.status(), StatusCode::OK);
+        let again: serde_json::Value = serde_json::from_str(&body_text(again).await).unwrap();
+        let (access, refresh) = (again["access_token"].as_str().unwrap().to_string(), again["refresh_token"].as_str().unwrap().to_string());
+        assert!(caller_of(&s, &state, &bearer(&access)).is_ok());
 
         // Signing out everywhere ends the session, the refresh and the link they held; a link minted after works.
         { let _serial = COMMITMENT_LOCK.lock().await; void_credentials(&s, &yem.party_id, AckVia::Link, None).await.expect("void"); }
         let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
         assert_eq!(caller_of(&s, &state, &bearer(&access)).err().map(|e| e.status), Some(StatusCode::UNAUTHORIZED));
-        assert_eq!(oauth_token(State(s.clone()), form(&[("grant_type", "refresh_token"), ("refresh_token", &refresh)])).await.status(),
+        assert_eq!(oauth_token(State(s.clone()), form(&[("grant_type", "refresh_token"), ("refresh_token", &refresh), ("client_id", &client_id)])).await.status(),
             StatusCode::BAD_REQUEST);
         assert_eq!(caller_of(&s, &state, &bearer(&link)).err().map(|e| e.status), Some(StatusCode::UNAUTHORIZED));
         let fresh = mint_home_at(&key, &yem.party_id, state.chapter.epoch(&yem.party_id), Utc::now());
@@ -889,6 +1137,6 @@ mod tests {
           chapter_witness(&s, HubEvent::ClientRevoked { client_id: client_id.clone(), revoked_by: s.sovereign_lct_id }).await.expect("revoke"); }
         let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
         assert_eq!(caller_of(&s, &state, &bearer(&nat_access)).err().map(|e| e.status), Some(StatusCode::UNAUTHORIZED));
-        assert_eq!(oauth_authorize(State(s.clone()), ask(&client_id, REDIRECT)).await.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(authorize_as("t", State(s.clone()), ask(&client_id, REDIRECT)).await.status(), StatusCode::BAD_REQUEST);
     }
 }

@@ -64,9 +64,17 @@ A client that wants a person's own view, or wants to act for them, sends them to
      -d '{"name":"Chapter site","redirect_uris":["https://site.example.org/auth/callback"],"origins":["https://site.example.org"]}'
    ```
    It answers with a `client_id`. `POST …/clients/<client_id>/revoke` ends every session it holds.
+
+   **If the hub sits behind a proxy or tunnel,** tell it which header carries the visitor's address, so its per-visitor limits count real visitors: set `HUB_CLIENT_IP_HEADER` (for example `cf-connecting-ip` behind Cloudflare). Unset, the hub uses the last `X-Forwarded-For` hop, the one the nearest proxy added. It never trusts the first hop, which is whatever the visitor wrote.
 2. **The client starts sign-in** with OAuth 2.1's authorization code and PKCE (S256). There is no client secret. `GET /.well-known/oauth-authorization-server` names the two routes.
 3. **The person shows the hub it's them**, on the hub's own page: the address the chapter has for them (the hub mails a one-time link), or their chapter link.
 4. **The client gets** an access token (one hour) and a refresh token (thirty days), and sends the access token as a bearer.
+
+Three things a client must do:
+
+- **Check `state`.** Send a fresh random `state` with each sign-in, keep it with the browser that started it, and refuse a callback whose `state` isn't that one. The hub's page asks the person to open their mailed link in the same browser but can't enforce it; your `state` check is what stops someone else's sign-in being finished in your user's browser.
+- **Use each refresh token once.** A refresh (`grant_type=refresh_token`, with your `client_id`) answers with a new access token **and a new refresh token**. Keep the new one and drop the old. If an old one is ever presented again, the hub ends that whole session, for whoever holds it: it can't tell a thief from you. Don't fire two refreshes at once.
+- **A started sign-in lasts 30 minutes.** The mailed link can take a few minutes to arrive.
 
 What a session can do is what the person can do from their own chapter page. `GET /app/v1/me` says who the hub takes the caller to be, what they showed (`evidence`), and through which app.
 
@@ -84,6 +92,10 @@ Every write answers one of three ways:
 
 Send an `Idempotency-Key` header with a write you may retry. A repeat with the same key returns the first answer and records nothing new.
 
+- **One key, one request.** The same key on a different route or body is refused (422). Make a new key for each new thing you ask.
+- **A repeat that arrives while the first is still running** is refused (409). Wait a moment and send it again; it then gets the first one's answer.
+- Keys are kept for a day, per person.
+
 ## An agent as a client
 
 A person can hand their own AI assistant the chapter. The hub speaks the Model Context Protocol at `POST /mcp`.
@@ -94,7 +106,7 @@ A person can hand their own AI assistant the chapter. The hub speaks the Model C
   ```
 - **The assistant acts as that person,** and the hub records each thing it does as done by an agent (`agent_link`), not by the person.
 - **It is offered the tools of the roles its person holds:** a visitor's, a chapter person's, a lead's. Each tool is one route of this contract.
-- **Two things an agent can't do:** send a message to other people on its own (it waits for a person), and confirm something that is waiting for a second lead.
+- **What an assistant on a link can't do:** plan an event or add a milestone (each puts other people on jobs and emails them; its person does those). Also: send a message to other people on its own (it waits for a person), and confirm something that is waiting for a second lead.
 - **To cut it off,** the person presses "Sign out of every app". The link also stops after 30 days.
 
 With no key at all, an agent gets the visitor's tools: read the public chapter, and ask to join.

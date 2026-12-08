@@ -1364,6 +1364,11 @@ pub enum HubEvent {
         /// What it carries. (`kind` is this enum's own tag.)
         broadcast_kind: crate::chapter::BroadcastKind,
         event_id: String,
+        /// The digest of what it sends: the event's listing (an announcement) or its recap. It is
+        /// part of the act, so a second lead confirms these words and no others, and the carrier
+        /// delivers only while they are still what the event shows.
+        #[serde(default)]
+        content_sha256: String,
         audience_count: u32,
         by: String,
         via: crate::commitments::AckVia,

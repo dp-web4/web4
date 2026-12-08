@@ -88,6 +88,25 @@ pub(crate) fn builtin_floor(action: &str) -> Option<u8> {
     }
 }
 
+/// An act that puts other people on jobs mails each of them. An assistant holding only its
+/// person's link doesn't do that by itself (`PRD_CHAPTER_LEADS_ASKS.md` §3.3: an agent never
+/// sends a message to other people alone). These acts are several records, not one, so they
+/// can't wait for a second hand yet: from an assistant they are refused, and its person does
+/// them from their own page.
+pub(crate) fn not_an_assistant_alone(via: AckVia, what: &str) -> Result<(), ApiError> {
+    if via == AckVia::AgentLink {
+        return Err(ApiError { status: StatusCode::FORBIDDEN, message: format!(
+            "an assistant can't {what} by itself: it puts other people on jobs and emails them. Its person does that from their own chapter page") });
+    }
+    Ok(())
+}
+
+/// How a notice names who did something: the person, or their assistant when the act came by
+/// an agent link. The record says `agent_link`; what people are told says the same.
+pub(crate) fn acted_as(name: &str, via: AckVia) -> String {
+    if via == AckVia::AgentLink { format!("{name}'s assistant") } else { name.to_string() }
+}
+
 /// Whether `law` has a norm about `action` by name: `r6.request.action == <action>` or
 /// `r6.request.action in [..., <action>, ...]`. Such a law has spoken, and the built-in floor
 /// steps back.

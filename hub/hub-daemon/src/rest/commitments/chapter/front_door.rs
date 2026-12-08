@@ -247,8 +247,9 @@ fn kind_of(kind: BroadcastKind) -> MessageKind {
 /// R: n/a
 /// W: pass [construct: a lead of the event's committee or a chapter lead, re-read under COMMITMENT_LOCK;
 ///    then evidence_law_says: the built-in floor asks for the person's own key, or a second lead]
-/// O: pass [construct: ch::check (listed or recapped, once per kind) before it is recorded or may wait;
-///    nothing is mailed until the act is on the record]
+/// O: pass [construct: ch::check (listed or recapped, once per kind, and the listing's or recap's digest is the
+///    one this act names) before it is recorded or may wait; nothing is mailed until the act is on the record,
+///    and the carrier delivers only while the event still shows those words]
 /// A: pass [construct: ChapterBroadcastSent carries by, via, the audience count, and the second hand when there was one]
 /// V: present [construct: escalate -> waits for a second lead; a waiting one can be discarded]
 /// verdict: PASS
@@ -263,20 +264,39 @@ pub(crate) async fn send_broadcast(
     if !leads_it {
         return Err(ApiError { status: StatusCode::FORBIDDEN, message: "only a lead can send to the chapter's list".into() });
     }
+    if kind == BroadcastKind::Announcement && e.starts_at <= Utc::now() {
+        return Err(ApiError::conflict(format!("{} has already started: there's nothing left to announce", e.title)));
+    }
     let book = load_book(s)?;
     let prefs = load_prefs(&s.paths.root)?;
     let audience_count = audience(&state, &book, &prefs, kind_of(kind), &e.committee_id).len() as u32;
+    // The words this sends, by digest. They are part of the act: a second lead confirms these.
+    let content_sha256 = match kind {
+        BroadcastKind::Announcement => e.listing.as_ref(),
+        BroadcastKind::Recap => e.recap.as_ref(),
+    }.map(|p| p.sha256.clone()).unwrap_or_default();
     let broadcast_id = ch::new_id();
     let outcome = governed_act(s, LEAD_ROLE, HubEvent::ChapterBroadcastSent {
-        broadcast_id: broadcast_id.clone(), broadcast_kind: kind, event_id: event_id.to_string(), audience_count,
+        broadcast_id: broadcast_id.clone(), broadcast_kind: kind, event_id: event_id.to_string(), content_sha256, audience_count,
         by: by.to_string(), via: ev.via, link_digest: digest.clone(), proposal_id: None, confirmed_by: None, confirmed_via: None,
     }, by, ev, digest).await?;
     Ok((broadcast_id, outcome))
 }
 
+/// A mail subject can't carry a line break. Event titles are checked as one plain line when
+/// they are recorded; this is the carrier's own guard, so a header never depends on that.
+fn header_safe(s: &str) -> String {
+    s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+}
+
 /// The broadcast mails the carrier should send now: for each broadcast of the last few days,
 /// one message to each person who (still) asked for that kind. A person who left or changed
 /// their mind since is not written to.
+///
+/// **Only the words that were sent.** A broadcast names its listing or recap by digest. If the
+/// event shows different words now (re-listed, the recap replaced, taken down), nothing more
+/// is delivered for it: nobody agreed to mail the new words. An announcement also stops once
+/// the event has started.
 pub(crate) fn broadcast_notices(
     s: &RestState, state: &HubState, book: &ContactBook, base: Option<&str>, key: Option<&[u8; 32]>, now: DateTime<Utc>,
 ) -> Vec<(String, PartyRef, String, String)> {
@@ -289,6 +309,13 @@ pub(crate) fn broadcast_notices(
     let mut out = Vec::new();
     for b in recent {
         let Some(e) = state.chapter.events.get(&b.event_id) else { continue };
+        let shown = match b.kind {
+            BroadcastKind::Announcement => e.listing.as_ref(),
+            BroadcastKind::Recap => e.recap.as_ref(),
+        }.map(|p| p.sha256.as_str());
+        if shown != Some(b.content_sha256.as_str()) || (b.kind == BroadcastKind::Announcement && e.starts_at <= now) {
+            continue;
+        }
         let (subject, text) = match b.kind {
             BroadcastKind::Announcement => {
                 let Some(d) = listing_of(&file, e) else { continue };
@@ -319,7 +346,7 @@ pub(crate) fn broadcast_notices(
                     s.hub_name, prefs_url(base, key, &p.party_id, now)),
                 _ => String::new(),
             };
-            out.push((format!("bcast:{}:{}", b.broadcast_id, p.party_id), p, subject.clone(), format!("{text}{foot}")));
+            out.push((format!("bcast:{}:{}", b.broadcast_id, p.party_id), p, header_safe(&subject), format!("{text}{foot}")));
         }
     }
     out
@@ -652,6 +679,17 @@ mod tests {
         assert!(mails(&s).is_empty(), "nothing is mailed while it waits");
         // A session waits too; an agent never sends alone.
         // (One waiting announcement is enough: a second ask for the same event is refused once the first is sent.)
+
+        // What waits is these words. If the event is re-listed with other words before the second
+        // lead presses confirm, the confirmation is refused: it would mail words they didn't read.
+        let moved = EventDetails { place: "Somewhere else entirely".into(), ..details() };
+        list_event(&s, &event_id, &moved, &quinn.party_id, AckVia::Link, None).await.expect("re-list");
+        let refused = confirm_act(&s, &proposal_id, &nat.party_id, AckVia::Link).await.unwrap_err();
+        assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.message);
+        assert!(refused.message.contains("changed since"), "{}", refused.message);
+        assert!(state_of(&s).chapter.broadcasts.is_empty() && mails(&s).is_empty());
+        // Put back as it was, the same act can be confirmed.
+        list_event(&s, &event_id, &details(), &quinn.party_id, AckVia::Link, None).await.expect("list as before");
         confirm_act(&s, &proposal_id, &nat.party_id, AckVia::Link).await.expect("a second lead confirms");
         let sent = mails(&s);
         assert_eq!(sent.len(), 1, "only Bo asked for announcements: {sent:?}");
@@ -659,6 +697,15 @@ mod tests {
         assert!(sent[0].3.contains("Winter demo night") && sent[0].3.contains("Downtown Portland") && sent[0].3.contains("https://lu.ma/example"));
         assert!(sent[0].3.contains("https://hub.example/p/"), "every broadcast carries the person's own preferences link");
         assert_eq!(state_of(&s).chapter.broadcasts.values().next().unwrap().audience_count, 1);
+        // The record names the words that went out.
+        let b = state_of(&s).chapter.broadcasts.values().next().unwrap().clone();
+        assert_eq!(Some(b.content_sha256.as_str()), state_of(&s).chapter.events[&event_id].listing.as_ref().map(|p| p.sha256.as_str()));
+        // A re-listing after it was sent stops delivery: the new words are nobody's broadcast.
+        list_event(&s, &event_id, &moved, &quinn.party_id, AckVia::Link, None).await.expect("re-list");
+        assert!(mails(&s).is_empty(), "the changed listing is not mailed under the old confirmation");
+        list_event(&s, &event_id, &details(), &quinn.party_id, AckVia::Link, None).await.expect("list as before");
+        assert_eq!(mails(&s).len(), 1);
+        assert_eq!(header_safe("Hub: a\r\nBcc: x"), "Hub: a  Bcc: x");
         // Sent once.
         assert_eq!(send_broadcast(&s, &event_id, BroadcastKind::Announcement, &pat.party_id, AckVia::MemberAct, None).await
             .unwrap_err().status, StatusCode::CONFLICT);
@@ -690,6 +737,39 @@ mod tests {
         // The recap can be taken down, and then the archive is empty.
         unpublish_recap(&s, &event_id, &pat.party_id, AckVia::Link, None).await.expect("down");
         assert!(view(&s).recaps.is_empty());
+    }
+
+    /// An announcement stops at the event's start. The event here starts tomorrow, inside the
+    /// delivery window, so it is the start that stops it and not the window.
+    #[tokio::test]
+    async fn an_announcement_is_not_delivered_once_the_event_has_started() {
+        let (_dir, s) = fresh_rest_state(None).await;
+        let (nat, yem, pat) = (contact(&s, "Natalie Lead").await, contact(&s, "Yemaya Co").await, contact(&s, "Pat Partner").await);
+        committee(&s, "Chapter leads", vec![nat.clone(), yem.clone()], vec![], true).await;
+        let events = committee(&s, "Events", vec![pat.clone()], vec![], false).await;
+        let key = link_key_or_create(&s.paths.root).unwrap();
+        let now = Utc::now();
+        let _serial = COMMITMENT_LOCK.lock().await;
+        let ask = JoinBody { name: "Bo Builder".into(), address: "bo.start@front.example".into(), announcements: true,
+            recaps: false, committees: vec![] };
+        let req = request_join(&state_of(&s), &ask, "src-start", now).expect("taken");
+        let bo = confirm_join(&s, &req, now).await.unwrap();
+        let date = (now + chrono::Duration::days(1)).with_timezone(&chapter_offset()).format("%Y-%m-%d").to_string();
+        let planned = plan_event(&s, PlanBody { title: "Tomorrow's meetup".into(), date, time: "23:00".into(),
+            committee_id: events.clone(), owner: pat.party_id.clone(), backup: nat.party_id.clone(), items: None },
+            &pat.party_id, AckVia::Link, None, false).await.expect("plan");
+        let event_id = planned["event_id"].as_str().unwrap().to_string();
+        list_event(&s, &event_id, &details(), &pat.party_id, AckVia::Link, None).await.expect("list");
+        let (_, out) = send_broadcast(&s, &event_id, BroadcastKind::Announcement, &pat.party_id, AckVia::MemberAct, None).await.expect("sent");
+        assert!(matches!(out, ActOutcome::Recorded { .. }));
+        let book = load_book(&s).unwrap();
+        let at = |when: DateTime<Utc>| broadcast_notices(&s, &state_of(&s), &book, Some("https://hub.example"), Some(&key), when);
+        let starts = state_of(&s).chapter.events[&event_id].starts_at;
+        assert!(starts - now < chrono::Duration::days(BROADCAST_WINDOW_DAYS), "the start is inside the delivery window");
+        let before = at(starts - chrono::Duration::minutes(1));
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].1.party_id, bo);
+        assert!(at(starts + chrono::Duration::minutes(1)).is_empty(), "nothing is announced after it has begun");
     }
 
     async fn contact_in_lock(s: &RestState, name: &str) -> String {

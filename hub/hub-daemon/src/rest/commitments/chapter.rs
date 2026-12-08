@@ -1445,7 +1445,7 @@ pub(crate) fn due_notices(
         let planner = state.invites.canonical_id(&e.planned_by);
         let items: Vec<String> = items_of_event(state, &e.event_id).iter()
             .map(|c| c.title.rsplit(": ").next().unwrap_or(&c.title).to_string()).collect();
-        let by = first_name(&name_by_id(state, book, &planner));
+        let by = acted_as(&first_name(&name_by_id(state, book, &planner)), e.via);
         let owner = canonical(state, &e.owner);
         let backup = canonical(state, &e.backup);
         let _ = &items;
