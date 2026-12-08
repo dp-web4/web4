@@ -68,7 +68,7 @@ pub struct McpState {
     /// Hub law snapshot (loaded at open). PolicyEntity gate runs
     /// before each act-recording tool commits to the ledger.
     ///
-    /// RwLock for hot-reload via the REST `/v1/admin/reload-law` endpoint;
+    /// RwLock for hot-reload via the operator-plane `/v1/admin/reload-law` endpoint;
     /// any subsequent MCP tool-call picks up the swapped-in law on its
     /// next .read() lock.
     pub law: Arc<tokio::sync::RwLock<Option<Law>>>,
