@@ -158,7 +158,10 @@ _ROLE_DESCRIPTIONS: Dict[SocietyRole, str] = {
     SocietyRole.ARCHIVIST: "Ledger integrity, chain maintenance, historical queries",
     SocietyRole.CITIZEN: "Base standing — genesis role, immutable once granted",
     SocietyRole.MAINTAINER: "Periodic examination and repair of the entity's standing state",
-    SocietyRole.MEMBERSHIP: "The society's front door: admission, outside relationships, and what the society exposes (society-roles.md §2.10)",
+    SocietyRole.MEMBERSHIP: (
+        "The society's front door: admission, outside relationships, "
+        "and what the society exposes (society-roles.md §2.10)"
+    ),
     SocietyRole.WITNESS: "Independent attestation of other roles' actions",
     SocietyRole.AUDITOR: "T3/V3 validation and trust auditing",
 }
