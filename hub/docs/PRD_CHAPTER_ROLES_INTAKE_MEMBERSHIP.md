@@ -124,7 +124,7 @@ onto `RoleAssigned` without changing the role's identity.
   can't name two people (`chapter.rs:1379-1380`). A role holding is allowed to have no backup
   (a hand-back can leave one), so the route fills the pair in this order: owner = the role's
   primary, else its backup, else a chapter lead; backup = the role's backup, else the first chapter
-  lead who isn't the owner. It 503s only when the chapter has no two distinct people among the
+  lead *in seat order* who isn't the owner. It 503s only when the chapter has no two distinct people among the
   role's holders and its leads, which is exactly today's "needs two people" condition, not a new
   one. The same fill applies to every role a message can route to (§5), not just Intake. An AI
   holder is never filled in as the *backup* of an AI owner: the second person is always a party.
@@ -187,9 +187,10 @@ or their authority to assign), never the Sovereign.
   The values are:
   - `Out`: the slot's holder leaves the role. This is the default for `Primary` and `Backup`.
   - `ToBackup`: the primary moves down to backup, and is valid only for the `Primary` slot. If
-    the role already has a backup, that backup leaves the role, which is a removal. So only someone
-    with authority to assign the role may make this offer, never a holder offering its own slot
-    on. When an AI is offered the primary slot over a human, `ToBackup` is the default. That keeps
+    the role already has a backup, that backup leaves the role, which is a removal. So in that
+    case only someone with authority to assign the role may make this offer. When the role has
+    no backup, nobody is removed, and the primary may also offer its own slot with `ToBackup`
+    (it moves itself down, which it could already do by hand-back plus re-offer) (cbp GO, nit). When an AI is offered the primary slot over a human, `ToBackup` is the default. That keeps
     a human backup, which §6's escalation rule relies on. An offerer who can't make that offer
     has to name `Out` explicitly. In that case §2.4 still fills a human second person for every
     route.
@@ -239,13 +240,24 @@ lists live in one place, under the Intake holder.
 |---|---|---|
 | `block_list` | the sender, or their domain, is on Intake's block list | Filtered |
 | `allow_list` | the sender, or their domain, is on Intake's allow list | **passes all of L1 below** |
-| `dmarc_fail` | trusted A-R says `dmarc=fail` **and** the published policy is `p=quarantine` or `p=reject` | Filtered |
-| `dmarc_fail_soft` | trusted A-R says `dmarc=fail` with `p=none` or no `p=` | not filtered; the request is labelled "failed the sender check" |
+| `dmarc_fail` | trusted A-R says `dmarc=fail` **and** the policy fact is `quarantine` or `reject` | Filtered |
+| `dmarc_fail_unknown` | trusted A-R says `dmarc=fail`, the policy fact is `unknown`, **and** the sender is on the allow list | Filtered, labelled "looks forged" |
+| `dmarc_fail_soft` | trusted A-R says `dmarc=fail` with policy fact `none`, or `unknown` for a sender not on the allow list | not filtered; the request is labelled "failed the sender check" |
 | `auth_fail` | trusted A-R says SPF *and* DKIM both fail, and DMARC is absent | Filtered |
 | `auto_reply` | `Auto-Submitted` is not `no`, or `Precedence: auto_reply` (today's rule) | Filtered (bucket: auto) |
 | `bulk` | `List-Unsubscribe`, `List-Id`, or `Precedence: bulk|list` | Filtered (bucket: bulk) |
 | `rate` | more than N messages from this sender in 24 h (default N = 10) | Filtered past the Nth |
 
+- **Where the DMARC policy comes from (cbp GO, item D).** `p=` is not a standard
+  `Authentication-Results` property, and the hub parses no A-R today, so the policy is never read
+  out of A-R (nor out of a provider's free-text comment in it). The carrier resolves it from DNS:
+  the TXT record at `_dmarc.<From domain>`, falling back to the organizational domain's `sp=`/`p=`
+  per RFC 7489 §6.6.3. It sends the hub one fact, `dmarc_policy: none | quarantine | reject |
+  unknown`. `unknown` covers a failed or timed-out lookup and a malformed record. It is never
+  folded into `none`: *published `p=none`* is the domain's stated wish, *unknown* is our
+  ignorance. Unknown is enforced for an allow-listed sender (the allow list is exactly what a
+  forger targets) and soft for everyone else, so an outage of DNS can't turn the allow list into
+  a forgery bypass and can't drop strangers' mail either.
 - **`ignore_from` moves into the block list.** In the migration slice, the operator's config list
   is imported once, then the config key is read only if the hub list is empty, and it's
   deprecated after that.
