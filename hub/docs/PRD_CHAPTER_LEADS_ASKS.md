@@ -224,6 +224,10 @@ Each carries `link_digest` as an optional field, like every chapter act. `propos
 **As built (slice 7):**
 - The form is the hub's own page, `/join`, linked from every front page's Get involved section; a client uses `POST /app/v1/join`. Both answer the same whatever happened.
 - The limits: one waiting request per address, five per source per hour, and `HUB_CHAPTER_JOINS_PER_DAY` per day (50 unless the host sets it; 0 closes joining).
+  - **The daily cap is also a mail budget.** Each request sends one confirmation mail to an address the requester typed, so the cap is the most mail a stranger can make the chapter's sender send in a day. Lowering it protects the sender's reputation at the cost of turning newcomers away on a busy day.
+  - **A source is counted by address.** Behind a proxy or tunnel, the host names the header that carries it (`HUB_CLIENT_IP_HEADER`); otherwise the hub uses the hop the nearest proxy added. It never uses the hop the visitor wrote.
+- **Joining again adds, never replaces.** A known person who confirms a second join keeps every choice they made; the form's choices are added. Email stays as they set it.
+- **Leaving from a preferences link takes a second page.** That link rides in every message for a long time, and erasing can't be undone.
 - The confirmation link shows a button and changes nothing when opened, so a mail scanner joins nobody. Pressing the button is the first moment anything is stored.
 - Someone the chapter already knows by that address keeps their one entry: they asked for more mail, and nothing else changes.
 - A person's preferences link (`/p/:token`) rides in what they are sent, and is on each chapter person's own page. A citizen leaves from it, which erases them (`chapter_citizen_left`).
@@ -247,7 +251,10 @@ Each carries `link_digest` as an optional field, like every chapter act. `propos
 - **A broadcast.** A lead sends an event announcement or a published recap. A lead must press send; nothing broadcasts on its own.
   - The audience is computed by the hub (§3.5).
   - It is the one act in this slice with a floor above a link (§3.3): from a link or a session it waits for a second lead, and from a browser key the lead sends alone.
-  - Record: `chapter_broadcast_sent { broadcast_id, broadcast_kind: announcement | recap, event_id, audience_count, by, via }`, plus the second-hand fields. Deliveries are reported per send and counted off the record.
+  - Record: `chapter_broadcast_sent { broadcast_id, broadcast_kind: announcement | recap, event_id, content_sha256, audience_count, by, via }`, plus the second-hand fields. Deliveries are reported per send and counted off the record.
+  - **A broadcast sends the words it names.** `content_sha256` is the digest of the listing or recap at the moment of asking, and it is inside the act a second lead confirms. If the event is re-listed or the recap replaced before the confirmation, the confirmation is refused; if after, delivery stops. Nobody is mailed words that weren't the ones sent. A changed event needs its own broadcast, which waits on the "correction" kind (not built).
+  - **`audience_count` is who would have got it when it was sent.** People who ask for that news during the three-day window also get it, so the count can understate deliveries.
+  - **An announcement stops at the event's start.** It can't be sent after, and the carrier delivers none after.
   - Who may send: a lead of the event's committee, or a chapter lead. An announcement needs the event listed; a recap needs it published.
   - The carrier sends it over the next three days to whoever asks for that kind of news at the time it runs. A person who left or changed their mind after the lead pressed send is not written to. Every message carries that person's own preferences link.
   - One broadcast per event per kind. A correction is not built: the lead takes the recap down, fixes it and the archive shows the fix, but a second mail does not go out.
@@ -285,7 +292,7 @@ This is what any front end builds against. The hub's own pages move onto it too,
   - `recorded`, with `record_index` (where a reader finds the entry);
   - `waiting`, with `proposal_id`, who can confirm, and a `confirm_url` when the person could step up and act alone;
   - `refused`, with a reason in plain words and the field at fault.
-- **Writes take an `Idempotency-Key`.** A repeat with the same key returns the first answer and records nothing new.
+- **Writes take an `Idempotency-Key`.** A repeat with the same key returns the first answer and records nothing new. A key is claimed before the act runs, so two copies arriving together act once, and it is held to its request: a different route or body under the same key is refused.
 - **Every write runs the same check as the button that does it today:** the law request, then the role re-check under `COMMITMENT_LOCK`, then the record. The app route and the link route call one function.
   - Built in slice 5: the job answers, planning and closing an event, a committee's goal, milestones and needs, confirm and discard, and signing out everywhere. Not yet: adding one item to an event, listing an event, recaps, broadcasts, preferences and joining; each arrives with its own slice.
   - A waiting answer is `202`. A refusal carries the HTTP status that says what kind: `401`, `403`, `404`, `409`.
@@ -309,6 +316,7 @@ A hub tool that issues OAuth tokens. It is a way to carry evidence to a client, 
 - **What the token says:** this person, this client, this basis, until when. The hub maps it to a party it already knows. A person the hub doesn't know gets the join form.
 - **How the hub weighs it:** `via: session`, rank 2. A session whose basis is `link` ranks as a link (1). A client sits between the person and the hub, so a session never ranks above 2, whatever the basis. To act with a browser key, the person confirms on the hub's own page (§3.3, step-up).
 - **Lifetimes:** access token 1 hour, refresh 30 days.
+- **A refresh token is good once.** Every client is public, so refresh tokens rotate: each refresh hands back a new one. One presented a second time ends its whole session (the sign-in and everything refreshed from it), access tokens included, since the hub can't tell which holder is the thief. The hub keeps one small file for this (`chapter-sessions.json`, 0600, beside the contact book).
 - **Voiding:**
   - a person voids all their own links and sessions with one button (`party_credentials_voided { party_id, epoch, by, via }`). Tokens and new-format links carry the person's epoch;
   - leaving a role ends what that role's tokens could do at once, because every call re-reads the role;
@@ -341,6 +349,8 @@ A hub tool that issues OAuth tokens. It is a way to carry evidence to a client, 
 - **Tools are grouped by role** (`citizen.*`, `member.*`, `committee_lead.*`, `chapter_lead.*`, `page_maintainer.*`). Each tool is one read or write from §4.6 and calls the same function.
 - **A role packet,** like the maintainer's, tells the agent who it acts for, until when, and what law allows right now.
 - **An agent never sends a message to other people alone** (§3.3). What it drafts waits for a person.
+  - **Planning an event and adding a milestone are covered by this.** Each puts other people on jobs and mails them. Each is several records, so it can't wait for a second hand yet; from an agent link it is refused, and the two tools aren't offered. The person does them from their own page. A hosted assistant that signed in (a session) is not an agent link and may.
+  - **What people are told matches the record.** A notice an assistant's act causes says "Rowan's assistant", not "Rowan".
 - The existing `/a/:token` routes keep working.
 
 **As built (slice 9):**

@@ -260,9 +260,9 @@ pub(crate) fn offer_notices(state: &HubState, book: &ContactBook) -> Vec<(String
                     format!("offer:{}:{}:{}", n.need_id, who_id, lead.party_id),
                     lead.clone(),
                     format!("{}: {} can help", k.name, first_name(&who)),
-                    format!("{who} offered to help with this need from {}:\n\n  {}\n\nNothing has been assigned. \
+                    format!("{} offered to help with this need from {}:\n\n  {}\n\nNothing has been assigned. \
                         It's yours to decide: get in touch with them, and close the need on your chapter page when it's sorted.",
-                        k.name, n.text),
+                        acted_as(&who, o.via), k.name, n.text),
                 ));
             }
         }
