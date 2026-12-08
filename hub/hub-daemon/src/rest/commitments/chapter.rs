@@ -427,9 +427,16 @@ fn job_status(state: &HubState, book: &ContactBook, c: &Commitment) -> String {
     }
 }
 
-/// The date an item aims for: the end of its owner's first silence window.
+/// The date an item aims for: the one recorded on it (`target_at`). A silence window is capped
+/// at [`commitments::MAX_WINDOW_HOURS`], so a date further off than that can't be read back from
+/// the window; a job recorded without one (an email's job, and every job opened before the date
+/// was recorded) aims for the end of its owner's first window, as before.
+///
+/// This is never `due_at`. A due date means "missed" when it passes, and the sweep closes the
+/// job; a chapter job has none, so a late one stays open and climbs its ladder
+/// (`PRD_CHAPTER_PRODUCT.md` §4).
 fn target_of(c: &Commitment) -> Option<DateTime<Utc>> {
-    c.ladder.first().map(|h| c.opened_at + chrono::Duration::hours(i64::from(*h)))
+    c.target_at.or_else(|| c.ladder.first().map(|h| c.opened_at + chrono::Duration::hours(i64::from(*h))))
 }
 
 pub(crate) fn is_event_item(c: &Commitment) -> bool {
@@ -479,7 +486,7 @@ fn options(state: &HubState, book: &ContactBook, people: &[PartyRef], selected: 
 }
 
 fn job_row(state: &HubState, book: &ContactBook, key: &[u8; 32], party_id: &str, c: &Commitment, now: DateTime<Utc>) -> String {
-    let link = mint_link(key, &c.commitment_id, party_id, now + chrono::Duration::days(LINK_TTL_DAYS));
+    let link = mint_link_at(key, &c.commitment_id, party_id, party_epoch(state, party_id), now + chrono::Duration::days(LINK_TTL_DAYS));
     // On your own page, your own checklist item reads "by Thu Nov 26", not "Ines, by Thu Nov 26".
     let status = match target_of(c) {
         Some(d) if is_event_item(c) && c.owner.party_id == party_id && c.queue == commitments::QueuePos::Owner =>
@@ -671,12 +678,12 @@ pub(crate) async fn home_page(State(s): State<RestState>, Path(token): Path<Stri
         ));
     }
     html.push_str(&format!("<p><a href=\"/p/{}\">What the chapter emails you about</a></p>",
-        esc(&mint_prefs(&claim.key, &me, now))));
+        esc(&mint_prefs_at(&claim.key, &me, party_epoch(&state, &me), now))));
     html.push_str(&format!("<form method=\"post\" action=\"/h/{}/agent\" class=\"row\"><span class=\"muted\">Want your own \
         AI assistant to read the chapter and do your part?</span><button>Give it a link</button></form>", esc(&claim.token)));
     html.push_str(&format!("<form method=\"post\" action=\"/h/{}/signout\" class=\"row\"><span class=\"muted\">Link forwarded by \
-        mistake, or signed in somewhere you shouldn't be? This ends every app, every assistant's link and every chapter link \
-        in your email, and gives you a new one.</span><button>Sign out everywhere</button></form>", esc(&claim.token)));
+        mistake, or signed in somewhere you shouldn't be? This ends every app, every assistant's link and every chapter \
+        and job link in your email, and gives you a new one.</span><button>Sign out everywhere</button></form>", esc(&claim.token)));
     html.push_str(&format!("<p class=\"muted\">This page is yours: it comes from your own link, so please don't forward it. \
         <a href=\"/h/{}/leave\">Not for you?</a></p>", esc(&claim.token)));
     link_page_response(StatusCode::OK, &s.hub_name, &html)
@@ -708,7 +715,7 @@ pub(crate) async fn event_page(
     html.push_str(&format!("<p class=\"standing\">{}</p>", esc(&event_standing(&v))));
     html.push_str("<section><h2>Checklist</h2><ul class=\"items\">");
     for i in &v.items {
-        html.push_str(&event_item_row(&claim.key, &me, i, now));
+        html.push_str(&event_item_row(&claim.key, &me, party_epoch(&state, &me), i, now));
     }
     html.push_str("</ul></section>");
     // For whoever runs the event: put it on the front page, write it up, tell people.
@@ -746,10 +753,11 @@ fn event_standing(v: &EventView) -> String {
 
 /// One checklist item: what it is, who has it, who backs it up, by when, and where it stands.
 /// The title is a link to the job only for someone named on it, while it is open.
-fn event_item_row(key: &[u8; 32], me: &str, i: &ItemView, now: DateTime<Utc>) -> String {
+/// `epoch` is `me`'s current one ([`party_epoch`]): the link is good only until they sign out everywhere.
+fn event_item_row(key: &[u8; 32], me: &str, epoch: u64, i: &ItemView, now: DateTime<Utc>) -> String {
     let open = !matches!(i.state, ItemState::Done | ItemState::Closed | ItemState::Missed);
     let title = if i.mine && open {
-        let link = mint_link(key, &i.job_id, me, now + chrono::Duration::days(LINK_TTL_DAYS));
+        let link = mint_link_at(key, &i.job_id, me, epoch, now + chrono::Duration::days(LINK_TTL_DAYS));
         format!("<a href=\"/c/{}\">{}</a>", esc(&link), esc(&i.title))
     } else {
         esc(&i.title)
@@ -869,6 +877,8 @@ pub(crate) async fn plan_event(
             recorded_by: s.sovereign_lct_id,
             basis,
             group: Some(ch::event_group(&event_id)),
+            // The step's own date. The window above is capped, so for an event far off it ends first.
+            target_at: Some(target),
         }).await?;
         opened.push(serde_json::json!({ "commitment_id": commitment_id, "title": label, "entry_index": index }));
     }
@@ -907,6 +917,7 @@ pub(crate) async fn add_todo(
         recorded_by: s.sovereign_lct_id,
         basis: if owner.party_id == by { Basis::TakenBySelf } else { Basis::NamedByOther },
         group: None,
+        target_at: Some(by_when),
     }).await?;
     Ok(serde_json::json!({ "opened": true, "commitment_id": commitment_id, "entry_index": index }))
 }
@@ -1180,6 +1191,7 @@ pub(crate) async fn pass_request(
         recorded_by: s.sovereign_lct_id,
         basis: Basis::NamedByOther,
         group: Some(ch::request_group(&r.request_id)),
+        target_at: None,
     }).await?;
     let index = chapter_witness(s, passed).await?;
     Ok(serde_json::json!({ "passed": true, "to": to.name, "commitment_id": new_id, "entry_index": index }))
@@ -1198,7 +1210,7 @@ pub(crate) async fn pass_request(
 pub(crate) async fn link_pass(
     State(s): State<RestState>, Path((token, committee_id)): Path<(String, String)>,
 ) -> axum::response::Response {
-    let claim = match verified_link(&s, &token) {
+    let claim = match verified_link(&s, &token).await {
         Ok(claim) => claim,
         Err(page) => return page,
     };
@@ -1404,6 +1416,7 @@ pub(crate) async fn intake(s: &RestState, body: IntakeBody) -> Result<serde_json
             recorded_by: s.sovereign_lct_id,
             basis: Basis::NamedByOther,
             group: Some(group),
+            target_at: None,
         }).await?;
     }
     let index = chapter_witness(s, HubEvent::RequestReceived {
@@ -1816,7 +1829,7 @@ pub(crate) async fn link_give(
     State(s): State<RestState>, Path(token): Path<String>,
     axum::extract::Form(form): axum::extract::Form<std::collections::HashMap<String, String>>,
 ) -> axum::response::Response {
-    let claim = match verified_link(&s, &token) {
+    let claim = match verified_link(&s, &token).await {
         Ok(claim) => claim,
         Err(page) => return page,
     };
@@ -2079,6 +2092,86 @@ mod tests {
         assert_eq!(state_of(&s).commitments.len(), 1);
     }
 
+    async fn get_or_post(s: &RestState, method: &str, path: &str) -> (StatusCode, String) {
+        use tower::ServiceExt;
+        let req = axum::http::Request::builder().method(method).uri(path).body(axum::body::Body::empty()).unwrap();
+        let resp = crate::rest::router(s.clone()).oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// Audit SEC-02: a job link mailed before its person signed out everywhere opens nothing
+    /// after, and above all doesn't hand out a fresh chapter page link.
+    #[tokio::test]
+    async fn signing_out_everywhere_ends_job_links_and_the_chapter_link_they_carry() {
+        let (_dir, s) = fresh_rest_state(None).await;
+        let (nat, yem) = (contact(&s, "Natalie Lead").await, contact(&s, "Yemaya Co").await);
+        committee(&s, "Chapter leads", vec![nat.clone(), yem.clone()], vec![], true).await;
+        let v = intake(&s, IntakeBody { message_id: "<signout@example.org>".into(), from_name: "Venue Person".into(),
+            from_address: "venue@example.org".into(), subject: "Hosting?".into(), text: "We'd love to.".into(), received_at: None })
+            .await.expect("intake");
+        let job = v["commitment_id"].as_str().unwrap().to_string();
+        let key = { let _serial = COMMITMENT_LOCK.lock().await; link_key_or_create(&s.paths.root).unwrap() };
+        let later = Utc::now() + chrono::Duration::days(LINK_TTL_DAYS);
+        let state = state_of(&s);
+        let (nat_old, yem_old) = (mint_link_at(&key, &job, &nat.party_id, party_epoch(&state, &nat.party_id), later),
+            mint_link_at(&key, &job, &yem.party_id, party_epoch(&state, &yem.party_id), later));
+        let (status, page) = get_or_post(&s, "GET", &format!("/c/{nat_old}")).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert!(page.contains("href=\"/h/"), "before signing out, the job page links to the chapter page: {page}");
+
+        // Natalie signs out everywhere from her chapter page.
+        let home = mint_home(&key, &nat.party_id, Utc::now());
+        assert_eq!(home_signout(State(s.clone()), Path(home)).await.status(), StatusCode::OK);
+        let state = state_of(&s);
+        assert_eq!(party_epoch(&state, &nat.party_id), 1);
+
+        // Her old job link reads as expired, carries no chapter link, and answers nothing.
+        let (status, page) = get_or_post(&s, "GET", &format!("/c/{nat_old}")).await;
+        assert_eq!(status, StatusCode::GONE, "{page}");
+        assert!(!page.contains("/h/"), "a job link from before signing out minted a chapter link: {page}");
+        let before = s.ledger.lock().await.len();
+        for act in ["acknowledge", "update", "handoff"] {
+            assert_eq!(get_or_post(&s, "POST", &format!("/c/{nat_old}/{act}")).await.0, StatusCode::GONE, "{act}");
+        }
+        assert_eq!(get_or_post(&s, "POST", &format!("/c/{nat_old}/pass/{}", ch::new_id())).await.0, StatusCode::GONE);
+        assert_eq!(s.ledger.lock().await.len(), before, "an old job link wrote something");
+
+        // Yemaya didn't sign out: her link is as it was.
+        assert_eq!(get_or_post(&s, "GET", &format!("/c/{yem_old}")).await.0, StatusCode::OK);
+
+        // A job link minted after works, and the chapter link on its page is a good one.
+        let fresh = mint_link_at(&key, &job, &nat.party_id, party_epoch(&state, &nat.party_id), later);
+        assert_ne!(fresh, nat_old);
+        let (status, page) = get_or_post(&s, "GET", &format!("/c/{fresh}")).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let home = page.split("href=\"/h/").nth(1).and_then(|r| r.split('"').next()).expect("a chapter link");
+        assert!(read_home_in(&state, &key, home, Utc::now()).is_ok(), "the job page's chapter link is in the current epoch");
+        // The epoch is under the MAC: a link can't claim a later one.
+        let (status, _) = get_or_post(&s, "GET", &format!("/c/{}", fresh.replacen(".1.", ".2.", 1))).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        // An epoch-0 link spelled the new way is not a link.
+        assert_eq!(read_link(&key, &mint_token(LINK_EPOCH_LABEL_FOR_TESTS, &key, &[&job, &nat.party_id, "0"], later), Utc::now()),
+            Err(LinkError::Invalid));
+
+        // The nudges and the chapter page mint in the current epoch.
+        let minter = LinkMinter { base: "https://hub.example.org", key: &key };
+        let rows = due_nudges(&state, &load_book(&s).unwrap(), Utc::now(), Some(&minter));
+        let nat_links: Vec<LinkClaim> = rows.iter().filter_map(|r| r["link"].as_str())
+            .filter_map(|l| read_link(&key, l.rsplit('/').next().unwrap(), Utc::now()).ok())
+            .filter(|c| c.party_id == nat.party_id).collect();
+        assert!(!nat_links.is_empty(), "{rows:?}");
+        assert!(nat_links.iter().all(|c| c.epoch == 1));
+        let home = mint_home_at(&key, &nat.party_id, 1, Utc::now());
+        let (status, page) = get_or_post(&s, "GET", &format!("/h/{home}")).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        for job_link in page.split("href=\"/c/").skip(1).filter_map(|r| r.split('"').next()) {
+            assert_eq!(read_link(&key, job_link, Utc::now()).unwrap().epoch, 1);
+            assert_eq!(get_or_post(&s, "GET", &format!("/c/{job_link}")).await.0, StatusCode::OK);
+        }
+    }
+
     #[tokio::test]
     async fn an_email_becomes_a_job_for_the_inbox_committee_and_twice_is_once() {
         let (_dir, s) = fresh_rest_state(None).await;
@@ -2119,6 +2212,29 @@ mod tests {
         assert_eq!(lead_parties(&state, new).iter().map(|p| p.party_id.clone()).collect::<Vec<_>>(), vec![pat.party_id.clone()]);
     }
 
+    /// An event four months off: each checklist step keeps its own date, though no silence window
+    /// is longer than a month. The date used to be read back from the window, so every step of a
+    /// far-off event showed as due a month from the day it was planned.
+    #[tokio::test]
+    async fn a_checklist_step_keeps_its_date_when_the_event_is_far_off() {
+        let (_dir, s) = fresh_rest_state(None).await;
+        let (ev, al, sam) = (contact(&s, "Eve Events").await, contact(&s, "Alex Owner").await, contact(&s, "Sam Backup").await);
+        let events = committee(&s, "Technical Events", vec![ev.clone()], vec![al.clone(), sam.clone()], false).await;
+        let far = (Utc::now() + chrono::Duration::days(120)).with_timezone(&chapter_offset()).format("%Y-%m-%d").to_string();
+        let planned_far = {
+            let _serial = COMMITMENT_LOCK.lock().await;
+            plan_event(&s, PlanBody { title: "Spring summit".into(), date: far, time: "18:00".into(),
+                committee_id: events.clone(), owner: al.party_id.clone(), backup: sam.party_id.clone(), items: None },
+                &ev.party_id, AckVia::Link, None, false).await.expect("plan")
+        };
+        let state_far = state_of(&s);
+        let far_items = items_of_event(&state_far, planned_far["event_id"].as_str().unwrap());
+        let far_venue = far_items.iter().find(|c| c.title.ends_with("Venue and sponsors confirmed")).unwrap();
+        assert_eq!(far_venue.ladder[0], commitments::MAX_WINDOW_HOURS, "the silence window is still capped");
+        let days = (target_of(far_venue).expect("dated") - Utc::now()).num_days();
+        assert!((97..=100).contains(&days), "the venue step aims 21 days before the event, not a month from now: {days}");
+    }
+
     #[tokio::test]
     async fn a_planned_event_opens_its_checklist_and_mails_owner_and_backup_once() {
         let (_dir, s) = fresh_rest_state(None).await;
@@ -2142,6 +2258,13 @@ mod tests {
         // The venue item aims 21 days out: its owner window is about 9 days from now.
         let venue = items.iter().find(|c| c.title.ends_with("Venue and sponsors confirmed")).unwrap();
         assert!((200..=240).contains(&venue.ladder[0]), "venue window {:?}", venue.ladder);
+        // Its date is the end of that window, and is recorded on the job as what it aims for,
+        // never as a deadline: a due date would have the sweep close a late step as missed.
+        let aims = target_of(venue).expect("dated");
+        assert_eq!((venue.target_at, venue.due_at), (Some(aims), None));
+        assert!(items.iter().all(|c| c.due_at.is_none() && c.target_at.is_some()));
+        assert!((aims - (venue.opened_at + chrono::Duration::hours(i64::from(venue.ladder[0])))).num_minutes().abs() <= 60);
+
 
         // Per-item "you're named" nudges are folded into one notice each for owner and backup.
         let book = load_book(&s).unwrap();

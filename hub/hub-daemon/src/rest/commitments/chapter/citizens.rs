@@ -33,9 +33,12 @@ use std::sync::{LazyLock, Mutex};
 
 const JOIN_LABEL: &[u8] = b"web4-hub join v1\n";
 const PREFS_LABEL: &[u8] = b"web4-hub prefs v1\n";
+/// A preferences link minted after its person signed out everywhere: it also names their epoch.
+const PREFS_EPOCH_LABEL: &[u8] = b"web4-hub prefs v2\n";
 const JOIN_TTL_HOURS: i64 = 48;
 /// A preferences link rides in every message a citizen gets, so it is long-lived. It changes
-/// only that person's own preferences, and can erase only them.
+/// only that person's own preferences, and can erase only them. Once its person signs out
+/// everywhere it does one thing only: stop the chapter's email to them ([`PrefsLink::earlier`]).
 const PREFS_TTL_DAYS: i64 = 400;
 const DEFAULT_JOINS_PER_SOURCE_PER_HOUR: usize = 5;
 const DEFAULT_JOINS_PER_DAY: usize = 50;
@@ -450,7 +453,7 @@ pub(crate) async fn join_confirm(State(s): State<RestState>, Path(token): Path<S
         Ok(me) => public_page(StatusCode::OK, "You're in", &format!(
             "<h1>You're in</h1><p>You'll hear from {} about what you picked.</p>\
              <p><a href=\"/p/{}\">Change what you hear about, or leave</a></p><p><a href=\"/\">Back to the front page</a></p>",
-            esc(&s.hub_name), esc(&mint_prefs(&key, &me, now)))),
+            esc(&s.hub_name), esc(&mint_prefs_at(&key, &me, epoch_now(&s, &me).await, now)))),
         Err(e) if e.status == StatusCode::GONE => public_page(StatusCode::GONE, "Ask again",
             "<h1>That link is used or too old</h1><p><a href=\"/join\">Join again</a></p>"),
         Err(e) => {
@@ -464,13 +467,25 @@ pub(crate) async fn join_confirm(State(s): State<RestState>, Path(token): Path<S
 // Preferences
 // ---------------------------------------------------------------------------------------------
 
-/// A person's own preferences link. It rides in every broadcast they get.
+/// A preferences link for someone who has never signed out everywhere (epoch 0). Tests only.
+#[cfg(test)]
 pub(crate) fn mint_prefs(key: &[u8; 32], party_id: &str, now: DateTime<Utc>) -> String {
-    mint_token(PREFS_LABEL, key, &[party_id], now + chrono::Duration::days(PREFS_TTL_DAYS))
+    mint_prefs_at(key, party_id, 0, now)
 }
 
-pub(crate) fn prefs_url(base: &str, key: &[u8; 32], party_id: &str, now: DateTime<Utc>) -> String {
-    format!("{base}/p/{}", mint_prefs(key, party_id, now))
+/// A person's own preferences link, in their current epoch ([`party_epoch`]). It rides in every
+/// broadcast they get.
+pub(crate) fn mint_prefs_at(key: &[u8; 32], party_id: &str, epoch: u64, now: DateTime<Utc>) -> String {
+    mint_token_at(PREFS_LABEL, PREFS_EPOCH_LABEL, key, &[party_id], epoch, now + chrono::Duration::days(PREFS_TTL_DAYS))
+}
+
+pub(crate) fn prefs_url(state: &HubState, base: &str, key: &[u8; 32], party_id: &str, now: DateTime<Utc>) -> String {
+    format!("{base}/p/{}", mint_prefs_at(key, party_id, party_epoch(state, party_id), now))
+}
+
+async fn epoch_now(s: &RestState, party_id: &str) -> u64 {
+    let ledger = s.ledger.lock().await;
+    party_epoch(&s.projected(&ledger), party_id)
 }
 
 /// The preferences in force for a person: what they chose, or the default for someone who
@@ -534,22 +549,49 @@ pub(crate) async fn citizen_leave(s: &RestState, me: &str) -> Result<(), ApiErro
     Ok(())
 }
 
-fn read_prefs_token(s: &RestState, token: &str) -> Result<(String, String), axum::response::Response> {
+/// A verified preferences link.
+struct PrefsLink {
+    party_id: String,
+    digest: String,
+    /// Minted before its person last signed out everywhere. Such a link still stops the
+    /// chapter's email (an unsubscribe in an old message keeps working), and does nothing else:
+    /// it shows nothing, changes nothing else, and can't erase anyone.
+    earlier: bool,
+}
+
+async fn read_prefs_token(s: &RestState, token: &str) -> Result<PrefsLink, axum::response::Response> {
     let Ok(Some(key)) = read_link_key(&s.paths.root) else { return Err(link_error_page(LinkError::Invalid)) };
-    match read_token(PREFS_LABEL, &key, token, 1, Utc::now()) {
-        Ok((f, digest)) => Ok((f[0].clone(), digest)),
+    match read_token_at(PREFS_LABEL, PREFS_EPOCH_LABEL, &key, token, 1, Utc::now()) {
+        Ok((mut f, digest, epoch)) => {
+            let party_id = f.pop().expect("one field");
+            let earlier = epoch != epoch_now(s, &party_id).await;
+            Ok(PrefsLink { party_id, digest, earlier })
+        }
         Err(e) => Err(link_error_page(e)),
     }
 }
 
+/// The page an earlier preferences link shows: one button, which stops the email.
+fn earlier_prefs_page(s: &RestState, token: &str) -> axum::response::Response {
+    public_page(StatusCode::OK, "Stop the email", &format!(
+        "<p class=\"muted\">{chapter}</p><h1>Stop the chapter's email?</h1>\
+         <p>This link is from before you signed out everywhere, so it can only stop the chapter's email to you. \
+         To change anything else, use the link in your latest email from the chapter.</p>\
+         <form method=\"post\" action=\"/p/{t}\"><button>Stop emailing me</button></form>",
+        chapter = esc(&s.hub_name), t = esc(token)))
+}
+
 /// `GET /p/:token`: a person's own preferences.
 pub(crate) async fn prefs_page(State(s): State<RestState>, Path(token): Path<String>) -> axum::response::Response {
-    let (party_id, _) = match read_prefs_token(&s, &token) {
+    let link = match read_prefs_token(&s, &token).await {
         Ok(v) => v,
         Err(page) => return page,
     };
+    if link.earlier {
+        return earlier_prefs_page(&s, &token);
+    }
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
-    let me = state.invites.canonical_id(&party_id);
+    let me = state.invites.canonical_id(&link.party_id);
     let person = knows(&state, &me);
     if !person && !state.chapter.citizens.contains(&me) {
         return public_page(StatusCode::OK, &s.hub_name, "<h1>You're not on the chapter's list</h1><p><a href=\"/join\">Join</a></p>");
@@ -586,17 +628,27 @@ pub(crate) async fn prefs_post(
     State(s): State<RestState>, Path(token): Path<String>,
     axum::extract::Form(form): axum::extract::Form<HashMap<String, String>>,
 ) -> axum::response::Response {
-    let (party_id, digest) = match read_prefs_token(&s, &token) {
+    let link = match read_prefs_token(&s, &token).await {
         Ok(v) => v,
         Err(page) => return page,
     };
     let on = |k: &str| form.get(k).is_some_and(|v| !v.is_empty());
-    let prefs = Prefs { email: on("email"), announcements: on("announcements"), recaps: on("recaps"),
-        committees: form.keys().filter_map(|k| k.strip_prefix("committee_")).map(str::to_string).collect() };
     let _serial = COMMITMENT_LOCK.lock().await;
-    let me = { let ledger = s.ledger.lock().await; s.projected(&ledger).invites.canonical_id(&party_id) };
+    let me = { let ledger = s.ledger.lock().await; s.projected(&ledger).invites.canonical_id(&link.party_id) };
     let back = format!("<p><a href=\"/p/{}\">Back</a></p>", esc(&token));
-    match set_prefs(&s, &me, prefs, AckVia::Link, Some(digest)).await {
+    let prefs = if link.earlier {
+        // An earlier link stops the email and nothing else, whatever the form says.
+        let old = match load_prefs(&s.paths.root) {
+            Ok(f) => prefs_of(&f, &me),
+            Err(_) => return public_page(StatusCode::SERVICE_UNAVAILABLE, "Not saved",
+                &format!("<h1>That didn't save just now. Please try again later.</h1>{back}")),
+        };
+        Prefs { email: false, ..old }
+    } else {
+        Prefs { email: on("email"), announcements: on("announcements"), recaps: on("recaps"),
+            committees: form.keys().filter_map(|k| k.strip_prefix("committee_")).map(str::to_string).collect() }
+    };
+    match set_prefs(&s, &me, prefs, AckVia::Link, Some(link.digest)).await {
         Ok(_) => public_page(StatusCode::OK, "Saved", &format!("<h1>Saved</h1>{back}")),
         Err(e) if e.status.is_server_error() => public_page(StatusCode::SERVICE_UNAVAILABLE, "Not saved",
             &format!("<h1>That didn't save just now. Please try again later.</h1>{back}")),
@@ -607,8 +659,10 @@ pub(crate) async fn prefs_post(
 /// `GET /p/:token/leave`: ask before erasing. A preferences link rides in every message for a
 /// long time, and leaving can't be undone, so it takes a second page and a button.
 pub(crate) async fn prefs_leave_page(State(s): State<RestState>, Path(token): Path<String>) -> axum::response::Response {
-    if let Err(page) = read_prefs_token(&s, &token) {
-        return page;
+    match read_prefs_token(&s, &token).await {
+        Err(page) => return page,
+        Ok(link) if link.earlier => return link_error_page(LinkError::Expired),
+        Ok(_) => {}
     }
     let t = esc(&token);
     public_page(StatusCode::OK, "Leave?", &format!(
@@ -621,8 +675,9 @@ pub(crate) async fn prefs_leave_page(State(s): State<RestState>, Path(token): Pa
 
 /// `POST /p/:token/leave`
 pub(crate) async fn prefs_leave(State(s): State<RestState>, Path(token): Path<String>) -> axum::response::Response {
-    let (party_id, _) = match read_prefs_token(&s, &token) {
-        Ok(v) => v,
+    let party_id = match read_prefs_token(&s, &token).await {
+        Ok(link) if link.earlier => return link_error_page(LinkError::Expired),
+        Ok(link) => link.party_id,
         Err(page) => return page,
     };
     let _serial = COMMITMENT_LOCK.lock().await;
@@ -849,6 +904,50 @@ mod tests {
         assert!(p.recaps && p.committees == vec![partners.clone()], "what they chose is kept: {p:?}");
         assert!(p.announcements, "and what the form asked for is added");
         assert_eq!(join_adds_to(&Prefs { email: false, ..Prefs::default() }, &Prefs { email: true, ..Prefs::default() }).email, false);
+    }
+
+    /// Audit SEC-02: after its person signs out everywhere, an old preferences link still stops
+    /// the chapter's email (an unsubscribe in an old message keeps working) and does nothing else.
+    #[tokio::test]
+    async fn an_old_preferences_link_only_stops_the_email_after_signing_out_everywhere() {
+        let (_dir, s) = fresh_rest_state(None).await;
+        let now = Utc::now();
+        let id = request_join(&state_of(&s), &join("Robin Epoch", "robin.epoch@example.org"), "src-epoch", now).expect("taken");
+        let me = { let _serial = COMMITMENT_LOCK.lock().await; confirm_join(&s, &id, now).await.expect("confirm") };
+        let key = { let _serial = COMMITMENT_LOCK.lock().await; link_key_or_create(&s.paths.root).unwrap() };
+        let old = mint_prefs(&key, &me, now);
+        let text = |r: axum::response::Response| async move {
+            (r.status(), String::from_utf8(axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap())
+        };
+        let (_, page) = text(prefs_page(State(s.clone()), Path(old.clone())).await).await;
+        assert!(page.contains("Upcoming events"), "{page}");
+
+        { let _serial = COMMITMENT_LOCK.lock().await; void_credentials(&s, &me, AckVia::Link, None).await.expect("void"); }
+
+        // The old link shows one button and none of their settings.
+        let (status, page) = text(prefs_page(State(s.clone()), Path(old.clone())).await).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(page.contains("Stop emailing me") && !page.contains("Upcoming events") && !page.contains("/leave"), "{page}");
+        // It can't erase anyone.
+        assert_eq!(prefs_leave_page(State(s.clone()), Path(old.clone())).await.status(), StatusCode::GONE);
+        assert_eq!(prefs_leave(State(s.clone()), Path(old.clone())).await.status(), StatusCode::GONE);
+        assert!(state_of(&s).chapter.citizens.contains(&me), "still on the list");
+        // Whatever the form says, it only turns the email off.
+        let form = axum::extract::Form(HashMap::from([("email".to_string(), "on".to_string()),
+            ("recaps".to_string(), "on".to_string())]));
+        let (status, page) = text(prefs_post(State(s.clone()), Path(old.clone()), form).await).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let p = prefs_of(&load_prefs(&s.paths.root).unwrap(), &me);
+        assert!(!p.email && p.announcements && !p.recaps, "{p:?}");
+
+        // A link minted after is the whole page again.
+        let fresh = mint_prefs_at(&key, &me, party_epoch(&state_of(&s), &me), now);
+        assert_ne!(fresh, old);
+        let (_, page) = text(prefs_page(State(s.clone()), Path(fresh.clone())).await).await;
+        assert!(page.contains("Upcoming events") && page.contains("/leave"), "{page}");
+        // The epoch is under the MAC.
+        let (status, _) = text(prefs_page(State(s.clone()), Path(fresh.replacen(".1.", ".2.", 1))).await).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
     /// The name is one line of at most MAX_NAME_LEN characters; the form says so when it isn't.

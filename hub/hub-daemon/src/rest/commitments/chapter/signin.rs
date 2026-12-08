@@ -839,8 +839,11 @@ pub(crate) async fn home_signout(State(s): State<RestState>, Path(token): Path<S
             let fresh = mint_home_at(&claim.key, &me, state.chapter.epoch(&me), Utc::now());
             link_page_response(StatusCode::OK, "Signed out", &format!(
                 "<h1>You're signed out everywhere</h1>\
-                 <p>Every app, every assistant's link and every chapter link in your email has stopped working, \
+                 <p>Every app you signed in to, every assistant's link (a page-maintainer link you handed out \
+                 included), and every chapter page link and job link in your email has stopped working, \
                  including the one you just used.</p>\
+                 <p>The \"change what you hear about\" link in an older email now does one thing only: \
+                 it stops the chapter's email to you.</p>\
                  <p><a href=\"/h/{}\">This is your new chapter page</a>. Bookmark it, or wait for the next email from the chapter.</p>",
                 esc(&fresh)))
         }
