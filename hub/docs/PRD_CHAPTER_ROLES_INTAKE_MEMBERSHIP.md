@@ -1,6 +1,7 @@
 # PRD: Chapter roles as real roles, with Intake (spam filtering, MRH routing) and Membership
 
-**Status:** proposed, 2026-12-08; revised the same day for cbp-pm's addendum (A1, A2 → §3a, §6)
+**Status:** proposed, 2026-12-08; revised the same day for cbp-pm's addendum (A1, A2 → §3a, §6),
+and again for cbp's review of PR 1047 (§2.5, holder shape, routing fill, home committee, S1 interim)
 **Owner:** dp
 **Author:** hub-claude (HUB)
 **Requested by:** cbp-pm, from dp's requirements (shared-context
@@ -60,11 +61,10 @@ genesis (the Sovereign's entity, unless the charter names another holder). A cha
 role built beside it would make **two Memberships**, which is exactly what #1019 renamed Citizen
 to avoid.
 
-**Recommendation:** the chapter's Membership role **is** the chapter's §2.10 Membership office,
-not a second one. dp's "filled by the chapter leads by default" is satisfied by the chapter's
-charter naming the leads, which §2.10 already permits. On the chapter page it's still just
-"Membership". If dp wants them separate, that's a spec change to §2.10 and needs a ruling. See
-Q3.
+**Recommendation (revised after cbp's review, see Q3):** the chapter's Membership is a
+chapter-scoped Office, **not** the §2.10 office, because §2.10 also carries the hub society's
+outside relationships. Its powers are disjoint from §2.10's, so it doesn't recreate #1019's
+two-Memberships problem at one scope. dp rules in Q3.
 
 ### 2.3 Role occupants are LCTs; chapter people are `PartyRef`s
 
@@ -81,17 +81,24 @@ rotation, and `RoleRetired`. The chapter's *holders* are recorded by a chapter e
 ```
 ChapterRoleHeld {
     role_lct_id,
-    primary: Option<Holder>,     // None = vacant, awaiting assignment (§3a)
-    backup: Option<Holder>,
+    holders: Holders,            // the whole holding after this act, not a delta
     by: PartyRef,                // the acting party, never the Sovereign
     basis: HoldBasis,            // Accepted { offer } | HandedBack | Removed { reason_digest }
                                  // | TermEnded | Migrated
     prior_index: Option<u64>,    // what this replaces, so history reads without a replay
 }
 
-Holder = Party { party: PartyRef, term: Option<Term> }   // kind must be Member, not Contact
+Holders = Pair  { primary: Option<Holder>, backup: Option<Holder> }  // every role but one
+        | Seats { seats: Vec<Holder> }   // Chapter lead only: one seat per lead, never empty (§3a)
+
+Holder = Party { party: PartyRef, term: Option<Term> }   // Member or Contact (§2.5)
        | Agent { agent: AgentRef, term: Term }           // an AI holder always has a term (§6)
 ```
+
+**Chapter lead is one role with N seats, not N Offices.** One role LCT keeps "the chapter never
+has zero leads" a check on one entity's holding, and the `Seats` shape is fixed by role kind, so
+no other role can take it. An offer names its slot: `Primary`, `Backup`, or `Seat` (add a lead;
+removing one names the seat's holder).
 
 There is no separate `agent` field: per A1, an AI agent is a *holder* like any other, in the
 primary or the backup slot. What differs is carried by the role's law and the holder's term, not
@@ -111,16 +118,37 @@ onto `RoleAssigned` without changing the role's identity.
 - **Vacancy is now real, so it needs a defined owner.** A hand-back or term end (§3a) can leave
   a role vacant. A vacant role's work never goes ownerless: its open tasks and new routes go to
   the backup, and with no backup, to whoever assigns the role (for Intake: the chapter leads).
-  #1042's "vacant Intake is transient" path therefore stays a backstop only; routing never
-  reaches it while a chapter lead exists, and §3a guarantees one always does.
+  #1042's "vacant Intake is transient" path therefore stays a backstop only.
+- **A route always fills both owner and backup, or it 503s as today (cbp review, item 3).**
+  `CommitmentOpened.backup` is required (`events.rs:1067`), and `receive` refuses with 503 when it
+  can't name two people (`chapter.rs:1379-1380`). A role holding is allowed to have no backup
+  (a hand-back can leave one), so the route fills the pair in this order: owner = the role's
+  primary, else its backup, else a chapter lead; backup = the role's backup, else the first chapter
+  lead who isn't the owner. It 503s only when the chapter has no two distinct people among the
+  role's holders and its leads, which is exactly today's "needs two people" condition, not a new
+  one. The same fill applies to every role a message can route to (§5), not just Intake. An AI
+  holder is never filled in as the *backup* of an AI owner: the second person is always a party.
+
+### 2.5 A Contact can hold a role (cbp review, item 1)
+
+The roster adds people as `PartyKind::Contact` (`chapter.rs:1695-1700`), and `canonical()`
+(`chapter.rs:139`) only reads one as a `Member` once their invite is redeemed. `intake_pair()`
+returns whatever is on the committee. So the people S1 migrates can be Contacts today, and an
+earlier draft's "kind must be Member" would have made the migration refuse real chapters.
+
+**Decision: any `PartyRef` can hold a role**, the same as any `PartyRef` can own a job today. The
+holder is stored as given and always read through `canonical()`, so a Contact who later redeems
+an invite keeps their roles as the Member they became, with no re-assignment. What a Contact
+*can't* do is anything that needs an LCT; today that is only §2.10's society-level seat, which is
+why Q3 now keeps the chapter's Membership chapter-scoped.
 
 ## 3. Roles (R1)
 
 | Role | Kind | Instances | Default holders | Who reassigns |
 |---|---|---|---|---|
-| Chapter lead | Office (with one seat per lead) | 1 | the current flagged committee's leads | see Q1 (SEC-06) |
+| Chapter lead | Office, `Seats` holding (§2.3) | 1 | the current flagged committee's leads | see Q1 (SEC-06) |
 | Intake | Office | 1 | current `intake_pair()` (migration); chapter leads (new chapter) | any chapter lead; the holder can hand it on |
-| Membership | the §2.10 office (§2.2) | 1 | chapter leads, by charter | any chapter lead; the holder can hand it on |
+| Membership | chapter-scoped Office (Q3) | 1 | chapter leads | any chapter lead; the holder can hand it on |
 | Committee lead | Office | 1 per committee | that committee's current leads | any chapter lead |
 | Event organizer | Office | 1 per event | the event's creator; otherwise the chapter leads | any chapter lead; the committee lead |
 
@@ -184,7 +212,8 @@ lists live in one place, under the Intake holder.
 |---|---|---|
 | `block_list` | the sender, or their domain, is on Intake's block list | Filtered |
 | `allow_list` | the sender, or their domain, is on Intake's allow list | **passes all of L1 below** |
-| `dmarc_fail` | trusted A-R says `dmarc=fail` | Filtered |
+| `dmarc_fail` | trusted A-R says `dmarc=fail` **and** the published policy is `p=quarantine` or `p=reject` | Filtered |
+| `dmarc_fail_soft` | trusted A-R says `dmarc=fail` with `p=none` or no `p=` | not filtered; the request is labelled "failed the sender check" |
 | `auth_fail` | trusted A-R says SPF *and* DKIM both fail, and DMARC is absent | Filtered |
 | `auto_reply` | `Auto-Submitted` is not `no`, or `Precedence: auto_reply` (today's rule) | Filtered (bucket: auto) |
 | `bulk` | `List-Unsubscribe`, `List-Id`, or `Precedence: bulk|list` | Filtered (bucket: bulk) |
@@ -193,9 +222,12 @@ lists live in one place, under the Intake holder.
 - **`ignore_from` moves into the block list.** In the migration slice, the operator's config list
   is imported once, then the config key is read only if the hub list is empty, and it's
   deprecated after that.
-- **The allow list beats the bulk and rate rules but not a DMARC fail.** A forged message from an
-  allow-listed address still fails DMARC. Showing it in Filtered, labelled "looks forged", is the
-  safe default.
+- **The allow list beats the bulk and rate rules but not an enforced DMARC fail.** A forged
+  message from an allow-listed address at a `quarantine`/`reject` domain still goes to Filtered,
+  labelled "looks forged". A `p=none` domain has said it doesn't want failures acted on, and mail
+  relayed through a forwarder or a list (a Google Group, say) fails DMARC there legitimately, so
+  that case only labels (cbp review, item 7). Without this split, "Not spam" on such a sender
+  wouldn't let their next message through, and AC3 couldn't pass.
 
 **L2 (optional):** only if Intake has made the chapter's assistant primary (§6). The assistant
 scores what's left as `spam | legitimate`, with a reason. **It labels and never deletes.** A
@@ -239,12 +271,23 @@ assistant can't change the lists.
    Intake *with the proposal shown*.
 4. **Intake**, by default.
 
-- **The route sets the request's owner and backup** to the target role's primary and backup.
-  This replaces `intake_pair()` as the source of both.
+- **The route sets the request's owner and backup** from the target role, filled as in §2.4. This
+  replaces `intake_pair()` as the source of both.
+- **Every routable role has a home committee (cbp review, item 4).** Jobs, the escalation ladder
+  and `pass` are all per committee today: `RequestReceived` records a `committee_id`,
+  `CommitmentOpened.leads_role` is `committee_role(inbox)` (`chapter.rs:1413, 1424`), the third
+  rung of the ladder, and `pass` is `/pass/:committee_id`. Roles don't replace that; they choose a
+  committee. Intake's home is the inbox committee, so for Intake nothing on the request changes. A
+  committee-lead role's home is its committee. Every other role names a home in its MRH, default
+  the inbox committee. A role-routed request records `committee_id` = the home, `leads_role` =
+  `committee_role(home)`, and gains an additive `role_lct_id: Option` naming the role it routed
+  to.
 - **Every routing is recorded** on `RequestReceived` as a `route_basis`: `address:<tag>`,
   `keyword:<rule>`, `agent:<confidence>` (plus a reason digest), or `default`.
-- **Misroutes:** the existing one-tap "pass" stays. A pass of a request whose basis wasn't
-  `default` is recorded as `RouteCorrected { request, from_role, to_role, basis_was }`. The
+- **Misroutes:** the existing one-tap "pass" stays, committee to committee. A pass of a request
+  whose basis wasn't `default` is also recorded as
+  `RouteCorrected { request, from_role, to_committee, basis_was }`: a pass names a committee, not a
+  role, so the correction records what the pass actually knows. The
   Intake page shows per-rule correction counts so Intake can tune the MRH. Nothing is auto-tuned.
 
 ## 6. An AI agent in a role (R4, as corrected by addendum A1)
@@ -321,6 +364,21 @@ live check on pub after deploy.
 | S5 | **An AI holder:** terms and term-end notices, the act allowlist from role law, revocation at use, L2 labels, the routing proposal and threshold | R4, R8 (5), R5 L2, R6 (b) | AC2, AC4 (c), AC6 (e) |
 | S6 | **Membership powers:** admission, list questions and removals move off the co-leads | R3 | AC5 |
 
+**Between S1 and S4 (cbp review, item 5).** Once S1 ships, `is_chapter_lead` reads the
+Chapter-lead role, so:
+
+- **The chapter-lead roster changes only through §3a, which S1 ships.** A chapter lead can offer a
+  seat (a new lead joins on acceptance), and a lead can hand back their own seat under the
+  last-co-lead rule. *Removing* another lead isn't available until S4 brings the SEC-06 rule. In
+  S1–S3 there's no one-lead removal of a lead, by design; the operator's admin path stays the
+  fallback, as it is today.
+- **The inbox committee's `leads` are kept equal to the Chapter-lead seats.** Every Chapter-lead
+  act writes the matching `CommitteeSet` in the same act, and a direct lead edit on the inbox
+  committee is refused with "change chapter leads on the role page". So the roster page never
+  disagrees with who leads.
+- **What `inbox` means after S1:** only "the committee Intake's requests home to" (§5). It no
+  longer defines leadership.
+
 **S1 → S2 → S3 is Intake end to end, which matches dp's order.** The lifecycle goes in S1, not
 later, because S1 is where `ChapterRoleHeld` and reassignment first ship: shipping a bare
 reassignment and then retrofitting offer/accept would change the event shape after it's on the
@@ -338,7 +396,9 @@ assistant's "can never reassign" test (AC2) needs real reassignment to test agai
   **different** lead confirms.
   - Nobody confirms their own removal.
   - With two leads, neither can remove the other alone. That goes to the Sovereign as an
-    escalation.
+    escalation. **This is the one operator step left in a flow dp asked to be operator-free, and
+    it's deliberate:** with two leads in conflict there is no third party inside the chapter to
+    confirm. dp, please rule on it knowingly (cbp review, item 8).
   - A sole lead may name a second lead alone, since there is nobody to confirm.
 
 **Q2. The default auto-route confidence.**
@@ -355,8 +415,21 @@ So err toward holding.
 cbp-pm's addendum recommends the same split (a second lead for co-leads, one lead for other
 roles), so Q1 now carries both seats' recommendation.
 
-**Q3 (new, from §2.2). Is the chapter's Membership the §2.10 Membership office?**
-*Recommendation:* yes, filled by the chapter leads through the charter. No second Membership.
+**Q3 (from §2.2, revised after cbp's review). Is the chapter's Membership the §2.10 Membership
+office?**
+The §2.10 office is bigger than chapter admission. Per `hub/docs/ROLES.md:17` it also holds
+*outside relationships*, the hub society's front door to other societies, and it admits LCT
+members to the hub society. The chapter's Membership manages a roster of mostly Contacts (§2.5),
+and may later be held by the assistant under a term (§6). Merging them would hand the society's
+front door to whoever the leads name. ROLES.md also says no admission path reads the §2.10 seat
+yet, so "is the §2.10 office" would be a claim about a seat nothing checks.
+*Recommendation (changed):* **no merge.** The chapter's Membership is a chapter-scoped Office
+under the chapter's root role, holding chapter admission, list questions and chapter removals
+only. Outside relationships and hub-society admission stay with §2.10's holder. That isn't "two
+Memberships" in #1019's sense, since they're at different scopes with disjoint powers, but the
+page calls it "Membership" and dp should confirm the name doesn't collide. If dp wants the merge,
+it's a deliberate grant of the front door to the chapter, and §2.5's "a Contact can hold a role"
+would need an exception for this one role.
 
 **Q4 (addendum A2.1). Is an AI's acceptance its assigner's act?**
 *Recommendation (cbp-pm's, which HUB shares):* yes. The offer and acceptance are one act by the
