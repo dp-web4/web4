@@ -334,7 +334,8 @@ A hub tool that issues OAuth tokens. It is a way to carry evidence to a client, 
 - **Chapter links carry the epoch too.** A link is good only in the epoch it was minted in, so signing out everywhere ends the links in a person's email as well as their sessions and their assistant's link. The page that confirms it hands them their new link, and every later email carries one.
   - A person who has never signed out everywhere (epoch 0) keeps exactly the links they always had, in their original form. Nothing mailed before this existed stops working until its person chooses to end it.
   - A link from an earlier epoch reads as expired, with the usual "use the link in your latest email" page.
-  - Job links (`/c/…`) and preferences links (`/p/…`) are not ended by it: each acts on one job, or one person's own mail settings.
+  - Job links (`/c/…`) carry it too, and so does the page-maintainer link (`/a/…`) a chapter lead hands their own assistant (the lead's epoch). A job page opened from a job link from an earlier epoch reads as expired, so it can't hand out a new chapter link either.
+  - A preferences link (`/p/…`) from an earlier epoch does one thing only: it stops the chapter's email to its person, so the unsubscribe in an old message keeps working. It shows nothing, changes no other setting, and can't erase anyone; for those, the link in the latest email.
 
 ### 4.8 The MCP door
 

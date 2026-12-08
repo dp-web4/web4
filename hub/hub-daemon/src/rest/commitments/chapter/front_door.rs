@@ -357,7 +357,7 @@ pub(crate) fn broadcast_notices(
         for (p, _address) in audience(state, book, &prefs, kind_of(b.kind), &e.committee_id) {
             let foot = match (base, key) {
                 (Some(base), Some(key)) => format!("\n\n--\nYou asked {} to tell you about this. Change what you hear about, or leave: {}",
-                    s.hub_name, prefs_url(base, key, &p.party_id, now)),
+                    s.hub_name, prefs_url(state, base, key, &p.party_id, now)),
                 _ => String::new(),
             };
             out.push((format!("bcast:{}:{}", b.broadcast_id, p.party_id), p, header_safe(&subject), format!("{text}{foot}")));

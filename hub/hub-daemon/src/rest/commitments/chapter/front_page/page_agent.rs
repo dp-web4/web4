@@ -824,7 +824,7 @@ mod tests {
         let st = state_of(&s);
         let m = st.chapter.maintainers[&st.chapter.asks[&id].maintainer_id].clone();
         let key = link_key_or_create(&s.paths.root).unwrap();
-        let url = maintainer_url("https://x", &key, &m);
+        let url = maintainer_url(&st, "https://x", &key, &m);
         let token = url.rsplit('/').next().unwrap();
         assert_eq!(verified_maintainer(&s, &st, token).err().unwrap().status, StatusCode::NOT_FOUND,
             "the hub's assistant acts only through jobs");
