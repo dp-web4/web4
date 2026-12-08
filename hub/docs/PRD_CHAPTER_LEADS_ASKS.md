@@ -222,8 +222,9 @@ Each carries `link_digest` as an optional field, like every chapter act. `propos
 - `chapter_prefs_changed { party_id, via }` records that a change happened, not what it was.
 
 **As built (slice 7):**
-- The form is the hub's own page, `/join`, linked from every front page's Get involved section; a client uses `POST /app/v1/join`. Both answer the same whatever happened.
-- The limits: one waiting request per address, five per source per hour, and `HUB_CHAPTER_JOINS_PER_DAY` per day (50 unless the host sets it; 0 closes joining).
+- The form is the hub's own page, `/join`, linked from every front page's Get involved section; a client uses `POST /app/v1/join`. Both answer the same whether or not the address is already known or waiting; a name or address that doesn't read, or a limit reached, is said plainly. The confirmation mail greets nobody by name.
+- The limits: one confirmation mail per address while its request waits (a repeat sends nothing and spends no limit), `HUB_CHAPTER_JOINS_PER_SOURCE_PER_HOUR` per source per hour (5 unless the host sets it), and `HUB_CHAPTER_JOINS_PER_DAY` mails per day (50 unless the host sets it; 0 closes joining). A name is one line of at most 80 characters.
+  - **A source is a network, not a person.** Everyone on one wifi is one source, so a chapter that asks a room to join raises the per-source limit for that evening and puts it back afterwards. The daily cap still bounds the mail.
   - **The daily cap is also a mail budget.** Each request sends one confirmation mail to an address the requester typed, so the cap is the most mail a stranger can make the chapter's sender send in a day. Lowering it protects the sender's reputation at the cost of turning newcomers away on a busy day.
   - **A source is counted by address.** Behind a proxy or tunnel, the host names the header that carries it (`HUB_CLIENT_IP_HEADER`); otherwise the hub uses the hop the nearest proxy added. It never uses the hop the visitor wrote.
 - **Joining again adds, never replaces.** A known person who confirms a second join keeps every choice they made; the form's choices are added. Email stays as they set it.
