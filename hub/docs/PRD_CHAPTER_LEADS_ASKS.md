@@ -222,6 +222,10 @@ Each carries `link_digest` as an optional field, like every chapter act. `propos
 **As built (slice 7):**
 - The form is the hub's own page, `/join`, linked from every front page's Get involved section; a client uses `POST /app/v1/join`. Both answer the same whatever happened.
 - The limits: one waiting request per address, five per source per hour, and `HUB_CHAPTER_JOINS_PER_DAY` per day (50 unless the host sets it; 0 closes joining).
+  - **The daily cap is also a mail budget.** Each request sends one confirmation mail to an address the requester typed, so the cap is the most mail a stranger can make the chapter's sender send in a day. Lowering it protects the sender's reputation at the cost of turning newcomers away on a busy day.
+  - **A source is counted by address.** Behind a proxy or tunnel, the host names the header that carries it (`HUB_CLIENT_IP_HEADER`); otherwise the hub uses the hop the nearest proxy added. It never uses the hop the visitor wrote.
+- **Joining again adds, never replaces.** A known person who confirms a second join keeps every choice they made; the form's choices are added. Email stays as they set it.
+- **Leaving from a preferences link takes a second page.** That link rides in every message for a long time, and erasing can't be undone.
 - The confirmation link shows a button and changes nothing when opened, so a mail scanner joins nobody. Pressing the button is the first moment anything is stored.
 - Someone the chapter already knows by that address keeps their one entry: they asked for more mail, and nothing else changes.
 - A person's preferences link (`/p/:token`) rides in what they are sent, and is on each chapter person's own page. A citizen leaves from it, which erases them (`chapter_citizen_left`).

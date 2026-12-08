@@ -2632,7 +2632,7 @@ pub fn router(state: RestState) -> Router {
         .route("/join", get(commitments::join_page).post(commitments::join_post))
         .route("/join/confirm/:token", get(commitments::join_confirm_page).post(commitments::join_confirm))
         .route("/p/:token", get(commitments::prefs_page).post(commitments::prefs_post))
-        .route("/p/:token/leave", post(commitments::prefs_leave))
+        .route("/p/:token/leave", get(commitments::prefs_leave_page).post(commitments::prefs_leave))
         .route("/app/v1/events/:event_id", get(commitments::app_event))
         .route("/app/v1/jobs", get(commitments::app_jobs))
         .route("/app/v1/people", get(commitments::app_people))
