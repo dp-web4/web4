@@ -1119,9 +1119,16 @@ const LINK_PAGE_CSS: &str = "body{font:17px/1.5 system-ui,sans-serif;max-width:3
     pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;background:#f8f8f8;border-left:3px solid #ccc;padding:.6rem}\
     a.button{display:block;text-align:center;padding:.8rem;border-radius:.5rem;background:#1f5fbf;color:#fff;\
     text-decoration:none}button.secondary{background:#fff}ol.record li{margin:.2rem 0}\
+    svg.timeline{display:block;width:100%;height:auto;margin:.6rem 0}svg.timeline text{font-size:12px;fill:currentColor}\
+    svg.timeline text.lane{font-size:13px;font-weight:600}svg.timeline text.axis{font-size:10px;fill:#666}\
+    svg.timeline text.sub{font-size:11px;fill:#666}\
+    svg.timeline line.grid{stroke:#ddd}svg.timeline line.today{stroke:#1f5fbf;stroke-width:1.5;stroke-dasharray:3 3}\
+    svg.timeline .bar{opacity:.5}svg.timeline .ontrack{fill:#2a8a3e}svg.timeline .waiting{fill:#c98a00}\
+    svg.timeline .late{fill:#c0392b}\
     @media (prefers-color-scheme:dark){body{background:#151515;color:#e8e8e8}button{background:#2a2a2a;color:#eee}\
     button.secondary{background:#1c1c1c}pre{background:#1f1f1f}.muted{color:#9a9a9a}h2{border-color:#333}\
-    .stack input,.stack select{background:#1f1f1f;color:#eee}.tag{background:#1d2a40;border-color:#2c446b}a{color:#8db4ff}}";
+    .stack input,.stack select{background:#1f1f1f;color:#eee}.tag{background:#1d2a40;border-color:#2c446b}a{color:#8db4ff}\
+    svg.timeline line.grid{stroke:#333}svg.timeline text.axis,svg.timeline text.sub{fill:#9a9a9a}svg.timeline line.today{stroke:#8db4ff}}";
 
 /// `GET /c.css`: the link pages' style, a file of its own so their policy can forbid inline style.
 pub(super) async fn link_page_css() -> axum::response::Response {
