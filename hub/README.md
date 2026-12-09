@@ -6,17 +6,14 @@
 
 ## What a chapter gets
 
-The first use of the hub is a volunteer community chapter, and that product is built and in pilot. In plain words, a chapter hub gives the chapter:
+The first use of the hub is a volunteer community chapter, and that product is built and in pilot. It is for an organization that already runs on email, chat and goodwill, and wants its work to stop depending on who happens to remember what.
 
-- **An owner and a backup for every email.** Each message to the chapter's address goes to one person, with a backup, as a single email with a link.
-- **Owners and backups for every event.** A lead plans an event with one form; the chapter's own checklist becomes steps, each with a person on it.
-- **Silence that moves.** A message or a step nobody acts on goes to its backup, then to the committee's leads.
-- **A plan per committee.** Each committee sets a goal and dated milestones, drawn on a timeline. Everyone in the chapter can see who does what, post what they need, and offer help.
-- **A public front page, a join list and recaps.** People join the list by confirming their email. Closing an event produces a plain-language recap.
-- **No accounts and nothing to install.** Each person works from links in their own email. The chapter keeps its email and Slack.
-- **A door for apps and AI assistants.** The same acts are available to another front end through a described JSON API, and to a member's own AI assistant through a standard connector, each signed in as that member and limited to what that member may do.
-
-Underneath, it is the same society described in the rest of this README: every act is checked against the chapter's law and recorded on its ledger.
+- **Every piece of work has an owner and a backup.** A step in putting on an event, a committee's milestone, a question that came in by email: each is one task with a named person on it and a named second.
+- **Nothing sits because someone is away.** A task nobody acts on moves to its backup, then to the committee's leads.
+- **Everyone can see who does what.** Each committee has its leads, a goal and dated milestones, drawn on a timeline. Anyone in the chapter can see what each person has taken on, say what they need, and offer help.
+- **The rules are written down, and so is what happens.** Who may do what is the chapter's own written law. Every act is checked against it and kept on a record nobody can quietly edit, and changing the rules is itself on that record.
+- **AI works under the same rules as people.** A member can connect their own AI assistant. It acts as that member, can do only what that member may, waits for a person before anything goes out to others, and can be cut off with one button. What it does is recorded like anything else.
+- **Nothing new to log in to.** Each person works from links in their own email, and the chapter keeps its email and Slack. The public sees a front page, a way to join the list, and recaps of what the chapter has done.
 
 Start with the chapter kit, [`examples/chapter/`](examples/chapter/):
 
