@@ -845,13 +845,13 @@ fn parse_role(s: &str) -> Result<SocietyRole> {
         "citizen" => Citizen,
         "maintainer" => Maintainer,
         "membership" => Membership,
-        "outreach" => Outreach,
+        "relations" => Relations,
         "witness" => Witness,
         "auditor" => Auditor,
         other => return Err(anyhow::anyhow!(
             "unknown role '{}'. Expected one of: sovereign, law_oracle, \
              policy_entity, treasurer, administrator, archivist, citizen, \
-             maintainer, membership, outreach, witness, auditor", other
+             maintainer, membership, relations, witness, auditor", other
         )),
     })
 }

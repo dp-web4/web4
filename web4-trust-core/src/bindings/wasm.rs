@@ -414,7 +414,7 @@ pub struct WasmSocietyRole {
 impl WasmSocietyRole {
     /// Create a role by name. Valid names: sovereign, law_oracle, policy_entity,
     /// treasurer, administrator, archivist, citizen, maintainer, membership,
-    /// outreach, witness, auditor,
+    /// relations, witness, auditor,
     /// or "custom:<name>" for custom roles.
     #[wasm_bindgen(constructor)]
     pub fn new(name: &str) -> Result<WasmSocietyRole, JsValue> {
@@ -428,7 +428,7 @@ impl WasmSocietyRole {
             "citizen" => RustSocietyRole::Citizen,
             "maintainer" => RustSocietyRole::Maintainer,
             "membership" => RustSocietyRole::Membership,
-            "outreach" => RustSocietyRole::Outreach,
+            "relations" => RustSocietyRole::Relations,
             "witness" => RustSocietyRole::Witness,
             "auditor" => RustSocietyRole::Auditor,
             other if other.starts_with("custom:") => {
@@ -471,7 +471,7 @@ impl WasmSocietyRole {
             RustSocietyRole::Citizen => "citizen".into(),
             RustSocietyRole::Maintainer => "maintainer".into(),
             RustSocietyRole::Membership => "membership".into(),
-            RustSocietyRole::Outreach => "outreach".into(),
+            RustSocietyRole::Relations => "relations".into(),
             RustSocietyRole::Witness => "witness".into(),
             RustSocietyRole::Auditor => "auditor".into(),
             RustSocietyRole::Custom(name) => format!("custom:{}", name),

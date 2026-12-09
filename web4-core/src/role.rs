@@ -75,7 +75,7 @@ pub enum SocietyRole {
     /// The society's front door, inside half (`society-roles.md` §2.10):
     /// admission, the roster, removals, and members' questions. Decides
     /// admission requests (accept, refuse, escalate) and revokes membership
-    /// under the society's law. Outside relationships belong to Outreach.
+    /// under the society's law. Outside relationships belong to Relations.
     /// Filled at genesis by the Sovereign's entity unless the charter names
     /// another, so requests never reach an unfilled front door.
     Membership,
@@ -89,7 +89,7 @@ pub enum SocietyRole {
     /// obligations): those need the Sovereign or the act the law names.
     /// Filled at genesis by the Sovereign's entity unless the charter names
     /// another, so an outside request never reaches an unfilled seat.
-    Outreach,
+    Relations,
 
     // ── Context-mandatory ─────────────────────────────────────────
 
@@ -121,7 +121,7 @@ impl SocietyRole {
                 | SocietyRole::Citizen
                 | SocietyRole::Maintainer
                 | SocietyRole::Membership
-                | SocietyRole::Outreach
+                | SocietyRole::Relations
         )
     }
 
@@ -137,7 +137,7 @@ impl SocietyRole {
             SocietyRole::Citizen,
             SocietyRole::Maintainer,
             SocietyRole::Membership,
-            SocietyRole::Outreach,
+            SocietyRole::Relations,
         ]
     }
 
@@ -153,7 +153,7 @@ impl SocietyRole {
             SocietyRole::Citizen => "Base standing — genesis role, immutable once granted",
             SocietyRole::Maintainer => "Periodic examination and repair of the entity's standing state",
             SocietyRole::Membership => "The society's front door: admission, the roster, removals, and members' questions (society-roles.md §2.10)",
-            SocietyRole::Outreach => "The society's outside relationships: requests from other societies and outside entities, and what outsiders can reach (society-roles.md §2.11)",
+            SocietyRole::Relations => "The society's outside relationships: requests from other societies and outside entities, and what outsiders can reach (society-roles.md §2.11)",
             SocietyRole::Witness => "Independent attestation of other roles' actions",
             SocietyRole::Auditor => "T3/V3 validation and trust auditing",
             SocietyRole::Custom(name) => Box::leak(format!("Custom role: {name}").into_boxed_str()),
@@ -436,7 +436,7 @@ mod tests {
         }
         assert!(SocietyRole::Maintainer.is_base_mandatory());
         assert!(SocietyRole::Membership.is_base_mandatory());
-        assert!(SocietyRole::Outreach.is_base_mandatory());
+        assert!(SocietyRole::Relations.is_base_mandatory());
         assert!(!SocietyRole::Witness.is_base_mandatory());
         assert!(!SocietyRole::Auditor.is_base_mandatory());
         assert!(!SocietyRole::Custom("foo".into()).is_base_mandatory());
@@ -464,7 +464,7 @@ mod tests {
                 "citizen",
                 "maintainer",
                 "membership",
-                "outreach",
+                "relations",
             ]
         );
         let back: SocietyRole = serde_json::from_str("\"maintainer\"").unwrap();
@@ -473,9 +473,9 @@ mod tests {
         assert_eq!(back, SocietyRole::Membership);
         assert!(SocietyRole::Membership.description().contains("front door"));
         assert!(!SocietyRole::Membership.description().contains("outside"));
-        let back: SocietyRole = serde_json::from_str("\"outreach\"").unwrap();
-        assert_eq!(back, SocietyRole::Outreach);
-        assert!(SocietyRole::Outreach.description().contains("outside relationships"));
+        let back: SocietyRole = serde_json::from_str("\"relations\"").unwrap();
+        assert_eq!(back, SocietyRole::Relations);
+        assert!(SocietyRole::Relations.description().contains("outside relationships"));
         assert!(SocietyRole::Citizen.description().starts_with("Base standing"));
     }
 

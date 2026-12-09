@@ -880,10 +880,10 @@ class TestSocietyRoleConformance:
         assert vec["id"] == "mvs-004"
         self._check_missing_only(vec)
 
-    # ── mvs-005: Missing only Outreach fails validation ────────
+    # ── mvs-005: Missing only Relations fails validation ────────
 
-    def test_mvs_missing_only_outreach(self) -> None:
-        """mvs-005: Society missing ONLY Outreach fails validation."""
+    def test_mvs_missing_only_relations(self) -> None:
+        """mvs-005: Society missing ONLY Relations fails validation."""
         vec = self.suite["minimum_viable_vectors"][4]
         assert vec["id"] == "mvs-005"
         self._check_missing_only(vec)

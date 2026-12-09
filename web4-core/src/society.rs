@@ -96,7 +96,7 @@ impl Society {
         let mut role_lcts = Vec::new();
 
         // Create role assignments for all 10 base-mandatory roles. Membership
-        // (`society-roles.md` §2.10) and Outreach (§2.11) MUST be filled at
+        // (`society-roles.md` §2.10) and Relations (§2.11) MUST be filled at
         // genesis; the founder fills them here along with every other base role.
         for role in SocietyRole::base_mandatory() {
             let role_lct_id = Uuid::new_v4();
@@ -303,7 +303,7 @@ fn role_key(role: &SocietyRole) -> String {
         SocietyRole::Citizen => "citizen".into(),
         SocietyRole::Maintainer => "maintainer".into(),
         SocietyRole::Membership => "membership".into(),
-        SocietyRole::Outreach => "outreach".into(),
+        SocietyRole::Relations => "relations".into(),
         SocietyRole::Witness => "witness".into(),
         SocietyRole::Auditor => "auditor".into(),
         SocietyRole::Custom(name) => format!("custom:{name}"),
@@ -327,7 +327,7 @@ mod tests {
         assert_eq!(society.citizens.len(), 1);
         assert_eq!(role_lcts.len(), 10);
 
-        // Founder holds all 10 roles initially — Membership and Outreach
+        // Founder holds all 10 roles initially — Membership and Relations
         // included (§2.10, §2.11: filled at genesis by the Sovereign's entity)
         for role in SocietyRole::base_mandatory() {
             assert!(society.has_role_authority(founder, &role));
@@ -473,30 +473,30 @@ mod tests {
     }
 
     /// Falsifier for the 9 -> 10 cutover (`society-roles.md` §2.11): a society
-    /// that has every role except Outreach is NOT minimum-viable and cannot go
+    /// that has every role except Relations is NOT minimum-viable and cannot go
     /// operational. Before the cutover this society passed both checks.
     #[test]
-    fn test_missing_only_outreach_fails_minimum_viable() {
+    fn test_missing_only_relations_fails_minimum_viable() {
         let founder = Uuid::new_v4();
         let alice = Uuid::new_v4();
         let (mut society, role_lcts) =
             Society::bootstrap("Unreachable".into(), "sha256:o".into(), founder);
-        assert!(role_lcts.iter().any(|(r, _)| *r == SocietyRole::Outreach));
-        // Genesis fills Outreach with the founder (§2.11).
-        assert!(society.has_role_authority(founder, &SocietyRole::Outreach));
+        assert!(role_lcts.iter().any(|(r, _)| *r == SocietyRole::Relations));
+        // Genesis fills Relations with the founder (§2.11).
+        assert!(society.has_role_authority(founder, &SocietyRole::Relations));
         society.assign_role(SocietyRole::Witness, alice, founder).unwrap();
 
         society.begin_bootstrap().unwrap();
         society.go_operational().unwrap();
         assert!(society.validate_minimum_viable().is_ok());
 
-        society.roles.remove(&role_key(&SocietyRole::Outreach));
+        society.roles.remove(&role_key(&SocietyRole::Relations));
         let errs = society.validate_minimum_viable().unwrap_err();
-        assert_eq!(errs.len(), 1, "only the Outreach gap should be reported: {errs:?}");
-        assert!(errs[0].contains("Outreach"), "{errs:?}");
+        assert_eq!(errs.len(), 1, "only the Relations gap should be reported: {errs:?}");
+        assert!(errs[0].contains("Relations"), "{errs:?}");
 
         let (mut s2, _) = Society::bootstrap("Unreachable2".into(), "sha256:o2".into(), founder);
-        s2.roles.remove(&role_key(&SocietyRole::Outreach));
+        s2.roles.remove(&role_key(&SocietyRole::Relations));
         s2.begin_bootstrap().unwrap();
         assert!(s2.go_operational().is_err());
     }

@@ -54,8 +54,8 @@ pub const KNOWN_ROLES: &[&str] = &[
     "membership",
     // Base-mandatory per `society-roles.md` §2.11: the society's outside
     // relationships. Relationship decisions are made under the hub's law, so
-    // law files must be able to name Outreach as approver / escalation target.
-    "outreach",
+    // law files must be able to name Relations as approver / escalation target.
+    "relations",
     "applicant",
 ];
 

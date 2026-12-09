@@ -48,9 +48,9 @@ Roles a society MAY define when its needs warrant, but that are not required for
 
 ## 2. Base-Mandatory Roles
 
-Every Web4-compliant society MUST have these ten roles filled. A single entity MAY fill multiple roles in a small society (e.g., a solo founder fills all ten — Sovereign + Law Oracle + Policy-Entity + Treasurer + Administrator + Archivist + Citizen + Maintainer + Membership + Outreach — simultaneously). The roles must exist; how many entities fill them is per-society scale.
+Every Web4-compliant society MUST have these ten roles filled. A single entity MAY fill multiple roles in a small society (e.g., a solo founder fills all ten — Sovereign + Law Oracle + Policy-Entity + Treasurer + Administrator + Archivist + Citizen + Maintainer + Membership + Relations — simultaneously). The roles must exist; how many entities fill them is per-society scale.
 
-§2.9 is not a role: it states the Maintainer's general form for any entity. Membership is defined in §2.10 and Outreach in §2.11, after it, so that existing references to §2.9 keep their meaning.
+§2.9 is not a role: it states the Maintainer's general form for any entity. Membership is defined in §2.10 and Relations in §2.11, after it, so that existing references to §2.9 keep their meaning.
 
 ### 2.1 Sovereign
 
@@ -61,7 +61,7 @@ Every Web4-compliant society MUST have these ten roles filled. A single entity M
 **Authority scope**:
 - Ratifies charter amendments per the charter's own amendment mechanism
 - Holds ultimate identity-recovery authority if no Recovery-Authority is defined
-- Speaks for the society in extraordinary inter-society circumstances (war, dissolution, secession). Ordinary relations with other societies — accepting, refusing and revoking relationships — belong to Outreach (§2.11)
+- Speaks for the society in extraordinary inter-society circumstances (war, dissolution, secession). Ordinary relations with other societies — accepting, refusing and revoking relationships — belong to Relations (§2.11)
 
 **Example filling entities**: Human, AI, Organization, Society (a founding society of a federation), Federation (when sovereignty is itself collective)
 
@@ -225,7 +225,7 @@ Three properties follow, and they are what make the role safe to run unattended:
 
 ### 2.10 Membership
 
-**Function**: The society's front door, on its inside. Admits members, keeps the roster, removes members, and answers members' questions about their own admission and standing. Where Citizen is the standing a member holds, Membership is the role that grants it. The society's relationships with parties outside it belong to Outreach (§2.11), not to Membership.
+**Function**: The society's front door, on its inside. Admits members, keeps the roster, removes members, and answers members' questions about their own admission and standing. Where Citizen is the standing a member holds, Membership is the role that grants it. The society's relationships with parties outside it belong to Relations (§2.11), not to Membership.
 
 **Corporate analogue**: Admissions / membership office — the function that decides who comes in, keeps the list of who is in, and handles a member's leaving
 
@@ -237,7 +237,7 @@ Three properties follow, and they are what make the role safe to run unattended:
 - MUST record each decision with the role and its current filler, so that the record shows which role decided and who held it
 - A refusal SHOULD disclose nothing beyond the refusal itself
 - SHOULD answer a member's questions about that member's own admission and standing; MUST NOT disclose another member's record beyond what the society's law allows
-- MUST NOT amend the charter, sign the society's law, or decide the society's relationships with outside parties — the first two remain with the Sovereign, the third is Outreach's (§2.11)
+- MUST NOT amend the charter, sign the society's law, or decide the society's relationships with outside parties — the first two remain with the Sovereign, the third belongs to Relations (§2.11)
 - Revocation of a membership MUST be available to the Membership role at any time under the society's law, and MUST be recorded as an event
 
 **Filling at genesis**: Because a society can receive admission requests from its first moment, Membership MUST be filled at genesis. Where the charter names no other filler, the Sovereign's entity fills it, and MAY hand it on through the ordinary role-LCT pairing procedure. A society MUST NOT be left with requests addressed to an unfilled front door.
@@ -246,36 +246,36 @@ Three properties follow, and they are what make the role safe to run unattended:
 
 **Notes**:
 - Membership replaces the optional Membership-Authority of earlier drafts. Admission was previously split between Administrator ("citizen lifecycle") and an optional role; it now has one base-mandatory owner, and Administrator executes lifecycle events after admission
-- Until 2026-12-09 this role also decided the society's relationships with outside parties and proposed what outsiders could reach. Those moved to Outreach (§2.11): deciding who is inside and dealing with those outside are separate functions, and a society's Membership is then the same role whatever the society's scale — a chapter's and a hub's map 1:1
+- Until 2026-12-09 this role also decided the society's relationships with outside parties and proposed what outsiders could reach. Those moved to Relations (§2.11): deciding who is inside and dealing with those outside are separate functions, and a society's Membership is then the same role whatever the society's scale — a chapter's and a hub's map 1:1
 - The role's decisions are inputs to the society's reputation in inter-society contexts: a society whose admission decisions are recorded and consistent with its law can be audited as such (§6)
 
-### 2.11 Outreach
+### 2.11 Relations
 
 **Function**: The society's relationships with parties outside it. Decides requests from other societies and outside entities to establish a relationship with the society, conducts the society's standing relationships — partners, sponsors, and the society's relations with the societies it belongs to or deals with — and proposes what outside parties may reach.
 
 **Corporate analogue**: Partnerships / external relations — the function that answers when another organization asks to work with this one, keeps those relationships going, and is the organization's contact for them
 
-**Why base-mandatory**: Every society that interacts with others has decided whom it deals with. When no role owns that decision, it is made implicitly, in the same unauditable ways §2.10 lists for admission, and outside parties cannot tell who speaks for the society in an ordinary relationship. Making Outreach base-mandatory gives every relationship request an accountable seat to arrive at, from genesis.
+**Why base-mandatory**: Every society that interacts with others has decided whom it deals with. When no role owns that decision, it is made implicitly, in the same unauditable ways §2.10 lists for admission, and outside parties cannot tell who speaks for the society in an ordinary relationship. Making Relations base-mandatory gives every relationship request an accountable seat to arrive at, from genesis.
 
 **Authority scope**:
 - MUST decide requests from other societies or outside entities to establish a relationship with the society (accept, refuse, revoke), within the scope the society's law allows for such relationships
 - MAY conduct the society's established relationships within that scope: correspond, coordinate, and carry positions the society's law or Sovereign has already set
-- MAY propose what the society exposes to parties outside it (which roles or members may be reached, and for what). What is exposed is set by the society's law; Outreach proposes, it does not unilaterally widen exposure
-- MUST NOT commit the society. An act that binds the society beyond what its law already authorizes needs the Sovereign, or the role and procedure the society's law names for it. Such acts include: joining, federating with, or accepting membership in another society (a regional or global hub among them); accepting obligations of resources or of future acts (sponsorship or partnership terms that move ATP or other value, or bind the society to do something); and any term that would amend the society's law or charter. Outreach MAY negotiate and propose these, and MAY carry them out once they are approved; the approval is not Outreach's
+- MAY propose what the society exposes to parties outside it (which roles or members may be reached, and for what). What is exposed is set by the society's law; Relations proposes, it does not unilaterally widen exposure
+- MUST NOT commit the society. An act that binds the society beyond what its law already authorizes needs the Sovereign, or the role and procedure the society's law names for it. Such acts include: joining, federating with, or accepting membership in another society (a regional or global hub among them); accepting obligations of resources or of future acts (sponsorship or partnership terms that move ATP or other value, or bind the society to do something); and any term that would amend the society's law or charter. Relations MAY negotiate and propose these, and MAY carry them out once they are approved; the approval is not the Relations role's
 - MUST record each decision with the role and the filler who acted, so that the record shows which role decided and who held it
 - A refusal SHOULD disclose nothing beyond the refusal itself
 - MUST NOT amend the charter, sign the society's law, or speak for the society in extraordinary inter-society circumstances — those remain with the Sovereign
-- Revocation of a relationship MUST be available to Outreach at any time under the society's law, and MUST be recorded as an event
+- Revocation of a relationship MUST be available to Relations at any time under the society's law, and MUST be recorded as an event
 
-**Filling at genesis**: Because a society can receive relationship requests from its first moment, Outreach MUST be filled at genesis. Where the charter names no other filler, the Sovereign's entity fills it, and MAY hand it on through the ordinary role-LCT pairing procedure. A society MUST NOT be left with relationship requests addressed to an unfilled seat.
+**Filling at genesis**: Because a society can receive relationship requests from its first moment, Relations MUST be filled at genesis. Where the charter names no other filler, the Sovereign's entity fills it, and MAY hand it on through the ordinary role-LCT pairing procedure. A society MUST NOT be left with relationship requests addressed to an unfilled seat.
 
-**Several fillers**: Outreach is commonly carried by more than one entity at once — for example, a partnerships lead who handles sponsors, and leads who also handle relations with the societies above them. §5 already supports this through a single holder: the role is filled by one team or sub-society (§5.2), whose own members act inside it under its internal accountability. Several entities each paired directly and concurrently to the one role-LCT is a different arrangement, and §5 does not define it. It is a proposed extension, to be defined at chapter scope (the per-role seats of the chapter-roles PRD, web4 PR 1047); until it is defined, a society holds one filler per role. Once it is defined, each such filler will hold a standing pairing to the role for the term the law sets; a filler who acts in the role only occasionally still holds it while not acting, so that every act lands on a pairing that existed before the act; and each act records which filler performed it.
+**Several fillers**: Relations is commonly carried by more than one entity at once — for example, a partnerships lead who handles sponsors, and leads who also handle relations with the societies above them. §5 already supports this through a single holder: the role is filled by one team or sub-society (§5.2), whose own members act inside it under its internal accountability. Several entities each paired directly and concurrently to the one role-LCT is a different arrangement, and §5 does not define it. It is a proposed extension, to be defined at chapter scope (the per-role seats of the chapter-roles PRD, web4 PR 1047); until it is defined, a society holds one filler per role. Once it is defined, each such filler will hold a standing pairing to the role for the term the law sets; a filler who acts in the role only occasionally still holds it while not acting, so that every act lands on a pairing that existed before the act; and each act records which filler performed it.
 
 **Example filling entities**: Human, AI, Service, Society (an external-relations society), Hybrid; for a small society, the same entity that fills its other roles
 
 **Notes**:
-- A Diplomat / Federation-Representative (§4.2) represents the society in negotiations and federation formation; Outreach decides the society's side of individual relationships and conducts them. A small society's Outreach often fills both. A society acting as a Federation-Member still needs a Diplomat (§3)
-- Outreach's decisions about ordinary relationships are reversible (a relationship can be revoked). The irreversible or high-consequence acts above are exactly the ones it does not take alone; a society's law MAY further require that a human, or two fillers, approve any act in the role
+- A Diplomat / Federation-Representative (§4.2) represents the society in negotiations and federation formation; Relations decides the society's side of individual relationships and conducts them. A small society's Relations often fills both. A society acting as a Federation-Member still needs a Diplomat (§3)
+- The Relations role's decisions about ordinary relationships are reversible (a relationship can be revoked). The irreversible or high-consequence acts above are exactly the ones it does not take alone; a society's law MAY further require that a human, or two fillers, approve any act in the role
 - The role's decisions are inputs to the society's reputation in inter-society contexts, as for §2.10 (§6)
 
 ## 3. Context-Mandatory Roles
@@ -364,7 +364,7 @@ The following are commonly defined when needed. The list is illustrative, not ex
 
 #### Membership-Authority (promoted)
 
-Promoted to the base-mandatory **Membership** role (§2.10). A society that named a Membership-Authority in its charter fills §2.10 with the same entity. Where that authority also handled the society's outside relationships, those go to Outreach (§2.11).
+Promoted to the base-mandatory **Membership** role (§2.10). A society that named a Membership-Authority in its charter fills §2.10 with the same entity. Where that authority also handled the society's outside relationships, those go to Relations (§2.11).
 
 #### Governance-Council
 
@@ -443,7 +443,7 @@ A single human entity in a solo society can hold:
 - Policy-Entity role (per-action decisions; possibly with AI-assist)
 - Maintainer role (examination and repair of standing state)
 - Membership role (admission and the roster)
-- Outreach role (outside relationships)
+- Relations role (outside relationships)
 
 This is structurally valid. The role-LCT pairing makes each hat-wearing explicit so accountability for actions remains traceable to the specific role even when one entity wears many.
 
@@ -462,7 +462,7 @@ Other societies audit the role structure to establish and maintain trust. The au
 1. **Are all base-mandatory roles filled?** — A society missing any base-mandatory role is non-operational.
 2. **Are the right context-mandatory roles filled for the society's claimed outward role?** — A self-described Banker without Auditor + Recovery-Authority is making claims it can't structurally back.
 3. **Are role-LCT pairings current and witnessed?** (per `LCT-linked-context-token.md` witnessing requirements) — Stale pairings (filling entity left but role-LCT still binds to them) are an audit failure.
-4. **Are roles' actions consistent with their authority scope?** — A Treasurer making policy decisions, a Policy-Entity making charter amendments, admissions decided by anyone but the Membership role, or relationships with outside parties decided by anyone but the Outreach role, indicates role-confusion. So does an Outreach act that committed the society (§2.11) without the approval the society's law names.
+4. **Are roles' actions consistent with their authority scope?** — A Treasurer making policy decisions, a Policy-Entity making charter amendments, admissions decided by anyone but the Membership role, or relationships with outside parties decided by anyone but the Relations role, indicates role-confusion. So does a Relations act that committed the society (§2.11) without the approval the society's law names.
 5. **For societies with optional roles defined**: do the role's operations match the charter's description of the role's authority?
 
 T3 trust scores for the society as a whole (in inter-society contexts) are derived in part from this audit.

@@ -3,7 +3,7 @@ Web4 Society Roles — the role taxonomy per society-roles.md.
 
 Every Web4 society MUST fill 10 base-mandatory roles:
 Sovereign, LawOracle, PolicyEntity, Treasurer, Administrator, Archivist, Citizen,
-Maintainer, Membership, Outreach.
+Maintainer, Membership, Relations.
 
 A role:
 - Has its own LCT (authority binds to role, not filling entity)
@@ -95,11 +95,11 @@ class SocietyRole(str, Enum):
     """The society's front door, inside half (society-roles.md §2.10):
     admission, the roster, removals, and members' questions. Decides
     admission requests (accept, refuse, escalate) and revokes membership
-    under the society's law. Outside relationships belong to Outreach.
+    under the society's law. Outside relationships belong to Relations.
     Filled at genesis by the Sovereign's entity unless the charter names
     another, so requests never reach an unfilled front door."""
 
-    OUTREACH = "outreach"
+    RELATIONS = "relations"
     """The society's relationships with parties outside it
     (society-roles.md §2.11): decides requests from other societies and
     outside entities to establish a relationship (accept, refuse, revoke)
@@ -143,7 +143,7 @@ _BASE_MANDATORY_SET = frozenset(
         SocietyRole.CITIZEN,
         SocietyRole.MAINTAINER,
         SocietyRole.MEMBERSHIP,
-        SocietyRole.OUTREACH,
+        SocietyRole.RELATIONS,
     }
 )
 
@@ -159,7 +159,7 @@ BASE_MANDATORY_ROLES: List[SocietyRole] = [
     SocietyRole.CITIZEN,
     SocietyRole.MAINTAINER,
     SocietyRole.MEMBERSHIP,
-    SocietyRole.OUTREACH,
+    SocietyRole.RELATIONS,
 ]
 
 _ROLE_DESCRIPTIONS: Dict[SocietyRole, str] = {
@@ -174,7 +174,7 @@ _ROLE_DESCRIPTIONS: Dict[SocietyRole, str] = {
     SocietyRole.MEMBERSHIP: (
         "The society's front door: admission, the roster, removals, and members' questions (society-roles.md §2.10)"
     ),
-    SocietyRole.OUTREACH: (
+    SocietyRole.RELATIONS: (
         "The society's outside relationships: requests from other societies "
         "and outside entities, and what outsiders can reach (society-roles.md §2.11)"
     ),

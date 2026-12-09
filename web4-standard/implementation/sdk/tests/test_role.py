@@ -47,7 +47,7 @@ class TestSocietyRole:
             "citizen",
             "maintainer",
             "membership",
-            "outreach",
+            "relations",
         }
         actual = {r.value for r in SocietyRole if r.is_base_mandatory}
         assert actual == expected
@@ -68,7 +68,7 @@ class TestSocietyRole:
             "citizen",
             "maintainer",
             "membership",
-            "outreach",
+            "relations",
         ]
 
     def test_maintainer_is_base_mandatory(self) -> None:
@@ -79,19 +79,19 @@ class TestSocietyRole:
 
     def test_membership_is_base_mandatory(self) -> None:
         """Membership (society-roles.md §2.10) is base-mandatory, with a description
-        that no longer claims outside relationships (moved to Outreach, §2.11)."""
+        that no longer claims outside relationships (moved to Relations, §2.11)."""
         assert SocietyRole("membership") is SocietyRole.MEMBERSHIP
         assert SocietyRole.MEMBERSHIP.is_base_mandatory
         assert BASE_MANDATORY_ROLES[-2] is SocietyRole.MEMBERSHIP
         assert "front door" in SocietyRole.MEMBERSHIP.description
         assert "outside" not in SocietyRole.MEMBERSHIP.description
 
-    def test_outreach_is_base_mandatory(self) -> None:
-        """Outreach (society-roles.md §2.11) is base-mandatory, last in order, with a description."""
-        assert SocietyRole("outreach") is SocietyRole.OUTREACH
-        assert SocietyRole.OUTREACH.is_base_mandatory
-        assert BASE_MANDATORY_ROLES[-1] is SocietyRole.OUTREACH
-        assert "outside relationships" in SocietyRole.OUTREACH.description
+    def test_relations_is_base_mandatory(self) -> None:
+        """Relations (society-roles.md §2.11) is base-mandatory, last in order, with a description."""
+        assert SocietyRole("relations") is SocietyRole.RELATIONS
+        assert SocietyRole.RELATIONS.is_base_mandatory
+        assert BASE_MANDATORY_ROLES[-1] is SocietyRole.RELATIONS
+        assert "outside relationships" in SocietyRole.RELATIONS.description
 
     def test_citizen_is_base_standing(self) -> None:
         """Citizen is base standing (§2.7); Membership is the role that grants it."""
@@ -471,7 +471,7 @@ class TestBootstrapSocietyRoles:
             SocietyRole.CITIZEN,
             SocietyRole.MAINTAINER,
             SocietyRole.MEMBERSHIP,
-            SocietyRole.OUTREACH,
+            SocietyRole.RELATIONS,
         }
         assert roles == expected
 
@@ -599,13 +599,13 @@ class TestValidateMinimumViable:
         errors = validate_minimum_viable(roles, is_operational=True)
         assert errors == ["Base-mandatory role 'membership' not assigned"]
 
-    def test_missing_only_outreach_fails(self) -> None:
+    def test_missing_only_relations_fails(self) -> None:
         """Falsifier for the 9 -> 10 cutover: a society with every other base role
-        (plus witness and differentiation) but no Outreach is not viable."""
-        roles = [_make_assignment(r, "entity-001") for r in BASE_MANDATORY_ROLES if r != SocietyRole.OUTREACH]
+        (plus witness and differentiation) but no Relations is not viable."""
+        roles = [_make_assignment(r, "entity-001") for r in BASE_MANDATORY_ROLES if r != SocietyRole.RELATIONS]
         roles.append(_make_assignment(SocietyRole.WITNESS, "entity-002"))
         errors = validate_minimum_viable(roles, is_operational=True)
-        assert errors == ["Base-mandatory role 'outreach' not assigned"]
+        assert errors == ["Base-mandatory role 'relations' not assigned"]
 
     def test_missing_multiple_base_mandatory(self) -> None:
         """Multiple missing base-mandatory roles are all reported."""

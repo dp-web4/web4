@@ -118,8 +118,8 @@ try {
 try {
   // WasmSocietyRole.baseMandatory() returns the 10 base-mandatory role definitions
   // (society-roles.md §2.1–§2.8, §2.10, §2.11). NOTE: npm web4-trust-core <= 0.2.0 predates
-  // the Maintainer, Membership and Outreach cutovers and returns 7; this check passes
-  // from the first npm release built after the Outreach cutover.
+  // the Maintainer, Membership and Relations cutovers and returns 7; this check passes
+  // from the first npm release built after the Relations cutover.
   const baseRoles = web4.WasmSocietyRole.baseMandatory();
   check('WasmSocietyRole.baseMandatory() returns array', Array.isArray(baseRoles));
   check('WasmSocietyRole.baseMandatory() has 10 roles', baseRoles.length === 10,
@@ -129,7 +129,7 @@ try {
         `(got ${names.join(',')})`);
   check('WasmSocietyRole.baseMandatory() includes membership', names.includes('membership'),
         `(got ${names.join(',')})`);
-  check('WasmSocietyRole.baseMandatory() includes outreach', names.includes('outreach'),
+  check('WasmSocietyRole.baseMandatory() includes relations', names.includes('relations'),
         `(got ${names.join(',')})`);
   for (const r of baseRoles) r.free?.();
 } catch (e) {

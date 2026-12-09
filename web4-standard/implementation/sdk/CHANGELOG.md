@@ -5,10 +5,10 @@ All notable changes to the Web4 Python SDK.
 ## [Unreleased]
 
 ### Changed
-- **BREAKING: 10 base-mandatory roles** — `SocietyRole.OUTREACH` (`"outreach"`,
+- **BREAKING: 10 base-mandatory roles** — `SocietyRole.RELATIONS` (`"relations"`,
   `society-roles.md` §2.11: the society's relationships with outside parties) added and included in
-  `BASE_MANDATORY_ROLES` (now 10, spec order, Outreach last); `bootstrap_society_roles()` returns 10
-  assignments and `validate_minimum_viable()` reports a missing Outreach. `SocietyRole.MEMBERSHIP`'s
+  `BASE_MANDATORY_ROLES` (now 10, spec order, Relations last); `bootstrap_society_roles()` returns 10
+  assignments and `validate_minimum_viable()` reports a missing Relations. `SocietyRole.MEMBERSHIP`'s
   description narrows to admission, the roster, removals and members' questions. Parity with
   `web4-core`, pinned by exact-wire tests and conformance vectors role-001 / mvs-005
   (`society-roles.json` 0.4.0).
