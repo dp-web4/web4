@@ -1,7 +1,8 @@
 # Who can do what on a chapter hub
 
 This page lists every kind of person (and assistant) on a chapter hub, what each can do, and what
-only the host can do. It describes the code as of `f17af3e9`; the last section points to where
+only the host can do. It describes the code as of `f17af3e9` (the ledger roles section as of
+`ad90a3e5`); the last section points to where
 each rule lives, so a change to the code can be checked against this page.
 
 **Two separate systems.** Chapter roles (chapter lead, committee lead, member) come only from the
@@ -101,8 +102,9 @@ chapter-page button, not a reason to open the operator plane.
 ## Ledger roles, for reference
 
 The hub's law knows these ledger roles: Sovereign, Administrator, Treasurer, Archivist, Witness,
-Citizen, Maintainer, Applicant. A new hub fills only **Sovereign** (the hub's signing key) and
-**Citizen**. **Maintainer** "reads and repairs only what hub law explicitly grants", and the
+Citizen, Maintainer, Membership, Applicant. A new hub fills only **Sovereign** (the hub's signing
+key), **Citizen** and **Membership**, all held by the founder. Filling Membership records the seat
+only: join requests still go to the host's admission queue. **Maintainer** "reads and repairs only what hub law explicitly grants", and the
 starter law grants it nothing, so filling the seat gives no powers until the law does. See
 [`../../docs/ROLES.md`](../../docs/ROLES.md) for what each ledger role is meant to do.
 

@@ -151,7 +151,7 @@ store, so `HUB_PASSPHRASE` must still be set (Step 0):
 # File-backed (default; MVP-compatible JSON/JSONL layout)
 hub init "Your Chapter Name" --sovereign-lct ./sovereign.json
 
-# Or SQLite-backed (one chapter.db file; better for ops — encrypted at rest)
+# Or SQLite-backed (one hub.db file; better for ops — encrypted at rest)
 hub init "Your Chapter Name" --sovereign-lct ./sovereign.json --storage sqlite
 ```
 
@@ -162,9 +162,9 @@ This creates a `your-chapter-name/` directory (slug derived from the name). With
 - `ledger.jsonl` — the witnessed event log (Genesis entry already written)
 - `config.toml` — daemon config (MCP port, Sovereign LCT path)
 
-With the sqlite backend, all chapter state lives in `chapter.db`; only `config.toml` sits alongside.
+With the sqlite backend, all chapter state lives in `hub.db`; only `config.toml` sits alongside.
 
-The output prints the founder's role LCT ids. **Save these somewhere** — you'll need them when assigning roles to other members later.
+The output prints the founder's role LCT ids. You don't need them to assign roles later: `hub assign-role` takes the role's name, and the society manages the role's LCT.
 
 See [`STORAGE.md`](STORAGE.md) for backend comparison and migration (`hub migrate <dir> --to sqlite`).
 
@@ -272,11 +272,13 @@ hub serve ./your-chapter-name
 
 ### Ignite the vault (`hub unlock`)
 
-Because your hub's state store is encrypted (Step 0) and the daemon never reads
-the passphrase from the environment at serve time, an encrypted hub **boots into
-a locked shell**: it comes up, but returns `503` on essentially everything except
+Because your hub's state store is encrypted (Step 0), an encrypted hub whose
+serving environment does not carry `HUB_PASSPHRASE` **boots into a locked shell**
+(if the variable is still exported in the shell that runs `hub serve`, the hub
+boots unlocked instead; run `unset HUB_PASSPHRASE` first if you want the lock): it comes up, but returns `503` on essentially everything except
 the unlock path (and a little tier-0 discovery: **the landing page `/`**,
-`/.well-known/web4-hub.json`, the public law, and OID4VCI issuer metadata — note
+`/.well-known/web4-hub.json`, the public law, the chapter profile at
+`/v1/hubs/{id}/chapter`, and OID4VCI issuer metadata — note
 that `/` answers `200` while locked, so check `/tools` if you want to tell locked
 from ignited). You'll see a warning in the log and this on requests:
 
@@ -305,7 +307,8 @@ Once unlocked, in another terminal:
 
 ```bash
 curl http://127.0.0.1:8770/tools | python3 -m json.tool
-curl http://127.0.0.1:8770/tools/list_members | python3 -m json.tool
+# The member list is on the operator plane (127.0.0.1 only, admin port, default 8772):
+curl http://127.0.0.1:8772/tools/list_members | python3 -m json.tool
 ```
 
 Operator actions (admitting the join requests from Step 4, removing members,

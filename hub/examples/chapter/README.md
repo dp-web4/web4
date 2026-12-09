@@ -21,7 +21,7 @@ Product spec: [`../../docs/PRD_CHAPTER_PRODUCT.md`](../../docs/PRD_CHAPTER_PRODU
 
 ## Setting up a chapter
 
-1. **Genesis** on the production profile (see `../../DEPLOY-CLOUD.md`):
+1. **Genesis** on the production profile (see [`../../docs/DEPLOY-CLOUD.md`](../../docs/DEPLOY-CLOUD.md)):
    - `hub up <dir> --profile public-tunnel --domain <hostname>`
    - `init "<the chapter's name>"` with `--storage sqlite`
    - `set-law`, `export-public-identity`, `serve`, `unlock`
@@ -97,6 +97,19 @@ What the runner can and can't do:
 
 On a token-mode hub, `hub-intake` takes the same `operator_token_file`.
 
+**A message the hub refuses.** If the hub refuses a message for what it is (a 400 or 413 answer, say a sender address it does not accept), `hub-intake` does not retry it. It writes one line to a quarantine file beside the state file (the state file's name with `.quarantine.jsonl` in place of `.json`), logs an error, and moves on to later mail. The message stays in the mailbox. Any other failure (the link, a locked hub, the operator token) stops the pass, and the same message is tried again next pass. A quarantined message has to be replayed by hand.
+
+## Join limits
+
+The public join form is limited per source and per day, so one network can't flood the list. The host sets both in the hub's environment:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `HUB_CHAPTER_JOINS_PER_SOURCE_PER_HOUR` | 5 | Joins accepted from one source address in an hour |
+| `HUB_CHAPTER_JOINS_PER_DAY` | 50 | Joins accepted in a day, from everyone |
+
+Raise the first one before an in-person event where many people join from the venue's network. Behind a tunnel or proxy, set `HUB_CLIENT_IP_HEADER` to the header your proxy writes the visitor's address in (for example `cf-connecting-ip`); without it the hub uses the last `x-forwarded-for` hop.
+
 A netrc file looks like `machine smtp.gmail.com login chapter@example.org password <app password>`. Keep it 0600 and never commit it.
 
 ## What changes for the chapter
@@ -116,3 +129,4 @@ A netrc file looks like `machine smtp.gmail.com login chapter@example.org passwo
 3. **"Nothing happens when nobody acts."** A step whose date passes with nobody on it goes to its backup, then to the committee leads. An unanswered email does the same after a day.
 4. **"Who do I ask?"** Every chapter page shows each committee, its leads, and who owns each open job.
 5. **After an event,** closing it sends the committee a plain-language recap.
+6. **"What is each committee working toward?"** Each committee's leads set a goal and dated milestones. The committee's page and the whole-chapter page draw them on a timeline of the next three months, with who is on each and whether it is on track, waiting or late.

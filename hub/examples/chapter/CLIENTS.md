@@ -78,7 +78,7 @@ Three things a client must do:
 
 What a session can do is what the person can do from their own chapter page. `GET /app/v1/me` says who the hub takes the caller to be, what they showed (`evidence`), and through which app.
 
-A person ends every session from their chapter page ("Sign out of every app"), or a client does it for them with `POST /app/v1/me/signout`.
+A person ends every session from their chapter page ("Sign out everywhere"), or a client does it for them with `POST /app/v1/me/signout`. The button also ends every assistant's link and every chapter and job link already in their email, and gives them a new chapter link.
 
 ## Writing
 
@@ -107,7 +107,7 @@ A person can hand their own AI assistant the chapter. The hub speaks the Model C
 - **The assistant acts as that person,** and the hub records each thing it does as done by an agent (`agent_link`), not by the person. That holds for anything used at `/mcp`: a hosted assistant that signed in through the sign-in tool is an agent there too.
 - **It is offered the tools of the roles its person holds:** a visitor's, a chapter person's, a lead's. Each tool is one route of this contract.
 - **What an assistant on a link can't do:** plan an event or add a milestone (each puts other people on jobs and emails them; its person does those). Also: send a message to other people on its own (it waits for a person), and confirm something that is waiting for a second lead.
-- **To cut it off,** the person presses "Sign out of every app". The link also stops after 30 days.
+- **To cut it off,** the person presses "Sign out everywhere" on their chapter page. The link also stops after 30 days.
 
 With no key at all, an agent gets the visitor's tools: read the public chapter, and ask to join.
 
