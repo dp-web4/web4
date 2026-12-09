@@ -350,7 +350,9 @@ GET|POST /p/:token                    A person's mail preferences, and leaving
 GET  /h/:token ...                    A team member's chapter page: their jobs, events,
                                       committees (/k/:id), the whole chapter (/team)
 GET  /c/:token ...                    One job: the message or step, and what to do with it
+POST /g/:token                        Give that job to someone else
 GET  /me                              A member's page in a browser that holds that member's own key
+GET  /client                          The browser client page
 *    /a/:token ...                    A co-lead's page-maintainer assistant: read and set the front page
 *    /app/v1/...                      JSON API for another front end; described at /app/v1/openapi.json
 POST /mcp                             Connector for a member's own AI assistant
