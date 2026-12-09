@@ -61,7 +61,7 @@ Every Web4-compliant society MUST have these ten roles filled. A single entity M
 **Authority scope**:
 - Ratifies charter amendments per the charter's own amendment mechanism
 - Holds ultimate identity-recovery authority if no Recovery-Authority is defined
-- Speaks for the society in extraordinary inter-society circumstances (war, dissolution, secession). Ordinary relations with other societies — accepting, refusing and revoking relationships — belong to Membership (§2.10)
+- Speaks for the society in extraordinary inter-society circumstances (war, dissolution, secession). Ordinary relations with other societies — accepting, refusing and revoking relationships — belong to Outreach (§2.11)
 
 **Example filling entities**: Human, AI, Organization, Society (a founding society of a federation), Federation (when sovereignty is itself collective)
 
@@ -269,7 +269,7 @@ Three properties follow, and they are what make the role safe to run unattended:
 
 **Filling at genesis**: Because a society can receive relationship requests from its first moment, Outreach MUST be filled at genesis. Where the charter names no other filler, the Sovereign's entity fills it, and MAY hand it on through the ordinary role-LCT pairing procedure. A society MUST NOT be left with relationship requests addressed to an unfilled seat.
 
-**Several fillers**: Outreach is commonly carried by more than one entity at once — for example, a partnerships lead who handles sponsors, and leads who also handle relations with the societies above them. Where the society's law provides for it, the role MAY be filled by several entities concurrently under the one role-LCT (§5). Each filler holds a standing pairing to the role for the term the law sets; a filler who acts in the role only occasionally still holds it while not acting, so that every act lands on a pairing that existed before the act. Each act records which filler performed it.
+**Several fillers**: Outreach is commonly carried by more than one entity at once — for example, a partnerships lead who handles sponsors, and leads who also handle relations with the societies above them. §5 already supports this through a single holder: the role is filled by one team or sub-society (§5.2), whose own members act inside it under its internal accountability. Several entities each paired directly and concurrently to the one role-LCT is a different arrangement, and §5 does not define it. It is a proposed extension, to be defined at chapter scope (the per-role seats of the chapter-roles PRD, web4 PR 1047); until it is defined, a society holds one filler per role. Once it is defined, each such filler will hold a standing pairing to the role for the term the law sets; a filler who acts in the role only occasionally still holds it while not acting, so that every act lands on a pairing that existed before the act; and each act records which filler performed it.
 
 **Example filling entities**: Human, AI, Service, Society (an external-relations society), Hybrid; for a small society, the same entity that fills its other roles
 
