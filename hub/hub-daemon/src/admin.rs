@@ -159,7 +159,7 @@ pub fn router(state: RestState) -> Router {
     Router::new()
         .route("/", get(front_page))
         .route("/about-this-hub", get(about_page))
-        .route("/about-this-hub/technical", get(landing_page))
+        .route("/about-this-hub/technical", get(technical_page))
         .route("/record", get(public_record_page))
         .route("/admin/roles", get(roles))
         .route("/admin/law", get(law))
@@ -314,6 +314,23 @@ async fn about_page(State(s): State<RestState>, headers: axum::http::HeaderMap) 
 }
 
 async fn landing_page(State(s): State<RestState>, headers: axum::http::HeaderMap) -> Result<Html<String>, AdminError> {
+    let body = landing_facts(&s, &headers).await;
+    Ok(public_layout(&s.hub_name, &s.hub_id.to_string(), &body))
+}
+
+/// `/about-this-hub/technical`: the protocol page. On a chapter hub the same facts wear the
+/// chapter's front-page look; every other hub keeps the page as it is.
+async fn technical_page(State(s): State<RestState>, headers: axum::http::HeaderMap) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let facts = landing_facts(&s, &headers).await;
+    if let Some(page) = crate::rest::commitments::chapter_technical_page(&s, &facts).await {
+        return page;
+    }
+    public_layout(&s.hub_name, &s.hub_id.to_string(), &facts).into_response()
+}
+
+/// The protocol page's facts, without the page around them.
+async fn landing_facts(s: &RestState, headers: &axum::http::HeaderMap) -> String {
     // B1: the page is a REFERENCE UI over the public projection, not a second description of
     // the chapter. Every fact below comes from `chapter_profile`, the same value
     // `GET /v1/hubs/:id/chapter` serializes — so HTML and JSON cannot disagree about
@@ -418,8 +435,7 @@ async fn landing_page(State(s): State<RestState>, headers: axum::http::HeaderMap
         decisions = html_escape(&c.links.decisions),
         descriptor = html_escape(&c.links.descriptor),
     );
-
-    Ok(public_layout(&s.hub_name, &s.hub_id.to_string(), &body))
+    body
 }
 
 
@@ -2228,6 +2244,16 @@ mod tests {
         let html = render(landing_page(State(s), headers).await).await;
         assert!(!html.contains("this-host"), "{html}");
         assert!(html.contains("hestia connect-hub http"), "{html}");
+    }
+
+    /// Off a chapter hub, `/about-this-hub/technical` is the protocol page exactly as it was.
+    #[tokio::test]
+    async fn the_technical_page_off_a_chapter_hub_is_the_protocol_page() {
+        let (_tmp, s) = fresh_rest_state(None).await;
+        let r = technical_page(State(s.clone()), axum::http::HeaderMap::new()).await;
+        let html = String::from_utf8(axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
+        assert_eq!(html, render(landing_page(State(s), axum::http::HeaderMap::new()).await).await);
+        assert!(!html.contains("class=\"flyer"), "{html}");
     }
 
     /// The Seats + Threshold rows of a public page, exactly as rendered.

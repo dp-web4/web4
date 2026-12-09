@@ -2604,6 +2604,9 @@ pub fn router(state: RestState) -> Router {
         .route("/c/:token", get(commitments::link_page))
         .route("/c/:token/:act", post(commitments::link_act))
         .route("/c.css", get(commitments::link_page_css))
+        // The front page's look and tab icon as files, for the join pages, whose policy forbids inline style.
+        .route("/flyer.css", get(commitments::flyer_css))
+        .route("/icon.svg", get(commitments::icon_svg))
         // The chapter layer: a person's chapter page, events, and passing a request on.
         .route("/c/:token/pass/:committee_id", post(commitments::link_pass))
         .route("/h/:token", get(commitments::home_page))

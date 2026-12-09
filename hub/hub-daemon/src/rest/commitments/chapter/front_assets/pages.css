@@ -1,0 +1,54 @@
+
+/* The pages behind the front page (joining, the technical page): one flyer on the pole. */
+.narrow .wrap{max-width:40rem}
+.one{padding-block:.5rem 1.5rem}
+.solo,.tech{color-scheme:light}
+.solo{padding-top:2.1rem}
+.solo h1{font:italic 700 clamp(1.9rem,8vw,2.6rem)/1.05 var(--serif);letter-spacing:-.01em;overflow-wrap:break-word;
+ text-shadow:.045em .03em 0 color-mix(in srgb,var(--or) 55%,transparent)}
+.solo h1 em{display:block;font-style:normal;color:var(--teal);text-shadow:none}
+.solo .label+h1{margin-top:.9rem}
+.solo p{margin:.8rem 0 0}
+.solo a,.tech a{color:var(--or-text);font-weight:700}
+.solo p a{min-height:44px;display:inline-flex;align-items:center}
+.solo .muted,.solo .note{color:var(--p-muted);font-size:.92rem}
+.intro{color:var(--p-muted)}
+.fields{display:grid;gap:1.1rem;margin-top:1.3rem}
+.field{display:grid;gap:.3rem;font-weight:700;font-size:.95rem}
+.field input{font:400 1.0625rem/1.3 var(--sans);width:100%;min-height:48px;padding:.55rem .7rem;background:#fff;color:var(--p-ink);
+ border:2px solid var(--p-ink);border-radius:0}
+.field input:focus-visible,.pick input:focus-visible{outline:3px solid var(--teal);outline-offset:2px}
+.picks{margin:0;padding:0;border:0;min-width:0}
+.picks legend{padding:0;margin-bottom:.2rem;font:italic 700 1.3rem/1.2 var(--serif)}
+.picks-sub{margin:.9rem 0 .1rem!important;font:700 .8rem/1.2 var(--sans);letter-spacing:.06em;text-transform:uppercase;color:var(--teal)}
+.pick{display:flex;align-items:center;gap:.7rem;min-height:44px;padding:.15rem 0;border-top:1px dashed var(--p-muted);cursor:pointer}
+.pick:first-of-type,.picks-sub+.pick{border-top:0}
+.pick input{flex:none;width:1.3rem;height:1.3rem;margin:0;accent-color:var(--teal)}
+.solo button,.tech a.button{display:inline-flex;align-items:center;justify-content:center;min-height:52px;padding:.45rem 1.2rem;
+ background:var(--or);color:var(--or-ink);border:2px solid var(--p-ink);border-radius:0;box-shadow:3px 3px 0 var(--p-ink);
+ font:700 1.15rem/1.1 var(--serif);text-decoration:none;cursor:pointer}
+.solo button{width:100%;margin-top:.3rem}
+.solo button:hover,.tech a.button:hover{background:color-mix(in srgb,var(--or) 82%,#fff)}
+.solo button:active,.tech a.button:active{translate:2px 2px;box-shadow:1px 1px 0 var(--p-ink)}
+.solo form+p{margin-top:.9rem}
+.solo .leave{margin-top:1.2rem;padding-top:.5rem;border-top:1px dashed var(--p-muted);font-size:.92rem}
+
+.tech{max-width:52rem;padding-top:2.1rem}
+.tech h2{font:italic 700 clamp(1.8rem,6vw,2.4rem)/1.1 var(--serif);text-shadow:.045em .03em 0 color-mix(in srgb,var(--or) 55%,transparent)}
+.tech h3{font:italic 700 1.4rem/1.2 var(--serif);margin:1.6rem 0 .2rem;padding-top:1rem;border-top:1.5px solid var(--p-ink)}
+.tech .grid+h3{border-top:0;padding-top:0}
+.tech p{margin:.6rem 0 0}
+.tech .grid{display:grid;grid-template-columns:auto 1fr;gap:.55rem 1rem;margin:1rem 0 0;padding:.9rem 0;border-block:2px dashed var(--p-muted)}
+.tech dt{font-weight:700;font-size:.9rem;color:var(--teal)}
+.tech dd{margin:0;overflow-wrap:anywhere}
+.tech code{font:.86em/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:color-mix(in srgb,var(--p-ink) 8%,transparent);
+ padding:.1em .35em;overflow-wrap:anywhere}
+.tech .muted{color:var(--p-muted)}
+.tech .pill{display:inline-block;background:var(--teal);color:#fff;font:700 .72rem/1 var(--sans);padding:.3rem .5rem;
+ text-transform:uppercase;letter-spacing:.05em;rotate:-2deg;margin-right:.2rem}
+.tech .pill-warn{background:var(--or);color:var(--or-ink)}
+.tech ol,.tech ul{padding-left:1.3rem;margin:.6rem 0 0}
+.tech li{margin:.5rem 0}
+.tech li a:not(.button){display:inline-flex;align-items:center;min-height:44px}
+.tech-links{display:flex;flex-wrap:wrap;gap:0 1.25rem}
+@media (max-width:560px){.tech .grid{grid-template-columns:1fr;gap:.1rem}.tech dd{margin-bottom:.55rem}}
