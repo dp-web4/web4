@@ -78,7 +78,7 @@ Three things a client must do:
 
 What a session can do is what the person can do from their own chapter page. `GET /app/v1/me` says who the hub takes the caller to be, what they showed (`evidence`), and through which app.
 
-A person ends every session from their chapter page ("Sign out everywhere"), or a client does it for them with `POST /app/v1/me/signout`. The button also ends every assistant's link and every chapter and job link already in their email, and gives them a new chapter link.
+A person ends every session from their chapter page ("Sign out everywhere"), or a client does it for them with `POST /app/v1/me/signout`. The button also ends every assistant's link and every chapter and job link already in their email, and gives them a new chapter link. An old preferences link keeps working for one thing only: stopping the email.
 
 ## Writing
 
