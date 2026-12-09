@@ -261,10 +261,19 @@ const JOIN_THANKS: &str = "<h1>Check your email</h1><p>We've sent a link to conf
     the button in that email, and the request is dropped after two days.</p>";
 
 fn public_page(status: StatusCode, title: &str, body: &str) -> axum::response::Response {
-    use axum::response::IntoResponse;
     let page = format!("<!doctype html><html><head><meta charset=\"utf-8\">\
         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"robots\" content=\"noindex\">\
         <title>{}</title><link rel=\"stylesheet\" href=\"/c.css\"></head><body>{body}</body></html>", esc(title));
+    key_page(status, page)
+}
+
+/// A page of the join flow, in the front page's look ([`flyer_page`]), under the same headers.
+fn join_flow_page(s: &RestState, status: StatusCode, title: &str, body: &str) -> axum::response::Response {
+    key_page(status, flyer_page(&s.hub_name, title, body))
+}
+
+fn key_page(status: StatusCode, page: String) -> axum::response::Response {
+    use axum::response::IntoResponse;
     (status, [(axum::http::header::CACHE_CONTROL, "no-store"), (axum::http::header::REFERRER_POLICY, "no-referrer"),
         (axum::http::header::CONTENT_SECURITY_POLICY, KEY_PAGE_CSP)], axum::response::Html(page)).into_response()
 }
@@ -274,18 +283,22 @@ pub(crate) async fn join_page(State(s): State<RestState>) -> axum::response::Res
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
     let mut committees: Vec<&Committee> = state.chapter.live_committees().filter(|k| !k.inbox).collect();
     committees.sort_by_key(|k| k.name.to_lowercase());
-    let boxes: String = committees.iter().map(|k| format!(
-        "<label class=\"check\"><input type=\"checkbox\" name=\"committee_{}\"> {}</label>", esc(&k.committee_id), esc(&k.name))).collect();
-    public_page(StatusCode::OK, &format!("Join {}", s.hub_name), &format!(
-        "<p><a href=\"/\">← {chapter}</a></p><h1>Hear from {chapter}</h1>\
-         <form method=\"post\" action=\"/join\" class=\"stack\">\
-         <label>Your name<input name=\"name\" required maxlength=\"{MAX_NAME_LEN}\" autocomplete=\"name\"></label>\
-         <label>Email<input type=\"email\" name=\"address\" required maxlength=\"{MAX_ADDRESS_LEN}\" autocomplete=\"email\"></label>\
-         <fieldset><legend>Tell me about</legend>\
-         <label class=\"check\"><input type=\"checkbox\" name=\"announcements\" checked> Upcoming events</label>\
-         <label class=\"check\"><input type=\"checkbox\" name=\"recaps\" checked> What happened at events</label>{boxes}</fieldset>\
+    let mut boxes: String = committees.iter().map(|k| format!(
+        "<label class=\"pick\"><input type=\"checkbox\" name=\"committee_{}\"><span>{}</span></label>", esc(&k.committee_id), esc(&k.name))).collect();
+    if !boxes.is_empty() {
+        boxes.insert_str(0, "<p class=\"picks-sub\">What a committee is up to</p>");
+    }
+    join_flow_page(&s, StatusCode::OK, &format!("Join {}", s.hub_name), &format!(
+        "<p class=\"label\">Join the list</p><h1>Hear from <em>{chapter}</em></h1>\
+         <p class=\"intro\">Upcoming events and what happened, by email.</p>\
+         <form method=\"post\" action=\"/join\" class=\"fields\">\
+         <label class=\"field\"><span>Your name</span><input name=\"name\" required maxlength=\"{MAX_NAME_LEN}\" autocomplete=\"name\"></label>\
+         <label class=\"field\"><span>Email</span><input type=\"email\" name=\"address\" required maxlength=\"{MAX_ADDRESS_LEN}\" autocomplete=\"email\"></label>\
+         <fieldset class=\"picks\"><legend>Tell me about</legend>\
+         <label class=\"pick\"><input type=\"checkbox\" name=\"announcements\" checked><span>Upcoming events</span></label>\
+         <label class=\"pick\"><input type=\"checkbox\" name=\"recaps\" checked><span>What happened at events</span></label>{boxes}</fieldset>\
          <button>Join</button>\
-         <p class=\"muted\">We'll email you a link to confirm. You can change this or leave at any time, from a link in every email.</p>\
+         <p class=\"note\">We'll email you a link to confirm. You can change this or leave at any time, from a link in every email.</p>\
          </form>", chapter = esc(&s.hub_name)))
 }
 
@@ -333,10 +346,10 @@ pub(crate) async fn join_post(
         committees: form.keys().filter_map(|k| k.strip_prefix("committee_")).map(str::to_string).collect(),
     };
     match take_join(&s, body, source_of(&headers, &peer)).await {
-        Ok(()) => public_page(StatusCode::OK, "Check your email", JOIN_THANKS),
+        Ok(()) => join_flow_page(&s, StatusCode::OK, "Check your email", JOIN_THANKS),
         Err(why) => {
             let (status, _, said) = join_held_answer(why);
-            public_page(status, "Not sent", &format!("<h1>Not sent</h1><p>{}</p><p><a href=\"/join\">Back to the form</a></p>", esc(said)))
+            join_flow_page(&s, status, "Not sent", &format!("<h1>Not sent</h1><p>{}</p><p><a href=\"/join\">Back to the form</a></p>", esc(said)))
         }
     }
 }
@@ -375,10 +388,10 @@ pub(crate) async fn join_confirm_page(State(s): State<RestState>, Path(token): P
         Err(page) => return page,
     };
     if !JOINS.lock().expect("joins").get(&id).is_some_and(|j| j.expires > now) {
-        return public_page(StatusCode::GONE, "Ask again", "<h1>That link is used or too old</h1><p><a href=\"/join\">Join again</a></p>");
+        return join_flow_page(&s, StatusCode::GONE, "Ask again", "<h1>That link is used or too old</h1><p><a href=\"/join\">Join again</a></p>");
     }
-    public_page(StatusCode::OK, "Confirm", &format!(
-        "<p class=\"muted\">{chapter}</p><h1>Hear from {chapter}?</h1>\
+    join_flow_page(&s, StatusCode::OK, "Confirm", &format!(
+        "<p class=\"label\">One more step</p><h1>Hear from <em>{chapter}?</em></h1>\
          <form method=\"post\" action=\"/join/confirm/{token}\"><button>Yes, add me</button></form>\
          <p class=\"muted\">Not you? Close this page. Nothing is kept.</p>", chapter = esc(&s.hub_name), token = esc(&token)))
 }
@@ -450,15 +463,15 @@ pub(crate) async fn join_confirm(State(s): State<RestState>, Path(token): Path<S
     };
     let _serial = COMMITMENT_LOCK.lock().await;
     match confirm_join(&s, &id, now).await {
-        Ok(me) => public_page(StatusCode::OK, "You're in", &format!(
+        Ok(me) => join_flow_page(&s, StatusCode::OK, "You're in", &format!(
             "<h1>You're in</h1><p>You'll hear from {} about what you picked.</p>\
              <p><a href=\"/p/{}\">Change what you hear about, or leave</a></p><p><a href=\"/\">Back to the front page</a></p>",
             esc(&s.hub_name), esc(&mint_prefs_at(&key, &me, epoch_now(&s, &me).await, now)))),
-        Err(e) if e.status == StatusCode::GONE => public_page(StatusCode::GONE, "Ask again",
+        Err(e) if e.status == StatusCode::GONE => join_flow_page(&s, StatusCode::GONE, "Ask again",
             "<h1>That link is used or too old</h1><p><a href=\"/join\">Join again</a></p>"),
         Err(e) => {
             tracing::warn!("join not confirmed: {}", e.message);
-            public_page(StatusCode::SERVICE_UNAVAILABLE, "Not saved", "<h1>That didn't save just now. Please try the link again later.</h1>")
+            join_flow_page(&s, StatusCode::SERVICE_UNAVAILABLE, "Not saved", "<h1>That didn't save just now. Please try the link again later.</h1>")
         }
     }
 }
@@ -1052,6 +1065,66 @@ mod tests {
         // Once the address confirms, the confirm flow is unchanged and that link is used.
         { let _serial = COMMITMENT_LOCK.lock().await; confirm_join(&s, &id, now).await.expect("confirm"); }
         assert_eq!(mails_to("dee@dedupe.example", now), 0);
+    }
+
+    async fn text_of(r: axum::response::Response) -> String {
+        String::from_utf8(axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap()
+    }
+
+    /// The join pages wear the front page's look, from files, under the key pages' policy; the
+    /// form asks for and posts exactly what it did before.
+    #[tokio::test]
+    async fn the_join_pages_wear_the_front_page_look_and_post_the_same_form() {
+        let (_dir, s) = fresh_rest_state(None).await;
+        let (pat, nat) = (contact(&s, "Pat Partner").await, contact(&s, "Natalie Lead").await);
+        let partners = committee(&s, "Partnerships", vec![pat.clone()], vec![], false).await;
+        let leads = committee(&s, "Chapter leads", vec![pat, nat], vec![], true).await;
+        let csp = |r: &axum::response::Response| r.headers().get("content-security-policy").and_then(|v| v.to_str().ok()).map(str::to_string);
+        let looks_right = |html: &str| {
+            for inline in ["<style", "style=", "<script", "onclick"] {
+                assert!(!html.contains(inline), "inline {inline}: {html}");
+            }
+            assert!(html.contains("<link rel=\"stylesheet\" href=\"/flyer.css\">") && html.contains("href=\"/icon.svg\""), "{html}");
+            assert!(html.contains("class=\"mark\"") && html.contains("class=\"flyer solo\""), "{html}");
+        };
+
+        let r = join_page(State(s.clone())).await;
+        assert_eq!((r.status(), csp(&r).as_deref()), (StatusCode::OK, Some(KEY_PAGE_CSP)));
+        let html = text_of(r).await;
+        looks_right(&html);
+        for part in [
+            "<form method=\"post\" action=\"/join\"".to_string(),
+            format!("<input name=\"name\" required maxlength=\"{MAX_NAME_LEN}\" autocomplete=\"name\">"),
+            format!("<input type=\"email\" name=\"address\" required maxlength=\"{MAX_ADDRESS_LEN}\" autocomplete=\"email\">"),
+            "<input type=\"checkbox\" name=\"announcements\" checked>".to_string(),
+            "<input type=\"checkbox\" name=\"recaps\" checked>".to_string(),
+            format!("<input type=\"checkbox\" name=\"committee_{partners}\">"),
+            "<button>Join</button>".to_string(),
+        ] {
+            assert!(html.contains(&part), "{part}: {html}");
+        }
+        assert!(!html.contains(&format!("committee_{leads}")), "never the committee that answers the chapter's email");
+
+        // What the form posts is taken up as before, and the answer wears the same look.
+        let peer: SocketAddr = "203.0.113.20:1".parse().unwrap();
+        let mut form: HashMap<String, String> = [("name", "Robin Look"), ("address", "robin@look.example"), ("announcements", "on")]
+            .into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        form.insert(format!("committee_{partners}"), "on".into());
+        let r = join_post(State(s.clone()), ConnectInfo(peer), axum::http::HeaderMap::new(), axum::extract::Form(form)).await;
+        assert_eq!((r.status(), csp(&r).as_deref()), (StatusCode::OK, Some(KEY_PAGE_CSP)));
+        let html = text_of(r).await;
+        looks_right(&html);
+        assert!(html.contains("Check your email"));
+        let waiting = JOINS.lock().unwrap().values().find(|j| j.address == "robin@look.example").map(|j| j.prefs.clone()).expect("taken up");
+        assert_eq!(waiting, Prefs { email: true, announcements: true, recaps: false, committees: vec![partners.clone()] });
+
+        // The files it needs are served.
+        let r = crate::rest::commitments::flyer_css().await;
+        assert!(r.headers()["content-type"].to_str().unwrap().starts_with("text/css"));
+        assert!(text_of(r).await.contains(".solo"));
+        let r = crate::rest::commitments::icon_svg().await;
+        assert_eq!(r.headers()["content-type"], "image/svg+xml");
+        assert!(text_of(r).await.starts_with("<svg"));
     }
 
     #[tokio::test]

@@ -1138,6 +1138,28 @@ pub(crate) fn render_about(hub_name: &str, page: Option<&PageContent>) -> String
     front_document(hub_name, &format!("About {hub_name}'s site"), &h)
 }
 
+/// `/about-this-hub/technical` when this hub runs a chapter: the hub's protocol page, its facts
+/// as `admin::landing_page` reads them and unchanged, in the front page's look. `None` means it
+/// doesn't, and the protocol page keeps its own look.
+pub(crate) async fn chapter_technical_page(s: &RestState, facts: &str) -> Option<axum::response::Response> {
+    use axum::response::IntoResponse;
+    let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
+    state.chapter.inbox()?;
+    let html = render_technical(&s.hub_name, &s.hub_id.to_string(), facts);
+    Some((StatusCode::OK, [(axum::http::header::CACHE_CONTROL, "no-cache")], axum::response::Html(html)).into_response())
+}
+
+/// The technical page, rendered. Pure. `facts` is already-escaped HTML from the protocol page.
+pub(crate) fn render_technical(hub_name: &str, hub_id: &str, facts: &str) -> String {
+    let mut h = page_top(hub_name);
+    h.push_str(&format!("<main class=\"wrap\"><div class=\"sections\">\
+        <section class=\"flyer tl tech\" aria-labelledby=\"tech\"><h1 id=\"tech\" class=\"vh\">How {} works</h1>{facts}</section>\
+        <p class=\"sub\">In plain words: <a href=\"/about-this-hub\">about this site</a>.</p></div></main>", esc(hub_name)));
+    h.push_str(&format!("<footer class=\"wrap foot\"><span>Web4 hub</span><a href=\"/about-this-hub\">About this hub</a>\
+        <a href=\"/.well-known/web4-hub.json\">Descriptor</a><a href=\"/v1/hubs/{}/law\">Law</a></footer>", esc(hub_id)));
+    front_document_with(hub_name, &format!("How {hub_name}'s hub works"), PAGES_CSS, &h)
+}
+
 // The design: "Pole Flyer". A utility pole on a Portland corner, covered in two-ink
 // screen-printed flyers (AIC orange and fir teal). Spec: the Portland chapter's design handoff;
 // stylesheet and the four bridge prints in `front_assets/`. No script, no request beyond the
@@ -1594,10 +1616,43 @@ fn favicon_link() -> String {
 }
 
 fn front_document(hub_name: &str, description: &str, body: &str) -> String {
+    front_document_with(hub_name, description, "", body)
+}
+
+fn front_document_with(hub_name: &str, description: &str, more_css: &str, body: &str) -> String {
     format!("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"color-scheme\" content=\"light dark\">\
-        <title>{}</title><meta name=\"description\" content=\"{}\">{}<style>{FRONT_CSS}</style></head><body>{body}</body></html>",
+        <title>{}</title><meta name=\"description\" content=\"{}\">{}<style>{FRONT_CSS}{more_css}</style></head><body>{body}</body></html>",
         esc(hub_name), esc(description), favicon_link())
+}
+
+/// The pages behind the front page (joining, the technical page): the front page's look, plus
+/// the forms and the protocol facts.
+const PAGES_CSS: &str = include_str!("front_assets/pages.css");
+
+/// `GET /flyer.css`: the front page's look as a file, for the join pages. They carry a link
+/// that acts for a party, so their policy forbids inline style (`KEY_PAGE_CSP`).
+pub(crate) async fn flyer_css() -> axum::response::Response {
+    use axum::response::IntoResponse;
+    ([(axum::http::header::CONTENT_TYPE, "text/css; charset=utf-8")], format!("{FRONT_CSS}{PAGES_CSS}")).into_response()
+}
+
+/// `GET /icon.svg`: the tab icon as a file, for pages whose policy allows no `data:` image.
+pub(crate) async fn icon_svg() -> axum::response::Response {
+    use axum::response::IntoResponse;
+    ([(axum::http::header::CONTENT_TYPE, "image/svg+xml")], FAVICON).into_response()
+}
+
+/// A join page in the front page's look: the chapter's name tag, one flyer, a foot. Everything
+/// comes from `/flyer.css` and `/icon.svg`, so the page holds no inline style.
+pub(crate) fn flyer_page(hub_name: &str, title: &str, body: &str) -> String {
+    format!("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+        <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"robots\" content=\"noindex\">\
+        <meta name=\"color-scheme\" content=\"light dark\"><title>{}</title>\
+        <link rel=\"icon\" type=\"image/svg+xml\" href=\"/icon.svg\"><link rel=\"stylesheet\" href=\"/flyer.css\"></head>\
+        <body class=\"narrow\">{}<main class=\"wrap one\"><section class=\"flyer solo\">{body}</section></main>\
+        <footer class=\"wrap foot\"><a href=\"/\">Back to the front page</a><a href=\"/about-this-hub\">About this hub</a></footer>\
+        </body></html>", esc(title), page_top(hub_name))
 }
 
 /// What visitors see while the page in force is damaged: the chapter's name and teams, and no
@@ -1637,6 +1692,21 @@ mod tests {
     fn the_chapter_about_page_escapes_the_hub_name() {
         let h = render_about("<script>x</script>", None);
         assert!(!h.contains("<script>x"), "{h}");
+    }
+
+    /// The technical page carries the protocol page's facts as given, in the front page's look,
+    /// and keeps the old footer's links.
+    #[test]
+    fn the_technical_page_keeps_every_fact_in_the_front_page_look() {
+        let facts = "<div><h2>About this chapter</h2><dl class=\"grid\"><dt>Law</dt><dd><a href=\"/v1/hubs/h1/law\">Read the law</a></dd></dl></div>";
+        let h = render_technical("AI Collective Portland", "h1", facts);
+        assert!(h.contains(facts), "{h}");
+        assert!(h.contains("class=\"mark\"") && h.contains("class=\"flyer tl tech\"") && h.contains("rel=\"icon\""), "{h}");
+        assert!(h.contains("href=\"/.well-known/web4-hub.json\"") && h.contains("href=\"/v1/hubs/h1/law\">Law</a>"), "{h}");
+        assert!(h.contains("href=\"/about-this-hub\""), "{h}");
+        assert!(!h.contains("<script"), "{h}");
+        let h = render_technical("<script>x</script>", "<b>", "");
+        assert!(!h.contains("<script>x") && !h.contains("/v1/hubs/<b>"), "{h}");
     }
     use crate::rest::channel_e2e_tests::fresh_rest_state;
 
@@ -2044,6 +2114,22 @@ mod tests {
             }
             std::fs::write(dir.join(format!("pole-sample-{bridge}.html")),
                 render_unpublished("AI Collective Portland", &six_committees(), look(bridge))).unwrap();
+        }
+        // The join pages and the technical page, with their files beside them.
+        std::fs::write(dir.join("flyer.css"), format!("{FRONT_CSS}{PAGES_CSS}")).unwrap();
+        std::fs::write(dir.join("icon.svg"), FAVICON).unwrap();
+        let local = |h: String| h.replace("href=\"/flyer.css\"", "href=\"flyer.css\"").replace("href=\"/icon.svg\"", "href=\"icon.svg\"");
+        std::fs::write(dir.join("join.html"), local(body(crate::rest::commitments::join_page(State(s.clone())).await).await)).unwrap();
+        std::fs::write(dir.join("join-sent.html"), local(flyer_page("AI Collective Portland", "Check your email",
+            "<h1>Check your email</h1><p>We've sent a link to confirm. Nothing is kept until you press the button in that email, \
+             and the request is dropped after two days.</p>"))).unwrap();
+        std::fs::write(dir.join("join-confirm.html"), local(flyer_page("AI Collective Portland", "Confirm",
+            "<p class=\"label\">One more step</p><h1>Hear from <em>AI Collective Portland?</em></h1>\
+             <form method=\"post\" action=\"#\"><button>Yes, add me</button></form>\
+             <p class=\"muted\">Not you? Close this page. Nothing is kept.</p>"))).unwrap();
+        if let Ok(path) = std::env::var("FRONT_PAGE_TECH_FACTS") {
+            std::fs::write(dir.join("technical.html"),
+                render_technical("AI Collective Portland", "53a3160b", &std::fs::read_to_string(path).unwrap())).unwrap();
         }
         // A real page to try, checked as the hub checks a maintainer's POST.
         if let Ok(path) = std::env::var("FRONT_PAGE_TRY") {
