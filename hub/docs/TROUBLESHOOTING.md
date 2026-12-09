@@ -71,9 +71,10 @@ export HUB_PASSPHRASE='your-passphrase'
 hub verify-ledger ./your-chapter-name
 ```
 
-(Note: `hub serve` is the exception — it deliberately does *not* read the
-passphrase from the environment at serve time; instead it boots a locked shell and
-waits for `hub unlock`. See "Locked hub" below.)
+(Note: `hub serve` reads it too. With `HUB_PASSPHRASE` in its environment an
+encrypted hub boots **unlocked**; without it, the hub boots a locked shell and waits
+for `hub unlock`. Keeping the passphrase out of the serving environment is what makes
+a hub boot locked. See "Locked hub" below.)
 
 ### Rotating or recovering the passphrase
 
@@ -108,13 +109,14 @@ Your hub state is encrypted, so on boot/restart the daemon comes up in a
 
 > `hub vault is locked — ignite it first (run hub unlock); while locked the hub serves only its tier-0 paths: the landing page (/), the discovery doc, the signed law, the OID4VCI issuer metadata, and unlock`
 
-While locked, only a tiny tier-0 allowlist answers — **five** paths:
+While locked, only a tiny tier-0 allowlist answers — **six** paths (the message above names five; the chapter profile was added later):
 
 | path | note |
 |---|---|
 | **`/`** | **the landing page. It answers `200` while locked** — it renders the 🔒 from `is_locked()` and never touches the store |
 | `/.well-known/web4-hub.json` | discovery |
 | `/v1/hubs/{id}/law` | the public law, from the clear in-memory projection |
+| `/v1/hubs/{id}/chapter` | the chapter profile: the landing page's facts as JSON, including `locked: true` |
 | `/v1/hubs/{id}/.well-known/openid-credential-issuer` | OID4VCI issuer metadata |
 | `/v1/hubs/{id}/unlock` | the unlock slot itself |
 
@@ -286,7 +288,7 @@ You may have been hitting a different `hub serve` instance than you intended (e.
 
 ### MCP request returns "Failed to deserialize the JSON body"
 
-The request payload doesn't match the expected schema. Check the `Content-Type: application/json` header is set, and that the JSON matches the field names the endpoint expects. Endpoint shapes are in [`README.md`](../README.md) under "MCP HTTP endpoints" — or call `GET /tools` for the live catalog.
+The request payload doesn't match the expected schema. Check the `Content-Type: application/json` header is set, and that the JSON matches the field names the endpoint expects. Endpoint shapes are in [`README.md`](../README.md) under "MCP `/tools/*` — convenience subset" — or call `GET /tools` for the live catalog.
 
 ---
 
