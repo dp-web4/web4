@@ -72,13 +72,24 @@ pub enum SocietyRole {
     /// confers attention, not authority (§2.9).
     Maintainer,
 
-    /// The society's front door: admission, outside relationships, and what
-    /// the society exposes (`society-roles.md` §2.10). Decides admission and
-    /// relationship requests (accept, refuse, revoke) under the society's law
-    /// and proposes — does not unilaterally widen — what is exposed outside.
+    /// The society's front door, inside half (`society-roles.md` §2.10):
+    /// admission, the roster, removals, and members' questions. Decides
+    /// admission requests (accept, refuse, escalate) and revokes membership
+    /// under the society's law. Outside relationships belong to Outreach.
     /// Filled at genesis by the Sovereign's entity unless the charter names
     /// another, so requests never reach an unfilled front door.
     Membership,
+
+    /// The society's relationships with parties outside it
+    /// (`society-roles.md` §2.11): decides requests from other societies and
+    /// outside entities to establish a relationship (accept, refuse, revoke)
+    /// within the scope the society's law allows, conducts those relationships,
+    /// and proposes — does not unilaterally widen — what outsiders can reach.
+    /// Does NOT commit the society (federation, joining another hub, resource
+    /// obligations): those need the Sovereign or the act the law names.
+    /// Filled at genesis by the Sovereign's entity unless the charter names
+    /// another, so an outside request never reaches an unfilled seat.
+    Outreach,
 
     // ── Context-mandatory ─────────────────────────────────────────
 
@@ -97,7 +108,7 @@ pub enum SocietyRole {
 }
 
 impl SocietyRole {
-    /// Returns true if this is one of the 9 base-mandatory roles.
+    /// Returns true if this is one of the 10 base-mandatory roles.
     pub fn is_base_mandatory(&self) -> bool {
         matches!(
             self,
@@ -110,10 +121,11 @@ impl SocietyRole {
                 | SocietyRole::Citizen
                 | SocietyRole::Maintainer
                 | SocietyRole::Membership
+                | SocietyRole::Outreach
         )
     }
 
-    /// All 9 base-mandatory roles, in spec order (`society-roles.md` §2.1–§2.8, §2.10).
+    /// All 10 base-mandatory roles, in spec order (`society-roles.md` §2.1–§2.8, §2.10, §2.11).
     pub fn base_mandatory() -> Vec<SocietyRole> {
         vec![
             SocietyRole::Sovereign,
@@ -125,6 +137,7 @@ impl SocietyRole {
             SocietyRole::Citizen,
             SocietyRole::Maintainer,
             SocietyRole::Membership,
+            SocietyRole::Outreach,
         ]
     }
 
@@ -139,7 +152,8 @@ impl SocietyRole {
             SocietyRole::Archivist => "Ledger integrity, chain maintenance, historical queries",
             SocietyRole::Citizen => "Base standing — genesis role, immutable once granted",
             SocietyRole::Maintainer => "Periodic examination and repair of the entity's standing state",
-            SocietyRole::Membership => "The society's front door: admission, outside relationships, and what the society exposes (society-roles.md §2.10)",
+            SocietyRole::Membership => "The society's front door: admission, the roster, removals, and members' questions (society-roles.md §2.10)",
+            SocietyRole::Outreach => "The society's outside relationships: requests from other societies and outside entities, and what outsiders can reach (society-roles.md §2.11)",
             SocietyRole::Witness => "Independent attestation of other roles' actions",
             SocietyRole::Auditor => "T3/V3 validation and trust auditing",
             SocietyRole::Custom(name) => Box::leak(format!("Custom role: {name}").into_boxed_str()),
@@ -416,12 +430,13 @@ mod tests {
     #[test]
     fn test_base_mandatory_roles() {
         let roles = SocietyRole::base_mandatory();
-        assert_eq!(roles.len(), 9);
+        assert_eq!(roles.len(), 10);
         for role in &roles {
             assert!(role.is_base_mandatory());
         }
         assert!(SocietyRole::Maintainer.is_base_mandatory());
         assert!(SocietyRole::Membership.is_base_mandatory());
+        assert!(SocietyRole::Outreach.is_base_mandatory());
         assert!(!SocietyRole::Witness.is_base_mandatory());
         assert!(!SocietyRole::Auditor.is_base_mandatory());
         assert!(!SocietyRole::Custom("foo".into()).is_base_mandatory());
@@ -429,8 +444,8 @@ mod tests {
 
     /// Exact-set, exact-order, exact-wire check. This is the cross-language
     /// parity anchor: the Python SDK (`web4/role.py`) and the conformance
-    /// vectors (`testing/conformance/society-roles.json`) assert the same nine
-    /// wire values in the same order (`society-roles.md` §2.1–§2.8, §2.10).
+    /// vectors (`testing/conformance/society-roles.json`) assert the same ten
+    /// wire values in the same order (`society-roles.md` §2.1–§2.8, §2.10, §2.11).
     #[test]
     fn test_base_mandatory_exact_wire_values() {
         let wire: Vec<String> = SocietyRole::base_mandatory()
@@ -449,6 +464,7 @@ mod tests {
                 "citizen",
                 "maintainer",
                 "membership",
+                "outreach",
             ]
         );
         let back: SocietyRole = serde_json::from_str("\"maintainer\"").unwrap();
@@ -456,6 +472,10 @@ mod tests {
         let back: SocietyRole = serde_json::from_str("\"membership\"").unwrap();
         assert_eq!(back, SocietyRole::Membership);
         assert!(SocietyRole::Membership.description().contains("front door"));
+        assert!(!SocietyRole::Membership.description().contains("outside"));
+        let back: SocietyRole = serde_json::from_str("\"outreach\"").unwrap();
+        assert_eq!(back, SocietyRole::Outreach);
+        assert!(SocietyRole::Outreach.description().contains("outside relationships"));
         assert!(SocietyRole::Citizen.description().starts_with("Base standing"));
     }
 

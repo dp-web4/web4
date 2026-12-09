@@ -1,8 +1,8 @@
 # Web4 Community Hub — Society Roles
 
-The Web4 standard defines **9 base-mandatory roles** every society must fill, plus 2 context-mandatory roles, plus an open Custom role slot. The hub uses these directly (from `web4_core::role::SocietyRole`); the chapter doesn't invent its own role taxonomy.
+The Web4 standard defines **10 base-mandatory roles** every society must fill, plus 2 context-mandatory roles, plus an open Custom role slot. The hub uses these directly (from `web4_core::role::SocietyRole`); the chapter doesn't invent its own role taxonomy.
 
-## The 9 base-mandatory roles
+## The 10 base-mandatory roles
 
 | Role | Job |
 |---|---|
@@ -14,7 +14,8 @@ The Web4 standard defines **9 base-mandatory roles** every society must fill, pl
 | **Archivist** | Maintains ledger writes, chain integrity, retention policy, historical queries. The chapter's memory. |
 | **Citizen** | Base standing. Every entity holds Citizen first; other roles layer on top. Citizen is the standing a member holds; Membership is the role that grants it. Genesis role — immutable once granted. |
 | **Maintainer** | Periodic examination of the chapter's own standing state — membership, wiring, documented assumptions, resources — and repair of what has decayed. Records every examination (clean passes included); each finding carries evidence, an owner and a clearing condition. Confers attention, not authority: it reads and repairs only what hub law explicitly grants, and escalates the rest (`society-roles.md` §2.8–§2.9). |
-| **Membership** | The chapter's front door: admission, outside relationships, and what the chapter exposes. Decides join requests and requests from other societies or outside entities to establish a relationship (accept, refuse, revoke) under hub law, and proposes — never unilaterally widens — what outsiders can reach. Each decision is recorded with the role and its current filler. Filled at genesis by the Sovereign's entity unless the charter names another, so requests never reach an unfilled front door (`society-roles.md` §2.10). **Today:** the hub records who fills this seat but no admission path checks it yet: join requests still go to the operator admission queue, and decisions are not recorded against Membership. Assigning Membership to another LCT does not move admission. |
+| **Membership** | The chapter's front door, on its inside: admission, the roster, removals, and members' questions about their own standing. Decides join requests (accept, refuse, escalate) under hub law and revokes membership; each decision is recorded with the role and its current filler. Outside relationships are Outreach's, not Membership's. Filled at genesis by the Sovereign's entity unless the charter names another, so requests never reach an unfilled front door (`society-roles.md` §2.10). **Today:** the hub records who fills this seat but no admission path checks it yet: join requests still go to the operator admission queue, and decisions are not recorded against Membership. Assigning Membership to another LCT does not move admission. |
+| **Outreach** | The chapter's relationships with parties outside it: partners, sponsors, other societies, and the hubs the chapter belongs to. Decides requests from other societies or outside entities to establish a relationship (accept, refuse, revoke) under hub law, conducts those relationships, and proposes — never unilaterally widens — what outsiders can reach. Does **not** commit the chapter: joining a regional or global hub, taking on a sponsorship that moves resources or binds the chapter, or any term that changes law needs the Sovereign or the act hub law names. Several people may hold it at once where hub law allows; each act records who acted. Filled at genesis by the Sovereign's entity (`society-roles.md` §2.11). **Today:** the hub records who fills this seat; nothing routes to it yet. |
 
 ## Context-mandatory roles
 
@@ -33,7 +34,7 @@ The Web4 standard defines **9 base-mandatory roles** every society must fill, pl
 
 In practice for an MVP chapter:
 
-- **Solo founder pattern**: one person may hold all 9 roles. `hub init` fills Sovereign + Citizen + Membership with the Sovereign LCT at genesis; the other six base roles (Law Oracle, Policy Entity, Treasurer, Administrator, Archivist, Maintainer) start unfilled and are assigned with `hub assign-role` — `hub` status lists them as unfilled until then.
+- **Solo founder pattern**: one person may hold all 10 roles. `hub init` fills Sovereign + Citizen + Membership + Outreach with the Sovereign LCT at genesis; the other six base roles (Law Oracle, Policy Entity, Treasurer, Administrator, Archivist, Maintainer) start unfilled and are assigned with `hub assign-role` — `hub` status lists them as unfilled until then.
 - **Small chapter pattern (3-5 active members)**: split into 2-3 role buckets. Sovereign + Law Oracle on one person; Treasurer + Administrator on another; Archivist + Policy Entity on a third. Citizen is everyone.
 - **Mature chapter pattern (10+ active members)**: each base role has a dedicated filler. Custom roles emerge for chapter-specific functions.
 

@@ -70,7 +70,7 @@ Cross-language examples demonstrate Python and Rust reading/verifying the same h
 [`hub/`](hub/) is a runnable Rust society daemon with:
 
 - LCT-pinned membership;
-- nine base roles;
+- ten base roles;
 - signed machine-readable law;
 - append-only witnessed ledger;
 - sealed member-to-hub channels;

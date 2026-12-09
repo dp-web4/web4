@@ -1,9 +1,9 @@
 """
 Web4 Society Roles — the role taxonomy per society-roles.md.
 
-Every Web4 society MUST fill 9 base-mandatory roles:
+Every Web4 society MUST fill 10 base-mandatory roles:
 Sovereign, LawOracle, PolicyEntity, Treasurer, Administrator, Archivist, Citizen,
-Maintainer, Membership.
+Maintainer, Membership, Outreach.
 
 A role:
 - Has its own LCT (authority binds to role, not filling entity)
@@ -12,7 +12,7 @@ A role:
 - Can be rotated without breaking accountability chains
 
 The role taxonomy has three tiers:
-- **Base-mandatory** (9): Must exist in every society
+- **Base-mandatory** (10): Must exist in every society
 - **Context-mandatory**: Required when certain conditions hold
   (e.g., Witness is mandatory when outward roles exist)
 - **Optional**: Societies may define additional roles
@@ -44,13 +44,13 @@ __all__ = [
 class SocietyRole(str, Enum):
     """Society roles per society-roles.md §2-§4.
 
-    The 9 base-mandatory roles that every Web4 society must fill,
+    The 10 base-mandatory roles that every Web4 society must fill,
     plus context-mandatory and optional roles.
 
     Uses str mixin for JSON-friendly serialization (value is the string key).
     """
 
-    # ── Base-mandatory (9) ──────────────────────────────────────
+    # ── Base-mandatory (10) ─────────────────────────────────────
 
     SOVEREIGN = "sovereign"
     """Final authority for charter amendment, identity recovery,
@@ -92,12 +92,23 @@ class SocietyRole(str, Enum):
     confers attention, not authority (§2.9)."""
 
     MEMBERSHIP = "membership"
-    """The society's front door: admission, outside relationships, and what
-    the society exposes (society-roles.md §2.10). Decides admission and
-    relationship requests (accept, refuse, revoke) under the society's law
-    and proposes — does not unilaterally widen — what is exposed outside.
+    """The society's front door, inside half (society-roles.md §2.10):
+    admission, the roster, removals, and members' questions. Decides
+    admission requests (accept, refuse, escalate) and revokes membership
+    under the society's law. Outside relationships belong to Outreach.
     Filled at genesis by the Sovereign's entity unless the charter names
     another, so requests never reach an unfilled front door."""
+
+    OUTREACH = "outreach"
+    """The society's relationships with parties outside it
+    (society-roles.md §2.11): decides requests from other societies and
+    outside entities to establish a relationship (accept, refuse, revoke)
+    within the scope the society's law allows, conducts those relationships,
+    and proposes — does not unilaterally widen — what outsiders can reach.
+    Does NOT commit the society (federation, joining another hub, resource
+    obligations): those need the Sovereign or the act the law names.
+    Filled at genesis by the Sovereign's entity unless the charter names
+    another, so an outside request never reaches an unfilled seat."""
 
     # ── Context-mandatory ───────────────────────────────────────
 
@@ -111,7 +122,7 @@ class SocietyRole(str, Enum):
 
     @property
     def is_base_mandatory(self) -> bool:
-        """Returns True if this is one of the 9 base-mandatory roles."""
+        """Returns True if this is one of the 10 base-mandatory roles."""
         return self in _BASE_MANDATORY_SET
 
     @property
@@ -132,10 +143,11 @@ _BASE_MANDATORY_SET = frozenset(
         SocietyRole.CITIZEN,
         SocietyRole.MAINTAINER,
         SocietyRole.MEMBERSHIP,
+        SocietyRole.OUTREACH,
     }
 )
 
-#: Ordered list of the 9 base-mandatory roles (society-roles.md §2.1–§2.8, §2.10).
+#: Ordered list of the 10 base-mandatory roles (society-roles.md §2.1–§2.8, §2.10, §2.11).
 #: Order and wire values match ``web4-core/src/role.rs::SocietyRole::base_mandatory()``.
 BASE_MANDATORY_ROLES: List[SocietyRole] = [
     SocietyRole.SOVEREIGN,
@@ -147,6 +159,7 @@ BASE_MANDATORY_ROLES: List[SocietyRole] = [
     SocietyRole.CITIZEN,
     SocietyRole.MAINTAINER,
     SocietyRole.MEMBERSHIP,
+    SocietyRole.OUTREACH,
 ]
 
 _ROLE_DESCRIPTIONS: Dict[SocietyRole, str] = {
@@ -159,8 +172,12 @@ _ROLE_DESCRIPTIONS: Dict[SocietyRole, str] = {
     SocietyRole.CITIZEN: "Base standing — genesis role, immutable once granted",
     SocietyRole.MAINTAINER: "Periodic examination and repair of the entity's standing state",
     SocietyRole.MEMBERSHIP: (
-        "The society's front door: admission, outside relationships, "
-        "and what the society exposes (society-roles.md §2.10)"
+        "The society's front door: admission, the roster, removals, "
+        "and members' questions (society-roles.md §2.10)"
+    ),
+    SocietyRole.OUTREACH: (
+        "The society's outside relationships: requests from other societies "
+        "and outside entities, and what outsiders can reach (society-roles.md §2.11)"
     ),
     SocietyRole.WITNESS: "Independent attestation of other roles' actions",
     SocietyRole.AUDITOR: "T3/V3 validation and trust auditing",
@@ -325,7 +342,7 @@ def bootstrap_society_roles(
     """Create role assignments for solo-founder genesis.
 
     Per inter-society-protocol.md §2.1: a single entity MAY found a society.
-    "Solo founder wears many hats." The founder fills all 9 base-mandatory
+    "Solo founder wears many hats." The founder fills all 10 base-mandatory
     roles. Each role gets its own LCT ID (supplied by ``role_lct_factory``
     or generated as deterministic strings).
 
@@ -340,7 +357,7 @@ def bootstrap_society_roles(
             If None, generates deterministic IDs as ``{founder_lct_id}:role:{role_value}``.
 
     Returns:
-        List of 9 RoleAssignment objects, one per base-mandatory role,
+        List of 10 RoleAssignment objects, one per base-mandatory role,
         all with the founder as both assigner and filler.
     """
     assignments: List[RoleAssignment] = []
@@ -400,7 +417,7 @@ def validate_minimum_viable(
     """
     errors: List[str] = []
 
-    # 1. All 9 base-mandatory roles must be filled
+    # 1. All 10 base-mandatory roles must be filled
     assigned_roles = {ra.role for ra in roles}
     for role in BASE_MANDATORY_ROLES:
         if role not in assigned_roles:
