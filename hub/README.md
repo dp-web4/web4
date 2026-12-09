@@ -18,6 +18,21 @@
 
 A single-binary Rust daemon (~6 MB) that turns a community chapter into a sovereign Web4 society — 9 base roles, signed founding charter, append-only witnessed ledger, and a multi-surface API: a small MCP `/tools/*` convenience surface, a full REST `/v1` API, a sealed member↔hub channel, and an operator admin web GUI — all driven by the same admin CLI and Docker deployment. First deployment target: a pilot community chapter. Any community willing to operate as a Web4 society can use the same software.
 
+## What a chapter gets
+
+A chapter hub runs a volunteer chapter's coordination without asking anyone to sign up for anything:
+
+- **Every email to the chapter gets an owner and a backup.** Mail to the chapter's address becomes a job for the committee that answers it.
+- **Every event gets owners and backups,** along the chapter's own steps for putting on an event.
+- **Silence goes to the backup, then the leads.** Nothing waits on a person who is away.
+- **Everyone can see who does what:** the committees, the leads, the people, and what each of them has taken on.
+
+Nobody makes an account or installs an app. Each person gets a personal link to their own chapter page by email. The chapter keeps its email and its Slack. The chapter's leads decide who is in, who leads what, and when the rest of the team hears from the tool. Every change is recorded, and anyone can leave with one click, which also erases their name and address.
+
+Start here: [`examples/chapter/`](examples/chapter/) — the [chapter kit](examples/chapter/README.md) (setup and the pieces it runs), [who can do what](examples/chapter/ROLES.md), and [assistants and other apps](examples/chapter/CLIENTS.md). Product spec: [`docs/PRD_CHAPTER_PRODUCT.md`](docs/PRD_CHAPTER_PRODUCT.md).
+
+The rest of this page describes the society underneath: the law, the ledger and the APIs a chapter runs on.
+
 ## Witnessed law
 
 The hub does **not** dictate how a society runs — it makes *whatever law the society adopts* auditable, and enforces adherence to it. This is the Web4 posture (see the [root README](../README.md), "Law is witnessed, not dictated") at society scale:
@@ -150,7 +165,7 @@ messages are a relay mailbox, not a request/response transport.
 
 - Not a Member Presence Toolkit (Hestia multi-hub plugin — separate package, V2)
 - Not the Central Overlay layer (cross-chapter federation, global skill graph — V2)
-- Not a *member-facing* public web UI — that's still out of scope. (An **operator/admin web GUI does ship**: a read-only dashboard at `/admin` on the fleet port, plus a write-capable operator plane — admit/deny admissions, add/re-key/remove members — at `/admin/joins` and `/admin/manage`, bound to 127.0.0.1 only on the admin port, default 8772.)
+- Not a general-purpose member web app or social site. The member-facing pages that do ship are the chapter's: its front page (`/`), `/join`, each person's chapter page by personal link (`/h/…`), and the pages described under [Chapter pages](#chapter-pages-and-assistant-access) below. The **operator admin web GUI** is not public: `/admin` and its member, ledger, pairs, joins and manage pages are on the operator plane only (127.0.0.1, admin port, default 8772). The public plane carries only the transparency pages `/admin/roles`, `/admin/law`, `/admin/channels` and `/admin/council`.
 - Not Slack-integrated (deferred until pilot empirically defines coexistence requirements)
 - Not ACT-anchored (ledger persists to a local `file` backend or a SQLCipher-encrypted `sqlite` backend; ACT anchoring is V2)
 - Not the enterprise assurance tier. Hub provides open-tier law-in-the-loop governance. Hardware-rooted, higher-assurance enforcement belongs to Hardbound, the proprietary Metalinxx enterprise tier, and is not part of the open Hub
@@ -197,7 +212,8 @@ Read `docs/QUICKSTART.md` for the chapter-organizer onboarding walkthrough.
 ```bash
 cd web4/hub
 cargo build --release
-./target/release/hub --version    # → hub 0.1.0-alpha.0
+./target/release/hub --version    # → hub 0.1.0-alpha.0 (<git sha> clean|dirty, built <timestamp>)
+./target/release/hub build-info   # → the same provenance, machine-readable
 ./target/release/hub --help       # → list of subcommands
 cargo test --release              # → the full suite should pass
 ```
@@ -213,9 +229,13 @@ hub seal-identity <path>                             Encrypt a plaintext identit
 hub export-public-identity <hub-dir>                 Write the clear tier-0 public-identity.json
 hub rotate-passphrase <hub-dir>                      Re-key the vault to an operator-chosen passphrase
 hub unlock [--port N]                                Ignite a locked, running hub (stub-console plugin)
+hub rotate-operator-token <hub-dir>                  Replace the operator-plane bearer token (HUB_OPERATOR_AUTH=token)
+hub lct-attest-sign --identity P --hub-id ID --old LCT --new LCT ...
+                                                    Sign an attest-predecessor statement off-daemon
+hub build-info                                       Print the binary's build provenance
 
 # Society lifecycle
-hub init <name> --sovereign-lct <path> [--storage file|sqlite]
+hub init <name> --sovereign-lct <path> [--storage file|sqlite|dynamodb]
                                                     Bootstrap a chapter society
 hub status <hub-dir>                                 Chapter summary
 hub migrate <hub-dir> --to file|sqlite              Migrate the storage backend
@@ -224,7 +244,8 @@ hub serve <hub-dir> [--port N] [--bind addr] [--admin-port N]
 hub verify-ledger <hub-dir>                          Verify the chain end-to-end
 
 # Members, roles, events, skills
-hub add-member <hub-dir> <lct-id> [--name]          Add a member
+hub add-member <hub-dir> <lct-id> [--name] [--pubkey-hex HEX]
+                                                    Add a member (pin the channel key in the same act)
 hub remove-member <hub-dir> <lct-id> [--reason]     Remove a member
 hub assign-role <hub-dir> <role> <member-lct-id>    Assign a role (role LCT is society-managed)
 hub set-member-key <hub-dir> <member-lct-id> <pubkey-hex>
@@ -260,13 +281,17 @@ hub query chapter <hub-dir>                          Chapter identity + role fil
 
 ### MCP `/tools/*` — convenience subset
 
-A small, unauthenticated localhost convenience surface — **not** the full API; the
-REST `/v1` API below is the canonical write path.
+A small convenience surface — **not** the full API; the REST `/v1` API below is the
+canonical write path. Only the first three routes are on the public plane. The rest
+expose the roster or sign as the Sovereign, so they live on the operator plane only
+(127.0.0.1, admin port, behind operator auth).
 
 ```
+# public plane
 GET  /tools                       Tool catalog
 GET  /tools/query_hub             Hub identity + role-fill + recent events
                                   (/tools/query_chapter is a back-compat alias)
+# operator plane only
 GET  /tools/list_members          Current member projection
 GET  /tools/find_skill?q=...      Skill substring match
 POST /tools/add_member            { member_lct_id, name?, member_pubkey_hex? }
@@ -297,6 +322,31 @@ POST /v1/hubs/:id/channel                             Sealed member↔hub channe
 *    /v1/hubs/:id/pairs/...                            Paired member↔member channels
 *    /v1/hubs/:id/{credential,vp/request,vp/response} EUDI / OID4VC (see below)
 ```
+
+### Chapter pages and assistant access
+
+The chapter product's routes (full description in [`examples/chapter/`](examples/chapter/)):
+
+```
+GET  /                                 The chapter's front page (once a committee answers its address)
+GET  /about-this-hub                   What this hub is and who runs it (+ /technical)
+GET  /join                             Join to hear from the chapter
+GET  /h/:token                         A person's own chapter page (personal link, no account)
+GET  /c/:token                         The page a nudge links to: one job, and its answers
+POST /g/:token                         Give that job to someone else
+GET  /p/:token                         A person's own preferences, and leaving (/p/:token/leave)
+GET  /a/:token                         A page maintainer's link (an appointed assistant)
+GET  /recaps                           The chapter's history of events
+GET  /me                               A member's own jobs, via a browser-key session (no password)
+GET  /client                           The browser client page
+*    /app/v1/*                         The chapter API used by those pages
+*    /mcp  ·  /oauth/*                 An assistant or other app acting for one person (see CLIENTS.md)
+```
+
+The chapter also runs three helper processes next to `hub serve`: `hub-nudge` (sends the
+nudges and notices by SMTP), `hub-intake` (reads the chapter's mail over IMAP and hands each
+message to the hub) and `hub-page-agent` (the chapter's own assistant for front-page drafts).
+See the [chapter kit](examples/chapter/README.md).
 
 ### Operator admin web GUI (admin port, default 8772, 127.0.0.1-only)
 
@@ -356,7 +406,8 @@ applies to every channel tool.
   **durably persisted** across `file` / `sqlite` / `dynamodb` backends so a conversation
   survives restart. See [`docs/PAIRED-CHANNELS.md`](docs/PAIRED-CHANNELS.md).
 - **Sovereign Council** — propose / sign / threshold M-of-N governance over council-gated
-  acts (data model + management ship now; threshold enforcement is Phase 2).
+  acts. The threshold is enforced: once it is 2 or more, a single-signer act is refused (409)
+  and every act goes through `council/propose` + `council/sign`.
 - **EUDI / OID4VC** — the hub issues membership credentials (OID4VCI, SD-JWT-VC) and
   verifies presentations (OID4VP) as a relying party, anchored to its `did:web4` identity.
   See [`docs/V2-V3-ARCHITECTURE.md`](docs/V2-V3-ARCHITECTURE.md).
