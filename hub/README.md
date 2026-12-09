@@ -4,6 +4,28 @@
 >
 > A prospective member should be able to inspect that society as a governed relationship rather than trust an opaque platform operator: current law, authority, evidence, recourse and exit all matter. See the Web4 [participant self-assessment](../docs/ENTITY_START_HERE.md).
 
+## What a chapter gets
+
+The first use of the hub is a volunteer community chapter, and that product is built and in pilot. It is for an organization that already runs on email, chat and goodwill, and wants its work to stop depending on who happens to remember what.
+
+- **Every piece of work has an owner and a backup.** A step in putting on an event, a committee's milestone, a question that came in by email: each is one task with a named person on it and a named second.
+- **Nothing sits because someone is away.** A task nobody acts on moves to its backup, then to the committee's leads.
+- **Everyone can see who does what.** Each committee has its leads, a goal and dated milestones, drawn on a timeline. Anyone in the chapter can see what each person has taken on, say what they need, and offer help.
+- **The rules are written down, and so is what happens.** Who may do what is the chapter's own written law. Every act is checked against it and kept on a record nobody can quietly edit, and changing the rules is itself on that record.
+- **AI works under the same rules as people.** A member can connect their own AI assistant. It acts as that member, can do only what that member may, waits for a person before anything goes out to others, and can be cut off with one button. What it does is recorded like anything else.
+- **Nothing new to log in to.** Each person works from links in their own email, and the chapter keeps its email and Slack. The public sees a front page, a way to join the list, and recaps of what the chapter has done.
+
+Start with the chapter kit, [`examples/chapter/`](examples/chapter/):
+
+| Doc | What it covers |
+|---|---|
+| [`examples/chapter/README.md`](examples/chapter/README.md) | What the chapter gets, the four processes, and how to set one up |
+| [`examples/chapter/ROLES.md`](examples/chapter/ROLES.md) | Who can do what on a chapter hub |
+| [`examples/chapter/CLIENTS.md`](examples/chapter/CLIENTS.md) | Building another front end, or connecting an assistant |
+| [`docs/PRD_CHAPTER_PRODUCT.md`](docs/PRD_CHAPTER_PRODUCT.md) | The product spec |
+
+A chapter hub is `hub serve` plus three small helpers built from this workspace: `hub-nudge` (sends the chapter's mail), `hub-intake` (reads the chapter's mailbox) and `hub-page-agent` (the chapter's optional assistant for its front page).
+
 > **Where development happens.** The canonical home of this code is the
 > [`hub/`](https://github.com/dp-web4/web4/tree/main/hub) directory of the
 > [dp-web4/web4](https://github.com/dp-web4/web4) monorepo —
@@ -150,7 +172,7 @@ messages are a relay mailbox, not a request/response transport.
 
 - Not a Member Presence Toolkit (Hestia multi-hub plugin — separate package, V2)
 - Not the Central Overlay layer (cross-chapter federation, global skill graph — V2)
-- Not a *member-facing* public web UI — that's still out of scope. (An **operator/admin web GUI does ship**: a read-only dashboard at `/admin` on the fleet port, plus a write-capable operator plane — admit/deny admissions, add/re-key/remove members — at `/admin/joins` and `/admin/manage`, bound to 127.0.0.1 only on the admin port, default 8772.)
+- Not a general-purpose member portal. What ships for people is the chapter product's pages ([What a chapter gets](#what-a-chapter-gets)): a public front page, a join list, recaps, and each person's own pages reached by link. For operators, an **admin web GUI ships** on the operator plane (127.0.0.1 only, admin port, default 8772): the dashboard at `/admin`, and write pages — admit/deny admissions, add/re-key/remove members — at `/admin/joins` and `/admin/manage`. Only the transparency pages (`/admin/law`, `/admin/roles`, `/admin/council`, `/admin/channels`) are also on the public port.
 - Not Slack-integrated (deferred until pilot empirically defines coexistence requirements)
 - Not ACT-anchored (ledger persists to a local `file` backend or a SQLCipher-encrypted `sqlite` backend; ACT anchoring is V2)
 - Not the enterprise assurance tier. Hub provides open-tier law-in-the-loop governance. Hardware-rooted, higher-assurance enforcement belongs to Hardbound, the proprietary Metalinxx enterprise tier, and is not part of the open Hub
@@ -168,7 +190,7 @@ cargo build --release
 HUB=$PWD/target/release/hub bash examples/first-chapter.sh
 ```
 
-**Vault / unlock-first reality.** A sealed hub boots **locked** — every endpoint returns 503 except the unlock path — and is ignited with `hub unlock` (which presents the passphrase once and never stores it). CLI acts that touch the vault (`gen-lct`, `init`, …) resolve the passphrase from `HUB_PASSPHRASE` or a TTY prompt (an empty value is allowed but must be explicit). See [`docs/QUICKSTART.md`](docs/QUICKSTART.md) and [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md).
+**Vault / unlock-first reality.** A sealed hub boots **locked** — every endpoint returns 503 except a short public list (the landing page `/`, the well-known discovery document, the law, the chapter summary, the credential-issuer metadata and the unlock path) — and is ignited with `hub unlock` (which presents the passphrase once and never stores it). CLI acts that touch the vault (`gen-lct`, `init`, …) resolve the passphrase from `HUB_PASSPHRASE` or a TTY prompt (an empty value is allowed but must be explicit). See [`docs/QUICKSTART.md`](docs/QUICKSTART.md) and [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md).
 
 Or, with Docker (untested on dev machine; first operator with Docker, please report):
 
@@ -183,6 +205,7 @@ Read `docs/QUICKSTART.md` for the chapter-organizer onboarding walkthrough.
 
 | Doc | Purpose |
 |-----|---------|
+| [`examples/chapter/README.md`](examples/chapter/README.md) | The chapter kit: what a chapter gets and how to set one up |
 | [`docs/QUICKSTART.md`](docs/QUICKSTART.md) | Chapter-organizer onboarding (5-min deploy, 30-min first event) |
 | [`docs/DEPLOY-CLOUD.md`](docs/DEPLOY-CLOUD.md) | Managed-host deploy (platform TLS, persistent volume, restart survival) |
 | [`docs/PRD.md`](docs/PRD.md) | Formal PRD — problem, solution, scope, requirements, risks |
@@ -197,7 +220,8 @@ Read `docs/QUICKSTART.md` for the chapter-organizer onboarding walkthrough.
 ```bash
 cd web4/hub
 cargo build --release
-./target/release/hub --version    # → hub 0.1.0-alpha.0
+./target/release/hub --version    # → hub 0.1.0-alpha.0 (<short sha> clean, built <time>)
+./target/release/hub build-info   # → the same build identity as JSON, with the full commit
 ./target/release/hub --help       # → list of subcommands
 cargo test --release              # → the full suite should pass
 ```
@@ -213,10 +237,15 @@ hub seal-identity <path>                             Encrypt a plaintext identit
 hub export-public-identity <hub-dir>                 Write the clear tier-0 public-identity.json
 hub rotate-passphrase <hub-dir>                      Re-key the vault to an operator-chosen passphrase
 hub unlock [--port N]                                Ignite a locked, running hub (stub-console plugin)
+hub rotate-operator-token <hub-dir>                  New operator-plane token (needs HUB_OPERATOR_AUTH=token)
+hub build-info                                       This binary's build identity, as JSON
+hub lct-attest-sign --identity P --hub-id ID --old LCT --new LCT --issued-at T --reason R
+                                                    Sign an attest-predecessor statement off the daemon
 
 # Society lifecycle
-hub init <name> --sovereign-lct <path> [--storage file|sqlite]
+hub init <name> --sovereign-lct <path> [--storage file|sqlite|dynamodb]
                                                     Bootstrap a chapter society
+                                                    (dynamodb also needs --dynamodb-table)
 hub status <hub-dir>                                 Chapter summary
 hub migrate <hub-dir> --to file|sqlite              Migrate the storage backend
 hub serve <hub-dir> [--port N] [--bind addr] [--admin-port N]
@@ -224,7 +253,8 @@ hub serve <hub-dir> [--port N] [--bind addr] [--admin-port N]
 hub verify-ledger <hub-dir>                          Verify the chain end-to-end
 
 # Members, roles, events, skills
-hub add-member <hub-dir> <lct-id> [--name]          Add a member
+hub add-member <hub-dir> <lct-id> [--name] [--pubkey-hex HEX]
+                                                    Add a member (pin their key in the same act)
 hub remove-member <hub-dir> <lct-id> [--reason]     Remove a member
 hub assign-role <hub-dir> <role> <member-lct-id>    Assign a role (role LCT is society-managed)
 hub set-member-key <hub-dir> <member-lct-id> <pubkey-hex>
@@ -260,13 +290,18 @@ hub query chapter <hub-dir>                          Chapter identity + role fil
 
 ### MCP `/tools/*` — convenience subset
 
-A small, unauthenticated localhost convenience surface — **not** the full API; the
-REST `/v1` API below is the canonical write path.
+A small convenience surface — **not** the full API; the REST `/v1` API below is the
+canonical write path. Only the first two are on the public port. The rest expose the
+roster or sign as the Sovereign, so they are served on the operator plane only
+(127.0.0.1, admin port, behind operator auth).
 
 ```
+Public port
 GET  /tools                       Tool catalog
 GET  /tools/query_hub             Hub identity + role-fill + recent events
                                   (/tools/query_chapter is a back-compat alias)
+
+Operator plane only
 GET  /tools/list_members          Current member projection
 GET  /tools/find_skill?q=...      Skill substring match
 POST /tools/add_member            { member_lct_id, name?, member_pubkey_hex? }
@@ -298,12 +333,40 @@ POST /v1/hubs/:id/channel                             Sealed member↔hub channe
 *    /v1/hubs/:id/{credential,vp/request,vp/response} EUDI / OID4VC (see below)
 ```
 
+### Chapter product (public port)
+
+The pages and APIs behind [What a chapter gets](#what-a-chapter-gets). People's own
+pages are reached by a personal link from their email; there are no passwords.
+
+```
+GET  /                                The chapter's front page
+GET  /recaps                          What the chapter has done
+GET  /about-this-hub                  What this hub is, in plain words (/about-this-hub/technical for detail)
+GET|POST /join, /join/confirm/:token  Join the list; confirmed by email
+GET|POST /p/:token                    A person's mail preferences, and leaving
+GET  /h/:token ...                    A team member's chapter page: their jobs, events,
+                                      committees (/k/:id), the whole chapter (/team)
+GET  /c/:token ...                    One job: the message or step, and what to do with it
+POST /g/:token                        Give that job to someone else
+GET  /me                              A member's page in a browser that holds that member's own key
+GET  /client                          The browser client page
+*    /a/:token ...                    A co-lead's page-maintainer assistant: read and set the front page
+*    /app/v1/...                      JSON API for another front end; described at /app/v1/openapi.json
+POST /mcp                             Connector for a member's own AI assistant
+*    /oauth/...                       Sign-in for apps and assistants, as the member, by email link
+```
+
+See [`examples/chapter/CLIENTS.md`](examples/chapter/CLIENTS.md) for the API and sign-in,
+and [`examples/chapter/ROLES.md`](examples/chapter/ROLES.md) for who may do what.
+
 ### Operator admin web GUI (admin port, default 8772, 127.0.0.1-only)
 
 Read-only dashboard at `/admin` (overview, members, roles, ledger, law, council,
-pairs) plus a write-capable operator plane: the admission queue at `/admin/joins`
-(Admit/Deny live, no restart) and member management at `/admin/manage`
-(add / re-key / remove), backed by the `/admin/api/*` endpoints.
+pairs) plus write pages: the admission queue at `/admin/joins` (Admit/Deny live, no
+restart) and member management at `/admin/manage` (add / re-key / remove), backed by
+the `/admin/api/*` endpoints. All of it is on the operator plane. The law, roles,
+council and channels pages are also served on the public port, as deliberate
+transparency; the member list and the ledger browser are not.
 
 ### Member admission flow
 
@@ -356,7 +419,8 @@ applies to every channel tool.
   **durably persisted** across `file` / `sqlite` / `dynamodb` backends so a conversation
   survives restart. See [`docs/PAIRED-CHANNELS.md`](docs/PAIRED-CHANNELS.md).
 - **Sovereign Council** — propose / sign / threshold M-of-N governance over council-gated
-  acts (data model + management ship now; threshold enforcement is Phase 2).
+  acts. The threshold is enforced: once a council of 2-or-more-of-N is set, a
+  single-signer act is refused (409) and must go through propose / sign.
 - **EUDI / OID4VC** — the hub issues membership credentials (OID4VCI, SD-JWT-VC) and
   verifies presentations (OID4VP) as a relying party, anchored to its `did:web4` identity.
   See [`docs/V2-V3-ARCHITECTURE.md`](docs/V2-V3-ARCHITECTURE.md).
