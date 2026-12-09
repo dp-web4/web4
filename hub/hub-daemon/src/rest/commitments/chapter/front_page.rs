@@ -1630,8 +1630,8 @@ fn front_document_with(hub_name: &str, description: &str, more_css: &str, body: 
 /// the forms and the protocol facts.
 const PAGES_CSS: &str = include_str!("front_assets/pages.css");
 
-/// `GET /flyer.css`: the front page's look as a file, for the join pages. They carry a link
-/// that acts for a party, so their policy forbids inline style (`KEY_PAGE_CSP`).
+/// `GET /flyer.css`: the front page's look as a file, for the join and preferences pages. They
+/// carry a link that acts for a party, so their policy forbids inline style (`KEY_PAGE_CSP`).
 pub(crate) async fn flyer_css() -> axum::response::Response {
     use axum::response::IntoResponse;
     ([(axum::http::header::CONTENT_TYPE, "text/css; charset=utf-8")], format!("{FRONT_CSS}{PAGES_CSS}")).into_response()
@@ -1643,7 +1643,7 @@ pub(crate) async fn icon_svg() -> axum::response::Response {
     ([(axum::http::header::CONTENT_TYPE, "image/svg+xml")], FAVICON).into_response()
 }
 
-/// A join page in the front page's look: the chapter's name tag, one flyer, a foot. Everything
+/// A join or preferences page in the front page's look: the chapter's name tag, one flyer, a foot. Everything
 /// comes from `/flyer.css` and `/icon.svg`, so the page holds no inline style.
 pub(crate) fn flyer_page(hub_name: &str, title: &str, body: &str) -> String {
     format!("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\

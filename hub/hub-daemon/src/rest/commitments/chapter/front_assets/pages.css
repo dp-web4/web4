@@ -31,6 +31,7 @@
 .solo button:hover,.tech a.button:hover{background:color-mix(in srgb,var(--or) 82%,#fff)}
 .solo button:active,.tech a.button:active{translate:2px 2px;box-shadow:1px 1px 0 var(--p-ink)}
 .solo form+p{margin-top:.9rem}
+.solo .leave{margin-top:1.2rem;padding-top:.5rem;border-top:1px dashed var(--p-muted);font-size:.92rem}
 
 .tech{max-width:52rem;padding-top:2.1rem}
 .tech h2{font:italic 700 clamp(1.8rem,6vw,2.4rem)/1.1 var(--serif);text-shadow:.045em .03em 0 color-mix(in srgb,var(--or) 55%,transparent)}

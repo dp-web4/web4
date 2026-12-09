@@ -260,20 +260,11 @@ pub(crate) fn join_notices(hub_name: &str, base: Option<&str>, key: Option<&[u8;
 const JOIN_THANKS: &str = "<h1>Check your email</h1><p>We've sent a link to confirm. Nothing is kept until you press \
     the button in that email, and the request is dropped after two days.</p>";
 
-fn public_page(status: StatusCode, title: &str, body: &str) -> axum::response::Response {
-    let page = format!("<!doctype html><html><head><meta charset=\"utf-8\">\
-        <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><meta name=\"robots\" content=\"noindex\">\
-        <title>{}</title><link rel=\"stylesheet\" href=\"/c.css\"></head><body>{body}</body></html>", esc(title));
-    key_page(status, page)
-}
-
-/// A page of the join flow, in the front page's look ([`flyer_page`]), under the same headers.
-fn join_flow_page(s: &RestState, status: StatusCode, title: &str, body: &str) -> axum::response::Response {
-    key_page(status, flyer_page(&s.hub_name, title, body))
-}
-
-fn key_page(status: StatusCode, page: String) -> axum::response::Response {
+/// A page of joining or of a person's preferences, in the front page's look ([`flyer_page`]).
+/// These pages carry a link that acts for a party, so they keep the key pages' policy.
+fn flyer_response(s: &RestState, status: StatusCode, title: &str, body: &str) -> axum::response::Response {
     use axum::response::IntoResponse;
+    let page = flyer_page(&s.hub_name, title, body);
     (status, [(axum::http::header::CACHE_CONTROL, "no-store"), (axum::http::header::REFERRER_POLICY, "no-referrer"),
         (axum::http::header::CONTENT_SECURITY_POLICY, KEY_PAGE_CSP)], axum::response::Html(page)).into_response()
 }
@@ -288,7 +279,7 @@ pub(crate) async fn join_page(State(s): State<RestState>) -> axum::response::Res
     if !boxes.is_empty() {
         boxes.insert_str(0, "<p class=\"picks-sub\">What a committee is up to</p>");
     }
-    join_flow_page(&s, StatusCode::OK, &format!("Join {}", s.hub_name), &format!(
+    flyer_response(&s, StatusCode::OK, &format!("Join {}", s.hub_name), &format!(
         "<p class=\"label\">Join the list</p><h1>Hear from <em>{chapter}</em></h1>\
          <p class=\"intro\">Upcoming events and what happened, by email.</p>\
          <form method=\"post\" action=\"/join\" class=\"fields\">\
@@ -346,10 +337,10 @@ pub(crate) async fn join_post(
         committees: form.keys().filter_map(|k| k.strip_prefix("committee_")).map(str::to_string).collect(),
     };
     match take_join(&s, body, source_of(&headers, &peer)).await {
-        Ok(()) => join_flow_page(&s, StatusCode::OK, "Check your email", JOIN_THANKS),
+        Ok(()) => flyer_response(&s, StatusCode::OK, "Check your email", JOIN_THANKS),
         Err(why) => {
             let (status, _, said) = join_held_answer(why);
-            join_flow_page(&s, status, "Not sent", &format!("<h1>Not sent</h1><p>{}</p><p><a href=\"/join\">Back to the form</a></p>", esc(said)))
+            flyer_response(&s, status, "Not sent", &format!("<h1>Not sent</h1><p>{}</p><p><a href=\"/join\">Back to the form</a></p>", esc(said)))
         }
     }
 }
@@ -388,9 +379,9 @@ pub(crate) async fn join_confirm_page(State(s): State<RestState>, Path(token): P
         Err(page) => return page,
     };
     if !JOINS.lock().expect("joins").get(&id).is_some_and(|j| j.expires > now) {
-        return join_flow_page(&s, StatusCode::GONE, "Ask again", "<h1>That link is used or too old</h1><p><a href=\"/join\">Join again</a></p>");
+        return flyer_response(&s, StatusCode::GONE, "Ask again", "<h1>That link is used or too old</h1><p><a href=\"/join\">Join again</a></p>");
     }
-    join_flow_page(&s, StatusCode::OK, "Confirm", &format!(
+    flyer_response(&s, StatusCode::OK, "Confirm", &format!(
         "<p class=\"label\">One more step</p><h1>Hear from <em>{chapter}?</em></h1>\
          <form method=\"post\" action=\"/join/confirm/{token}\"><button>Yes, add me</button></form>\
          <p class=\"muted\">Not you? Close this page. Nothing is kept.</p>", chapter = esc(&s.hub_name), token = esc(&token)))
@@ -463,15 +454,15 @@ pub(crate) async fn join_confirm(State(s): State<RestState>, Path(token): Path<S
     };
     let _serial = COMMITMENT_LOCK.lock().await;
     match confirm_join(&s, &id, now).await {
-        Ok(me) => join_flow_page(&s, StatusCode::OK, "You're in", &format!(
+        Ok(me) => flyer_response(&s, StatusCode::OK, "You're in", &format!(
             "<h1>You're in</h1><p>You'll hear from {} about what you picked.</p>\
              <p><a href=\"/p/{}\">Change what you hear about, or leave</a></p><p><a href=\"/\">Back to the front page</a></p>",
             esc(&s.hub_name), esc(&mint_prefs_at(&key, &me, epoch_now(&s, &me).await, now)))),
-        Err(e) if e.status == StatusCode::GONE => join_flow_page(&s, StatusCode::GONE, "Ask again",
+        Err(e) if e.status == StatusCode::GONE => flyer_response(&s, StatusCode::GONE, "Ask again",
             "<h1>That link is used or too old</h1><p><a href=\"/join\">Join again</a></p>"),
         Err(e) => {
             tracing::warn!("join not confirmed: {}", e.message);
-            join_flow_page(&s, StatusCode::SERVICE_UNAVAILABLE, "Not saved", "<h1>That didn't save just now. Please try the link again later.</h1>")
+            flyer_response(&s, StatusCode::SERVICE_UNAVAILABLE, "Not saved", "<h1>That didn't save just now. Please try the link again later.</h1>")
         }
     }
 }
@@ -586,12 +577,12 @@ async fn read_prefs_token(s: &RestState, token: &str) -> Result<PrefsLink, axum:
 
 /// The page an earlier preferences link shows: one button, which stops the email.
 fn earlier_prefs_page(s: &RestState, token: &str) -> axum::response::Response {
-    public_page(StatusCode::OK, "Stop the email", &format!(
-        "<p class=\"muted\">{chapter}</p><h1>Stop the chapter's email?</h1>\
+    flyer_response(s, StatusCode::OK, "Stop the email", &format!(
+        "<p class=\"label\">An older link</p><h1>Stop the chapter's email?</h1>\
          <p>This link is from before you signed out everywhere, so it can only stop the chapter's email to you. \
          To change anything else, use the link in your latest email from the chapter.</p>\
          <form method=\"post\" action=\"/p/{t}\"><button>Stop emailing me</button></form>",
-        chapter = esc(&s.hub_name), t = esc(token)))
+        t = esc(token)))
 }
 
 /// `GET /p/:token`: a person's own preferences.
@@ -607,33 +598,36 @@ pub(crate) async fn prefs_page(State(s): State<RestState>, Path(token): Path<Str
     let me = state.invites.canonical_id(&link.party_id);
     let person = knows(&state, &me);
     if !person && !state.chapter.citizens.contains(&me) {
-        return public_page(StatusCode::OK, &s.hub_name, "<h1>You're not on the chapter's list</h1><p><a href=\"/join\">Join</a></p>");
+        return flyer_response(&s, StatusCode::OK, &s.hub_name, "<h1>You're not on the chapter's list</h1><p><a href=\"/join\">Join</a></p>");
     }
     let p = prefs_of(&load_prefs(&s.paths.root).unwrap_or_default(), &me);
     let tick = |on: bool| if on { " checked" } else { "" };
     let mut committees: Vec<&Committee> = state.chapter.live_committees().filter(|k| !k.inbox).collect();
     committees.sort_by_key(|k| k.name.to_lowercase());
-    let boxes: String = committees.iter().map(|k| format!(
-        "<label class=\"check\"><input type=\"checkbox\" name=\"committee_{}\"{}> {}</label>",
+    let mut boxes: String = committees.iter().map(|k| format!(
+        "<label class=\"pick\"><input type=\"checkbox\" name=\"committee_{}\"{}><span>{}</span></label>",
         esc(&k.committee_id), tick(p.committees.contains(&k.committee_id)), esc(&k.name))).collect();
+    if !boxes.is_empty() {
+        boxes.insert_str(0, "<p class=\"picks-sub\">What a committee is up to</p>");
+    }
     let t = esc(&token);
     let leave = if person {
         "<p class=\"muted\">You're on a committee. To leave the chapter, use \"Not for you?\" on your chapter page, \
          so your jobs are handed on.</p>".to_string()
     } else {
-        format!("<p><a href=\"/p/{t}/leave\">Stop hearing from us and erase me</a></p>")
+        format!("<p class=\"leave\"><a href=\"/p/{t}/leave\">Stop hearing from us and erase me</a></p>")
     };
-    public_page(StatusCode::OK, "What you hear about", &format!(
-        "<p class=\"muted\">{chapter}</p><h1>What you hear about</h1>\
-         <form method=\"post\" action=\"/p/{t}\" class=\"stack\">\
-         <fieldset><legend>Tell me about</legend>\
-         <label class=\"check\"><input type=\"checkbox\" name=\"announcements\"{a}> Upcoming events</label>\
-         <label class=\"check\"><input type=\"checkbox\" name=\"recaps\"{r}> What happened at events</label>{boxes}</fieldset>\
-         <fieldset><legend>How</legend>\
-         <label class=\"check\"><input type=\"checkbox\" name=\"email\"{e}> By email</label>\
-         <p class=\"muted\">Email is the only way the chapter can write today. Slack and text are planned.</p></fieldset>\
+    flyer_response(&s, StatusCode::OK, "What you hear about", &format!(
+        "<p class=\"label\">Your choices</p><h1>What you hear about</h1>\
+         <form method=\"post\" action=\"/p/{t}\" class=\"fields\">\
+         <fieldset class=\"picks\"><legend>Tell me about</legend>\
+         <label class=\"pick\"><input type=\"checkbox\" name=\"announcements\"{a}><span>Upcoming events</span></label>\
+         <label class=\"pick\"><input type=\"checkbox\" name=\"recaps\"{r}><span>What happened at events</span></label>{boxes}</fieldset>\
+         <fieldset class=\"picks\"><legend>How</legend>\
+         <label class=\"pick\"><input type=\"checkbox\" name=\"email\"{e}><span>By email</span></label>\
+         <p class=\"note\">Email is the only way the chapter can write today. Slack and text are planned.</p></fieldset>\
          <button>Save</button></form>{leave}",
-        chapter = esc(&s.hub_name), a = tick(p.announcements), r = tick(p.recaps), e = tick(p.email)))
+        a = tick(p.announcements), r = tick(p.recaps), e = tick(p.email)))
 }
 
 /// `POST /p/:token`
@@ -653,7 +647,7 @@ pub(crate) async fn prefs_post(
         // An earlier link stops the email and nothing else, whatever the form says.
         let old = match load_prefs(&s.paths.root) {
             Ok(f) => prefs_of(&f, &me),
-            Err(_) => return public_page(StatusCode::SERVICE_UNAVAILABLE, "Not saved",
+            Err(_) => return flyer_response(&s, StatusCode::SERVICE_UNAVAILABLE, "Not saved",
                 &format!("<h1>That didn't save just now. Please try again later.</h1>{back}")),
         };
         Prefs { email: false, ..old }
@@ -662,10 +656,10 @@ pub(crate) async fn prefs_post(
             committees: form.keys().filter_map(|k| k.strip_prefix("committee_")).map(str::to_string).collect() }
     };
     match set_prefs(&s, &me, prefs, AckVia::Link, Some(link.digest)).await {
-        Ok(_) => public_page(StatusCode::OK, "Saved", &format!("<h1>Saved</h1>{back}")),
-        Err(e) if e.status.is_server_error() => public_page(StatusCode::SERVICE_UNAVAILABLE, "Not saved",
+        Ok(_) => flyer_response(&s, StatusCode::OK, "Saved", &format!("<h1>Saved</h1>{back}")),
+        Err(e) if e.status.is_server_error() => flyer_response(&s, StatusCode::SERVICE_UNAVAILABLE, "Not saved",
             &format!("<h1>That didn't save just now. Please try again later.</h1>{back}")),
-        Err(e) => public_page(e.status, "Not saved", &format!("<h1>Not saved: {}</h1>{back}", esc(&e.message))),
+        Err(e) => flyer_response(&s, e.status, "Not saved", &format!("<h1>Not saved: {}</h1>{back}", esc(&e.message))),
     }
 }
 
@@ -678,12 +672,12 @@ pub(crate) async fn prefs_leave_page(State(s): State<RestState>, Path(token): Pa
         Ok(_) => {}
     }
     let t = esc(&token);
-    public_page(StatusCode::OK, "Leave?", &format!(
-        "<p class=\"muted\">{chapter}</p><h1>Stop hearing from us and erase you?</h1>\
+    flyer_response(&s, StatusCode::OK, "Leave?", &format!(
+        "<p class=\"label\">Leaving</p><h1>Stop hearing from us and erase you?</h1>\
          <p>We'll delete your name, your address and what you asked to hear about. This can't be undone. \
          You can join again later.</p>\
          <form method=\"post\" action=\"/p/{t}/leave\"><button>Yes, erase me</button></form>\
-         <p><a href=\"/p/{t}\">No, take me back</a></p>", chapter = esc(&s.hub_name)))
+         <p><a href=\"/p/{t}\">No, take me back</a></p>"))
 }
 
 /// `POST /p/:token/leave`
@@ -696,10 +690,10 @@ pub(crate) async fn prefs_leave(State(s): State<RestState>, Path(token): Path<St
     let _serial = COMMITMENT_LOCK.lock().await;
     let me = { let ledger = s.ledger.lock().await; s.projected(&ledger).invites.canonical_id(&party_id) };
     match citizen_leave(&s, &me).await {
-        Ok(()) => public_page(StatusCode::OK, "You've left", "<h1>You've left</h1><p>You won't hear from us again, and your details are erased.</p>"),
-        Err(e) if e.status.is_server_error() => public_page(StatusCode::SERVICE_UNAVAILABLE, "Not saved",
+        Ok(()) => flyer_response(&s, StatusCode::OK, "You've left", "<h1>You've left</h1><p>You won't hear from us again, and your details are erased.</p>"),
+        Err(e) if e.status.is_server_error() => flyer_response(&s, StatusCode::SERVICE_UNAVAILABLE, "Not saved",
             "<h1>That didn't save just now. Please try again later.</h1>"),
-        Err(e) => public_page(e.status, "Not done", &format!("<h1>{}</h1>", esc(&e.message))),
+        Err(e) => flyer_response(&s, e.status, "Not done", &format!("<h1>{}</h1>", esc(&e.message))),
     }
 }
 
@@ -1125,6 +1119,56 @@ mod tests {
         let r = crate::rest::commitments::icon_svg().await;
         assert_eq!(r.headers()["content-type"], "image/svg+xml");
         assert!(text_of(r).await.starts_with("<svg"));
+    }
+
+    /// A person's preferences and the question before leaving wear the same look under the same
+    /// policy; the form shows and saves what it did.
+    #[tokio::test]
+    async fn the_preferences_pages_wear_the_same_look_and_keep_their_form() {
+        let (_dir, s) = fresh_rest_state(None).await;
+        let (pat, nat) = (contact(&s, "Pat Partner").await, contact(&s, "Natalie Lead").await);
+        let partners = committee(&s, "Partnerships", vec![pat.clone()], vec![], false).await;
+        committee(&s, "Chapter leads", vec![pat, nat], vec![], true).await;
+        let now = Utc::now();
+        let mut ask = join("Casey Look", "casey@look.example");
+        ask.committees = vec![partners.clone()];
+        let id = request_join(&state_of(&s), &ask, "src-prefs-look", now).expect("taken");
+        let me = { let _serial = COMMITMENT_LOCK.lock().await; confirm_join(&s, &id, now).await.expect("confirm") };
+        let key = link_key_or_create(&s.paths.root).unwrap();
+        let token = mint_prefs(&key, &me, now);
+        let flyer = |r: axum::response::Response| async move {
+            assert_eq!(r.headers().get("content-security-policy").and_then(|v| v.to_str().ok()), Some(KEY_PAGE_CSP));
+            let html = text_of(r).await;
+            for inline in ["<style", "style=", "<script", "onclick"] {
+                assert!(!html.contains(inline), "inline {inline}: {html}");
+            }
+            assert!(html.contains("<link rel=\"stylesheet\" href=\"/flyer.css\">") && html.contains("class=\"flyer solo\""), "{html}");
+            html
+        };
+
+        let page = flyer(prefs_page(State(s.clone()), Path(token.clone())).await).await;
+        for part in [
+            format!("<form method=\"post\" action=\"/p/{token}\""),
+            "<input type=\"checkbox\" name=\"announcements\" checked>".to_string(),
+            "<input type=\"checkbox\" name=\"recaps\">".to_string(),
+            format!("<input type=\"checkbox\" name=\"committee_{partners}\" checked>"),
+            "<input type=\"checkbox\" name=\"email\" checked>".to_string(),
+            "<button>Save</button>".to_string(),
+            format!("href=\"/p/{token}/leave\""),
+        ] {
+            assert!(page.contains(&part), "{part}: {page}");
+        }
+        let ask = flyer(prefs_leave_page(State(s.clone()), Path(token.clone())).await).await;
+        assert!(ask.contains(&format!("action=\"/p/{token}/leave\"")) && ask.contains("<button>Yes, erase me</button>"), "{ask}");
+
+        // Saving is unchanged.
+        let form: HashMap<String, String> = [("announcements", "on"), ("recaps", "on"), ("email", "on")]
+            .into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let r = prefs_post(State(s.clone()), Path(token.clone()), axum::extract::Form(form)).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert!(flyer(r).await.contains("<h1>Saved</h1>"));
+        assert_eq!(load_prefs(&s.paths.root).unwrap().prefs[&me],
+            Prefs { email: true, announcements: true, recaps: true, committees: vec![] });
     }
 
     #[tokio::test]
