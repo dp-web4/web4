@@ -4,16 +4,16 @@
 // This software is covered by US Patents 11,477,027 and 12,278,913,
 // and pending application 19/178,619. See PATENTS.md for details.
 
-//! Society Roles — the 9 base-mandatory roles per `society-roles.md`.
+//! Society Roles — the 10 base-mandatory roles per `society-roles.md`.
 //!
-//! Every Web4 society MUST fill these nine roles. A role:
+//! Every Web4 society MUST fill these ten roles. A role:
 //! - Has its own LCT (authority binds to role, not filling entity)
 //! - Can be filled by a single entity, a sub-society, or a federation
 //! - Carries its own T3/V3 trust metrics (performance of the role)
 //! - Can be rotated without breaking accountability chains
 //!
 //! The role taxonomy is:
-//! - **Base-mandatory** (9): Must exist in every society
+//! - **Base-mandatory** (10): Must exist in every society
 //! - **Context-mandatory**: Required when certain conditions hold
 //!   (e.g., Witness is mandatory when outward roles exist)
 //! - **Optional**: Societies may define additional roles
@@ -26,12 +26,12 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-/// The 9 base-mandatory roles that every Web4 society must fill.
+/// The 10 base-mandatory roles that every Web4 society must fill.
 /// Plus context-mandatory and optional roles.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SocietyRole {
-    // ── Base-mandatory (9) ────────────────────────────────────────
+    // ── Base-mandatory (10) ───────────────────────────────────────
 
     /// Final authority for charter amendment, identity recovery,
     /// and extraordinary inter-society decisions.

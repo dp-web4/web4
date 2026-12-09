@@ -172,8 +172,7 @@ _ROLE_DESCRIPTIONS: Dict[SocietyRole, str] = {
     SocietyRole.CITIZEN: "Base standing — genesis role, immutable once granted",
     SocietyRole.MAINTAINER: "Periodic examination and repair of the entity's standing state",
     SocietyRole.MEMBERSHIP: (
-        "The society's front door: admission, the roster, removals, "
-        "and members' questions (society-roles.md §2.10)"
+        "The society's front door: admission, the roster, removals, and members' questions (society-roles.md §2.10)"
     ),
     SocietyRole.OUTREACH: (
         "The society's outside relationships: requests from other societies "
