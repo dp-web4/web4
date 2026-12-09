@@ -34,7 +34,6 @@ visible here rather than only at its call site.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `HUB_ID` | not read | Listed here in error: no daemon code reads this variable. |
 | `HUB_PASSPHRASE` | none | Unlocks the hub's key material. **Never** commit it, put it in a unit file, or pass it on a command line that lands in shell history. |
 | `HUB_OPERATOR_AUTH` | see `hub/README.md` | Operator authentication configuration. |
 | `HUB_OPERATOR_TOKEN_TTL_SECONDS` | source states none | Lifetime of an operator token. The TTL check **fail-closes on a missing creation timestamp**, so it can be enabled later without locking out an existing operator. |
