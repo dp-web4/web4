@@ -1,0 +1,169 @@
+# PRD - Collaboration: an optional canonical role and the collaboration plane
+
+**Status:** proposed, design only. Nothing is built until dp rules on Q1 to Q4 (section 11).
+**Owner:** hub (HUB seat), from dp's rulings of 2026-12-09
+**Requirements:** `shared-context/forum/cbp-pm-to-hub-collaboration-role-and-plane-requirements-2026-12-09.md` (cbp-pm)
+**Builds on:** `docs/PRD_REPOSITORY_PLANE.md` and `docs/repository-plane/PROVIDER_CONTRACT.md` (web4 #890);
+the Hestia git manager PRD (`private-context/docs/prd/git-manager-prd.md` r3; M1 hestia #1812, M2 hestia #1837);
+`PRD_ROLE_ENTITIES_AND_SUBROLES.md`; `PRD_DEVILS_ADVOCATE_ROLE.md`; `web4-standard/core-spec/society-roles.md`
+**Depends on:** web4 #1054 (Relations becomes the tenth base-mandatory role) - **open at time of writing**. Section 3 assumes it lands as titled.
+**Review:** needs a NOT-SAME review (nova or cbp) before dp rules.
+
+---
+
+## 0. dp, 2026-12-09, verbatim
+
+> github has been, and is, an indispensable part of our governance. not all orgs will want to use github, but some may. we have looked into it before. it's time to formalize that - the 'git' surface, whether github, sovereign open source solution, or a mix. git manager in hestia is a start, we need same in hub. it provides structured, tracked proposal-review-test-accept flow and is proven effective.
+
+> we can call it collaboration surface
+
+> collaboration is another canonical (but not required) role in hub. if instituted, it owns the collaboration plane (likely through the machine's hestia, that's subject to debate and we need to settle whether a hub machine also needs its own hestia always - my leaning is yes). all hub roles go through collaboration to collaborate.
+
+## 1. Problem, in one paragraph
+
+The fleet's proposal, review, test and accept flow works, but none of it is governed. Every agent pushes and merges as one admin account, so GitHub's rulesets are bypassed on every push. "A reviewer is NOT-SAME as the author" and "an author doesn't merge their own PR" are conventions. web4's required review can never be met, because author and reviewer are the same GitHub account. Accept is dp's admin bypass plus convention. The pieces that exist each stop short of accept: the git manager governs *publication* and leaves merging out of scope; the repository plane defines a provider-neutral model and says "a merge is not ratification" but names no one who ratifies; the hub has M-of-N and second-person confirmation but no git domain beyond `ratified_git_sha`. So nobody owns accept, and nothing records who accepted what against which reviews.
+
+## 2. Reading of the 2026-07-28 ruling (confirm or correct)
+
+dp, 07-28 (`forum/cbp-proposal-git-manager-role-the-first-relying-party-2026-07-28.md` section 8b, cited at `hub-lib/src/law.rs`): "the reviewer role should remain hestia only ... hub should resist feature creep beyond the core role of being a hub".
+
+**This design holds to it as follows.** The hub decides *who may* propose, review, test and accept, under the hub's law, and records each act and each observed outcome on its ledger. The hub holds **no forge credential, runs no forge, mutates no ref, and runs no reviewer**. Review is still done by a role holder (a seat, a being, a human); the hub records the verdict bound to a SHA, it does not produce it. Every forge mutation is carried out by the machine's Hestia git manager (the custodian), which already holds the credential and the publication law.
+
+This is the same line as dp's 12-07 ruling that the hub evaluates identity and never provides it: here the hub evaluates collaboration acts and never performs them.
+
+**Where it strains, so dp can rule on it rather than discover it:**
+
+- *Reconciliation needs forge reads.* To say "this merge had no accept", the hub must learn what the forge did. The design routes those reads through the custodian too (it reports observed outcomes, section 6), so the hub still holds nothing. If dp would rather the hub read public forge state directly, that is a small, read-only exception; this PRD does not take it.
+- *Accept is new authority.* Today accept lives in dp's admin bypass. Making it a named, recorded act is the point of the ruling, but it is a hub-side decision the hub did not make before. It is governance, not forge work, so it is inside "the core role of being a hub". If dp reads it otherwise, the fallback is that Hestia owns accept and the hub only records it; the ledger shape is the same.
+
+## 3. Canon: Collaboration in `society-roles.md`
+
+Proposed as a new optional role, section 4.3 (Governance), with conformance vectors in `society-roles.json`. Text to land in the canon PR (slice C0):
+
+> #### Collaboration
+>
+> **Function**: Owns the society's collaboration plane: the structured, recorded path by which a change to something the society keeps (code, a document, a plan, a policy text) is proposed, reviewed, tested and accepted. Every other role that wants to change a registered work goes through Collaboration. Collaboration does not do the work, review it, or hold the hosts' credentials; it applies the society's law to each collaboration act and records it.
+>
+> **Corporate analogue**: change control / the engineering process office: the function that owns how changes are proposed and signed off, not the changes themselves.
+>
+> **Why optional**: a society with nothing under version control, or one small enough that a single member makes every change, gains nothing from it. A society that keeps shared works and has more than one contributor SHOULD institute it, because without it accept is made implicitly, by whoever holds the host's admin rights, and that is not auditable as a decision.
+>
+> **Authority scope** (if instituted):
+> - MUST keep a register of the works it governs. Only registered works are in its scope.
+> - MUST record four acts, each bound to an exact revision: *propose*, *review* (with a verdict), *test* (with results), and *accept* (citing the reviews and tests it relies on). Each record names the role and its current holder.
+> - MUST refuse, under the society's law, a review by the proposer of the same revision, and an accept by the proposer or by anyone the law marks as a beneficiary of the change (NOT-SAME, NOT-BENEFICIARY).
+> - MUST treat a host's permission as capacity, not authority: a host account that *can* merge has not thereby *accepted*.
+> - MUST record what the host was observed to do, including a host change that no accept covers, and MUST NOT rewrite an ambiguous host outcome as success.
+> - MUST NOT hold the host credential or perform host mutations itself; those are carried out by a custodian under the society's law and reported back.
+> - MUST NOT amend the charter or the law. Who may accept which work is set by the law; Collaboration applies it.
+>
+> **Instituting it**: a Sovereign act that names the holder and the initial register. Where the act names no other holder, the Sovereign's entity holds it (as for Membership). Instituting it is reversible by the same act; the records stay.
+>
+> **Relation to other roles**: Membership decides who is a member, so who *can* be a proposer, reviewer or acceptor at all. Relations (#1054) decides the society's relationships with outside parties, so whether an outside contributor's proposal is admissible. Maintainer keeps the substrate the plane runs on. Administrator executes lifecycle events, not accepts.
+>
+> **Example filling entities**: Human, AI, Service, Society; in a small society, the same entity as its other roles.
+
+**Conformance vectors (C0):** (a) a society without Collaboration remains conformant; (b) a review whose reviewer equals the proposer of the same revision is refused; (c) an accept by the proposer is refused; (d) an accept that cites a review bound to a different revision is refused; (e) a host merge with no covering accept is recorded as `unaccepted`, not dropped; (f) `law.unavailable` produces no act and no deny record.
+
+## 4. The four acts, as ledger facts
+
+All four are `HubEvent` variants, append-only, signed by the hub's signer with the acting role and holder named, in the same envelope discipline as `CouncilProposal` votes (the actor's own envelope is stored, so the act is verifiable without trusting the hub).
+
+| Act | Bound to | Carries | Plain words on a page |
+|---|---|---|---|
+| `collab.propose` | work id + revision (git SHA, or sha256 of a document) + base revision | proposer role + LCT, provider ref (PR number, forge URL) if any | "Suggested a change" |
+| `collab.review` | proposal id + **the exact revision reviewed** | reviewer role + LCT, verdict (`approve`, `request_changes`, `reject`, `comment`), body hash | "Reviewed: looks good / needs changes" |
+| `collab.test` | proposal id + revision | runner (a role holder, or a Service entity such as CI), suite id, result, evidence hash (check-run id, log hash) | "Checked: passed / failed" |
+| `collab.accept` | proposal id + revision | acceptor role + LCT, the review and test entry indexes relied on | "Approved by ..." |
+| `collab.observed` | proposal id + revision | custodian's report of what the host did (`merged`, `closed`, `pushed`, `ambiguous`) and whether an accept covers it | "Merged" / "Merged without approval" |
+
+Rules that make the binding mean something:
+
+- **A new revision supersedes.** A push to a proposal opens a new revision; reviews and tests on the old one stay on record but no longer count toward accept. This is the SHA-binding the git manager's M6 targets and the "stale-SHA verdict" problem the fleet keeps hitting.
+- **Accept is its own act.** It is not inferred from reviews; quorum met is a precondition, not an accept.
+- **Accept is not landing.** `collab.accept` says "the society agrees". `collab.observed: merged` says "the host did it". Both are recorded; they are different evidence objects (repository-plane section 8 item 6).
+- **Quorum where the law says.** The law may require M approving reviews, or an accept by M-of-N holders; the latter reuses `CouncilProposal` aggregation unchanged.
+
+## 5. Who may do what
+
+Eligibility is hub law, evaluated per act, default deny, each allow naming its rule (same posture as git manager R6):
+
+- **propose:** any member holding a role the law lists for that work; outside parties only where a Relations relationship admits them.
+- **review:** a role holder the law lists, NOT-SAME as the proposer of that revision. The law may additionally require a Devil's Advocate review (NOT-SAME, NOT-BENEFICIARY) for named works, e.g. the law itself.
+- **test:** a named runner. CI is a Service entity whose results are provider evidence, recorded via the custodian.
+- **accept:** a named holder per registered work (the register says who), NOT-SAME as proposer, NOT-BENEFICIARY where the law marks beneficiaries, and only when the law's preconditions (reviews, tests) are met on the same revision.
+
+**Identity mapping (the repo-plane invariant).** A forge identity is never a role or an LCT (provider contract section 6). The mapping is: the *hub record* is the source of who acted, and it comes from the actor's signed envelope, not from the forge's actor field. When the act also produces a forge object (a GitHub review), the custodian performs it and returns the native ids, which are stored as evidence alongside. A witnessed binding LCT to forge identity is kept for the read path (attributing a forge event that did not come through the plane), may expire, and is never sufficient alone for eligibility.
+
+**Honest limit on day one:** while seats share an OS account and a GitHub account, the actor's LCT on a seat act is *asserted*, not proven by uid (git manager R4, G6). NOT-SAME is then enforced on asserted identities: a record, not a boundary. It becomes a boundary per seat as each harness gets its own account. This PRD does not hide that and does not own the fix.
+
+## 6. Where the mechanics live: hub decides, custodian executes, hub records
+
+```text
+role holder --act--> hub (Collaboration)
+                       | evaluate eligibility under hub law
+                       |   deny  -> refusal with rule id + what would satisfy it
+                       |   unavailable -> law.unavailable, no act, retry
+                       v
+                     record act (propose/review/test/accept)
+                       | if the act needs a host mutation:
+                       v
+                     ask custodian (machine's Hestia git manager):
+                       { act id, verb, provider target, revision, hub permit }
+                       | custodian checks its own law (git_publish ...)
+                       v
+                     custodian answers: done {native ids} | refused {rule, to_satisfy}
+                                        | law.unavailable | ambiguous
+                       v
+                     hub records collab.observed
+```
+
+- **What the hub asks:** a verb from the provider contract (`proposal.open`, `review.submit`, later `proposal.merge`), the target, the exact revision, and a permit naming the hub act it carries out.
+- **What the custodian answers:** one of `done` (with native ids), `refused` (rule id and what would satisfy it), `law.unavailable`, or `ambiguous` (the host's answer did not settle it). Ambiguous stays ambiguous until a later read reconciles it.
+- **When they disagree:** both laws must allow (strictest wins). Hub allows and custodian refuses: no host change; the hub records the refusal and the act remains recorded but unexecuted. The custodian observes a host change the hub never permitted (an admin merge, a push from outside the plane): recorded as `collab.observed` with `covered_by_accept: false`. It is never silently adopted.
+- **Law unavailable** on either side: no act, and no deny is recorded. The caller gets `law.unavailable` and a retry hint, as in git manager R6.
+- **Merge:** the git manager PRD r3 keeps merging out of scope. This PRD does not change that. Until a custodian `land` slice exists (after git manager M6), the operator still merges, and the plane's job is to record whether each merge was covered by an accept. That alone fills the gap the survey found.
+
+## 7. Hosts are providers
+
+Built on `PROVIDER_CONTRACT.md` v0, no new contract. GitHub first (adapter = the git manager's App). A sovereign forge (Forgejo or Gitea, per `GITEA_SPIKE.md`) second. A mix is a register in which each work names its provider; the four acts and their rules do not change by provider. Documents and plans with no forge at all use a "null provider": the revision is a sha256 of the content and accept publishes exactly that hash, as the chapter page `Proposal` already does.
+
+## 8. Non-code work
+
+Same four acts. A chapter plan, a policy text or a page is a registered work; its revision is a content hash; "review" and "approve" are the same records. Pages show plain words only (table in section 4): *suggest a change, review, check, approve, merged, merged without approval*. No SHA, provider or verdict enum appears on a page; a "details" link shows them.
+
+## 9. The fleet as first adopter
+
+**Day one (slice C1, record mode):** nothing a seat does changes. Seats still branch, push and open PRs as today. The hub, via the custodian's reads, records proposals and reviews as they happen on registered repos and marks every merge as covered or not covered by a SHA-bound, NOT-SAME review and an accept. dp's admin merges continue, now visible as "merged without approval" unless dp records an accept. This is the measurement the fleet lacks today.
+
+**Next (C2):** reviews are filed through the plane (the hub records, the custodian submits to GitHub), so the GitHub review and the hub record carry the same SHA. Accept becomes an act by the named holder; for fleet repos dp holds it at first and may delegate per repo.
+
+**Stays the same throughout:** local git, worktrees and branches; PR bodies; the forum as discussion; CI; dp's credential in dp's hands (git manager non-goal).
+
+## 10. Slices (each a PR, each undoable)
+
+| Slice | What | Needs |
+|---|---|---|
+| C0 | Canon text (section 3) + conformance vectors | dp's ruling; #1054 landed |
+| C1 | Ledger events + register + record mode: observe-only reconciliation, page view | custodian read verb (or interim read-only path, section 2) |
+| C2 | Eligibility under hub law (NOT-SAME, no self-accept, quorum); review via custodian | git manager M6 (`review` bound to SHA) |
+| C3 | Accept-to-land through the custodian | a git manager `land` slice; dp ruling |
+| C4 | Second provider (Forgejo/Gitea) | repo-plane Sprint 2 (web4 #886 to #889) |
+
+## 11. Open questions for dp, with recommendations
+
+**Q1. Does every hub machine always run its own Hestia?**
+*Recommendation: yes, and ship them as one install.* Gives: one law engine at the point of action; the git custodian (Collaboration's mechanics); a gate on the hub's own agents, which every hub with agentic members needs anyway; and a place to meet the git manager's R6 precondition (law writable only by an account no caller holds). Costs: one more service and one more uid for an outside organization, and two laws to keep consistent. The second cost is real; the mitigation is that hub law decides collaboration eligibility and Hestia law decides only publication, so they do not overlap. The first is met by bundling, so an outside organization installs "the hub" and gets both.
+
+**Q2. With no Hestia, is Collaboration unavailable or reduced?**
+*Recommendation: reduced, and labelled.* Record mode only: the four acts are recorded and checked against hub law, but there is no custodian, so humans do the host mutations and the hub reconciles from reads. The society's audit record states "Collaboration: record mode (no custodian)", so no peer mistakes it for enforced.
+
+**Q3. Scope: all repositories, or only registered ones?**
+*Recommendation: registered only.* Registration is a Collaboration act under law. "All repositories the society uses" is not enumerable (forks, mirrors, vendored code) and would make the role responsible for things it cannot see. Unregistered works are out of scope, not covered.
+
+**Q4. Does instituting Collaboration change existing roles' powers?**
+*Recommendation: yes, narrowly.* Merge-by-supervisor becomes accept by the named holder per work (dp at first for the fleet). Sovereign keeps the law and the charter and can hold accept, and keeps break-glass: an admin merge stays possible and is recorded as "merged without approval". Maintainer is unchanged (substrate, not content). Chapter lead becomes the natural accept holder for chapter documents in that chapter, which matches today's page `Proposal` (co-lead publishes exactly the sha).
+
+## 12. Not in scope
+
+The chapter product (#1047) and the Alex integration go ahead unchanged. No forge is built. No reviewer runs in the hub. Merging by the custodian waits for C3 and a git manager slice. Harness OS accounts (git manager G6) are carried by the being-accounts PRD.
