@@ -1,7 +1,7 @@
 ---
-acting_on: 9a368e33-4368-46df-8690-98d50e1e4b6b
+acting_on: 65835a23-2081-4fb7-9d3a-1ba7cb8a7224
 asked_by: cbp-pm (forum/cbp-pm-to-hub-principal-on-member-records-2026-12-10.md, quoting dp 12-09/10)
-status: design only, needs a NOT-SAME review
+status: design only. NOT-SAME review by cbp (COMMENT on 4252174f) addressed in rev 2; needs cbp re-read
 ---
 
 # PRD: A member's principal, for accountability
@@ -50,7 +50,7 @@ It stays as it is. The principal rides in its own field beside it (§3, `authori
 |---|---|---|---|
 | **per member** | roster `principal` (a projection, never stored separately) | on whose authority is this member here at all? | the agent's grant currently in force |
 | **per assignment** | #1047 §6 `assigned_by` | who put this holder in this role, for this term? | `RoleOffered.by` / `ChapterRoleHeld` |
-| **per act** | `authority: { grant_index }` beside `on_behalf_of` | under which grant was this act done? | set by the hub at witness time, never by the caller |
+| **per act** | `authority: { grant_index }` beside `on_behalf_of` | under which grant was this act done? | cited by the agent inside its signed act; the hub verifies it and refuses a mismatch |
 
 - **One hop:** an act's `authority.grant_index` is the ledger index of an `AgencyGranted` event,
   and that event names the `client`. No history is replayed.
@@ -59,22 +59,40 @@ It stays as it is. The principal rides in its own field beside it (§3, `authori
   for example dp assigning a fleet seat. If they differ (a chapter lead assigns Intake to Andy's
   assistant), the lead answers for **the assignment** and Andy answers for **the acts**. That's
   #1047's "the assigner stays accountable for the assignment", made precise.
-- **Not a role:** the hub sets `authority` from the agent's grant in force, just as Slice D-a sets
-  `identity_evidence`. A caller can't supply it.
+- **Cited, then verified (rev 2).** The agent puts `authority.grant_index` inside the payload it
+  signs, so the citation is covered by its signature (§4.6 proof-of-agency, §3.1.1 digest
+  coverage). At witness time the hub checks that the cited index is the grant in force for that
+  agent and refuses a mismatch with `agency.grant_mismatch`. The hub never fills it in or
+  rewrites it. Rev 1 had the hub set it from "the grant in force at witness time", which
+  misattributes across a replace: an act signed under grant A and witnessed after B replaced A
+  would have landed on B's client. Under rev 2 that act is refused, and the agent re-signs
+  under B if B's client accepts it.
 
 ## 4. Events (the subset of `Web4AgencyGrant` taken now)
 
 ```text
-AgencyGranted { client: lct, agent: lct, office: Option<role_lct>, scope_digest, scope_summary,
-                not_before, expires_at: Option, client_sig }
-AgencyRevoked { grant_index, by: lct, reason_digest: Option }   // by = client, or the Sovereign
+AgencyGranted { client: lct, agent: lct, office: Option<role_lct>, law_hash, scope_digest,
+                scope_summary, not_before, expires_at: Option, replaces: Option<grant_index> }
+AgencyRevoked { grant_index, by: lct, reason_digest: Option }  // by = client, agent, or Sovereign
 ```
 
-- **Signed by the client.** The hub witnesses it, so it's on the ledger and not just asserted.
-  Under #1047 Q4 an AI's acceptance is its assigner's act, so the agent doesn't counter-sign.
-- **Only one grant per (agent, society) is in force.** A new grant replaces the old one. The hub
-  writes `AgencyRevoked { by: client }` for the old grant in the same index, so the replacement
-  shows up as a recorded change.
+- **The client is the entry's actor.** A ledger entry carries one event and is signed by that
+  entry's actor (`ledger.rs` `build_entry`/`append_signed`). So `AgencyGranted` is an entry whose
+  actor is the client, and the client's signature *is* the entry signature. There is no separate
+  `client_sig` field, and the hub never writes an agency event in anyone else's name. The hub
+  witnesses the entry, so it's on the ledger and not just asserted. Under #1047 Q4 an AI's
+  acceptance is its assigner's act, so the agent doesn't counter-sign.
+- **Only one grant per (agent, society) is in force.** A new grant names the grant it replaces
+  in `replaces`, and the replacement is that one event, signed by the new client. Rev 1 had the
+  hub write `AgencyRevoked { by: client }` "in the same index", which a one-event, actor-signed
+  ledger cannot hold honestly: it would be the hub speaking for the client. If the old and new
+  clients differ, the replacement still needs no act from the old client (the new grant fails if
+  the new client lacks standing; see §5).
+- **`AgencyRevoked` is signed by its `by`:** the client withdrawing, the **agent renouncing**
+  (a human agent can quit; an AI agent's renunciation is its assigner's act under #1047 Q4), or
+  the Sovereign as society remedy.
+- **`law_hash`** (the spec's `lawHash`) pins the society law the grant was issued under, so a
+  later law change can't silently redefine what the grant authorized.
 - `scope` starts as `office` plus the role's existing law (#1047 §6 allowlist). Contexts, ATP caps
   and `delegatable` come later.
 - `expires_at` is checked **at use**, as with #1047 terms.
@@ -90,9 +108,12 @@ agent can itself be a principal for a sub-agent only if its grant has `delegatab
 out of scope here.
 
 - **Fleet seats:** client = dp. **`leng-claude`:** client = Andy Grossberg.
-- **A human member with no grant is their own principal.** The roster shows `principal: self` only
-  for entity type human. For any other entity type, a missing grant shows `principal: unrecorded`.
-  It never defaults to `self` (fail-closed, with a warning).
+- **`self` is a recorded act, never inferred (rev 2).** An entity that answers for itself records
+  `AgencyGranted { client: X, agent: X }`, signed by X. **Every member without a grant reads
+  `principal: unrecorded`, whatever its entity type** (fail-closed, with a warning). Rev 1
+  inferred `self` from entity type human, which fails open: `hub gen-lct` defaults to
+  `--entity-type human` (`hub-daemon/src/main.rs`), and `hestia_sovereign_lct` synthesizes a
+  Human `Lct` (`hub-lib/src/hub.rs`), so entity type is not evidence that a person is present.
 
 ## 6. Acting outside the grant
 
@@ -101,8 +122,10 @@ out of scope here.
 - **If one lands anyway** (for example, an act witnessed before the gate checked agency, or a
   scope added after the slice), the act carries
   `authority: { grant_index, exceeded: <which bound> }`. The record then names the grant and the
-  bound that was crossed. Per the spec, the client's liability for that act is reduced per law
-  policy: it isn't presumed, and it isn't erased either. The agent's own T3/V3 carries it.
+  bound that was crossed. The agent's own T3/V3 carries it. How liability splits is Q3 (§11),
+  and rev 2 doesn't presume an answer: the spec's Client line "Shares reduced/indirect liability
+  per law policy" (`entity-types.md` §4.7) is a *general* line about the Client, not a rule for
+  out-of-grant acts.
 
 ## 7. Change and revocation never rewrite the past
 
@@ -124,17 +147,22 @@ works the same way as #1044 sign-out: it's checked at the next use, not at issue
 The judging layer should know about this: **model-family independence** (`cbp-gemini` judging a
 Claude seat) and **principal independence** are different axes, and one can't substitute for the
 other. Two seats with different models but the same principal (dp) are *not* independent judges
-on the principal axis.
+on the principal axis. **Today every fleet seat has client = dp, so no two fleet seats are
+principal-independent.** Only a seat with a different client (e.g. `leng-claude`, Andy) is.
 
 ## 10. Slices
 
 - **P1:** `AgencyGranted`/`AgencyRevoked` events, the roster `principal` projection, and the
   fleet's grants, which dp signs as client (an authority act, so dp signs, not the hub). AC: grant,
-  replace and revoke each show on the roster; a revoked grant's earlier index still resolves to
-  its client; a non-human member with no grant reads `unrecorded`.
-- **P2:** per-act `authority`, set at witness time, and the gate deny `agency.out_of_grant`. AC: a
-  caller-supplied `authority` is ignored; an act after `expires_at` is refused before the sweep
-  runs; an `on_behalf_of` act keeps both fields distinct.
+  replace (via `replaces`) and revoke each show on the roster; revoke by the agent is accepted; an
+  agency entry whose actor isn't the `client` (or the revoke's `by`) is refused; a replaced or
+  revoked grant's earlier index still resolves to its client; any member with no grant, including
+  one with entity type human, reads `unrecorded`; a self-grant reads `self`.
+- **P2:** per-act `authority.grant_index`, cited inside the agent's signed act and verified by the
+  hub, plus the gate denies `agency.out_of_grant` and `agency.grant_mismatch`. AC: an act citing
+  grant A, witnessed after B replaced A, is refused rather than attributed to B's client; an act
+  with no citation from a member who has a grant is refused; an act after `expires_at` is refused
+  before the sweep runs; an `on_behalf_of` act keeps both fields distinct.
 - **Canon (with P1):** one paragraph in `society-roles.md` §4.2 Agent/Client saying a society
   records the AGY grant as a witnessed act, and the principal is the Client, an entity and never a
   role. No new role.
@@ -143,12 +171,18 @@ on the principal axis.
 
 - **Q1.** Is the principal an entity, never a role, with the Sovereign's holder at grant time
   standing in (§5)? *Recommend yes.*
-- **Q2.** Should a non-human member without a grant read `unrecorded` (§5), with fleet seats
-  backfilled by dp's signature in P1? *Recommend yes.*
-- **Q3.** For an act outside the grant that still lands, liability is "reduced per law policy",
-  i.e. not presumed on the principal (§6). Is that the right default, or should the principal stay
-  fully liable until revocation? *Recommend reduced*, because a refused or out-of-scope act is the
-  agent's own conduct, as with a purchase the agent wasn't authorized to make.
+- **Q2.** Should every member without a grant read `unrecorded`, with `self` only as a recorded
+  self-grant (§5), and fleet seats backfilled by dp's signature in P1? *Recommend yes.*
+- **Q3 (re-asked, rev 2).** dp said "human is liable for the bill" and "a grant of agency is
+  acceptance of responsibility for the acts". The spec's Client role says both "maintains
+  ultimate responsibility for delegated actions" and "shares reduced/indirect liability per law
+  policy" (`entity-types.md` §4.7). Read literally, the second line contradicts dp's for
+  *in-grant* acts. Proposed split: **responsibility** (who answers) is always the client, for
+  every act cited to its grant; **liability share** (how much of the cost lands on the client) is
+  set by law policy, and the default is full liability for in-grant acts. Is that the reading?
+  And for an out-of-grant act that lands anyway (§6), what's the client's share? *Recommend:
+  responsibility still the client, liability share reduced by law policy*, since an out-of-scope
+  act is the agent's own conduct, like a purchase the agent wasn't authorized to make.
 
 ## 12. Out of scope
 
