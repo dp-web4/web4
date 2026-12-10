@@ -29,7 +29,7 @@ cannot accidentally publish it, and you should not try to. You reach it by proxy
 ## Key custody and restart survival — read this before you deploy
 
 A sealed hub **boots locked**: the lock-gate refuses every request at 503 except a small **tier-0
-allowlist**, and `hub unlock` ignites it. The allowlist is five paths, not one — it is
+allowlist**, and `hub unlock` ignites it. The allowlist is six paths, not one — it is
 `locked_tier0_allows` in `hub-daemon/src/rest.rs`, and it is worth knowing exactly which, because one
 of them decides how you monitor this deployment:
 
@@ -39,6 +39,7 @@ of them decides how you monitor this deployment:
 | **`/`** | the landing page renders the 🔒 from `is_locked()` + the in-memory law; it never touches the store |
 | `/v1/hubs/{id}/unlock` | ignition itself |
 | `/v1/hubs/{id}/law` | the signed law, from the clear in-memory projection |
+| `/v1/hubs/{id}/chapter` | the chapter profile: the landing page's facts as JSON, including `locked: true` |
 | `/v1/hubs/{id}/.well-known/openid-credential-issuer` | public OID4VCI issuer metadata |
 
 **`/` is on that list, so a locked hub answers `200` on `/`.** A human who opens it sees the lock; an
@@ -79,7 +80,7 @@ over it:
 
 The daemon **will** self-ignite if `HUB_PASSPHRASE` is present in its environment — the env'd entry
 point is `open_hub_store_async` → `store::store_key` → `identity::env_passphrase`
-(`main.rs:1471-1486`), and such a hub never reaches the locked shell. It is documented here so you
+(see the comment above the store-open check in `hub serve`, `main.rs`), and such a hub never reaches the locked shell. It is documented here so you
 recognise the behaviour, **not** as the recommended configuration.
 
 The source names the cost: it *"parks the passphrase at rest beside the ciphertext it protects,"*
@@ -147,7 +148,7 @@ fly ssh console -C "hub set-law /chapter/data /path/to/starter-law.yaml"   # (un
 
 ### Expect the first deploy to refuse to serve — that is the gate working
 
-The production law gate (`production_law_gate`, `main.rs:1291`) is checked at the two moments its
+The production law gate (`production_law_gate` in `main.rs`) is checked at the two moments its
 answer is real: an **unlocked boot**, or **ignition** on a locked boot — where it fails closed
 *before* the signer swap, so a lawless production hub never reaches a serving state. On this tier-2
 deployment the check happens **at ignition**, which means:

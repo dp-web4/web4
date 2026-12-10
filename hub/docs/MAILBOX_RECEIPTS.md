@@ -2,7 +2,7 @@
 
 Status: implemented for review; no live member enrollment or deployment. Part of
 [#867](https://github.com/dp-web4/web4/issues/867), following the
-[external-member PRD](PRD_EXTERNAL_MESSAGE_MEMBER.md). This is the receiving half
+external-member PRD (`PRD_EXTERNAL_MESSAGE_MEMBER.md`, not in this repository). This is the receiving half
 of G0, **not** the bridge's proposed `hub-mailbox-receipt-v2` contract.
 
 ## Wire surface

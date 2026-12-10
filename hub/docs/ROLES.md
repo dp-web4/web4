@@ -41,7 +41,7 @@ In practice for an MVP chapter:
 ## Assigning a role to someone else
 
 ```bash
-hub assign-role <chapter-dir> <role-name> <role-lct-id> <member-lct-id>
+hub assign-role <chapter-dir> <role-name> <member-lct-id>
 ```
 
 Example: delegating Treasurer to Alice:
