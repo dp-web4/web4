@@ -82,12 +82,19 @@ AgencyRevoked { grant_index, by: lct, reason_digest: Option }  // by = client, a
   `client_sig` field, and the hub never writes an agency event in anyone else's name. The hub
   witnesses the entry, so it's on the ledger and not just asserted. Under #1047 Q4 an AI's
   acceptance is its assigner's act, so the agent doesn't counter-sign.
-- **Only one grant per (agent, society) is in force.** A new grant names the grant it replaces
-  in `replaces`, and the replacement is that one event, signed by the new client. Rev 1 had the
-  hub write `AgencyRevoked { by: client }` "in the same index", which a one-event, actor-signed
-  ledger cannot hold honestly: it would be the hub speaking for the client. If the old and new
-  clients differ, the replacement still needs no act from the old client (the new grant fails if
-  the new client lacks standing; see §5).
+- **Only one grant per (agent, society) is in force.** A second `AgencyGranted` for an agent
+  that already has a grant in force is refused unless it names that grant in `replaces`.
+- **`replaces` is accepted only from the replaced grant's own client (rev 3).** It amends that
+  client's grant (new office, scope or term) in one event the client signs. Rev 1 had the hub
+  write `AgencyRevoked { by: client }` "in the same index", which a one-event, actor-signed
+  ledger can't hold honestly, because it would be the hub speaking for the client. Rev 2 let a
+  *different* client sign the replacement "if it has standing", and §5 never defined standing.
+  That made a cross-client `replaces` a hijack: a third party C2 signs
+  `{client: C2, agent: A, replaces: <A's grant>}`, the roster flips to C2, and under P2 every
+  act A cites under its real grant is refused with `agency.grant_mismatch` (cbp's rev 2
+  re-read). So **a change of client is two acts:** the old client's (or the agent's, or the
+  Sovereign's) `AgencyRevoked`, then a fresh `AgencyGranted` by the new client. Who may sign
+  that fresh grant is standing, which is still open (§5, Q4).
 - **`AgencyRevoked` is signed by its `by`:** the client withdrawing, the **agent renouncing**
   (a human agent can quit; an AI agent's renunciation is its assigner's act under #1047 Q4), or
   the Sovereign as society remedy.
@@ -114,6 +121,15 @@ out of scope here.
   inferred `self` from entity type human, which fails open: `hub gen-lct` defaults to
   `--entity-type human` (`hub-daemon/src/main.rs`), and `hestia_sovereign_lct` synthesizes a
   Human `Lct` (`hub-lib/src/hub.rs`), so entity type is not evidence that a person is present.
+- **Standing is TBD (rev 3, Q4).** This PRD doesn't yet say who may sign an `AgencyGranted`.
+  That leaves two holes, and P1 code must not land until Q4 closes them:
+  1. **Self-grant.** As written, any member can record `{client: X, agent: X}`. That includes
+     an AI seat, or a `gen-lct` LCT that defaults to human. This is rev 1's fail-open, now
+     signed. Signing a grant proves X holds the key. It doesn't prove X can bear liability.
+  2. **First grant onto a stranger.** The agent doesn't counter-sign (#1047 Q4), so a client
+     with no relationship to an unrecorded agent could record itself as that agent's principal.
+     This is the same hijack as rev 2's cross-client `replaces`, just aimed at a member that
+     has no grant yet.
 
 ## 6. Acting outside the grant
 
@@ -153,8 +169,11 @@ principal-independent.** Only a seat with a different client (e.g. `leng-claude`
 ## 10. Slices
 
 - **P1:** `AgencyGranted`/`AgencyRevoked` events, the roster `principal` projection, and the
-  fleet's grants, which dp signs as client (an authority act, so dp signs, not the hub). AC: grant,
-  replace (via `replaces`) and revoke each show on the roster; revoke by the agent is accepted; an
+  fleet's grants, which dp signs as client (an authority act, so dp signs, not the hub).
+  **Blocked on Q4 (standing).** AC: grant, replace (via `replaces`) and revoke each show on the
+  roster; revoke by the agent is accepted; a second grant for an agent with one in force that
+  doesn't name it in `replaces` is refused; a `replaces` signed by anyone but the replaced grant's
+  client is refused; a grant whose signer lacks standing under Q4 is refused; an
   agency entry whose actor isn't the `client` (or the revoke's `by`) is refused; a replaced or
   revoked grant's earlier index still resolves to its client; any member with no grant, including
   one with entity type human, reads `unrecorded`; a self-grant reads `self`.
@@ -183,6 +202,13 @@ principal-independent.** Only a seat with a different client (e.g. `leng-claude`
   And for an out-of-grant act that lands anyway (§6), what's the client's share? *Recommend:
   responsibility still the client, liability share reduced by law policy*, since an out-of-scope
   act is the agent's own conduct, like a purchase the agent wasn't authorized to make.
+- **Q4 (new, rev 3): standing.** Who may sign an `AgencyGranted` (§5)? cbp offered two options:
+  (a) **a law-named attester**, the Sovereign by default. A grant, self-grants included, takes
+  effect only once the attester witnesses it. (b) **Refuse a self-grant from any member whose
+  admission was an assignment** (#1047 `RoleOffered.by` ≠ X), so an assigned AI seat can never
+  answer for itself. Option (b) doesn't cover a first grant onto a stranger. Option (a) covers
+  both. *Recommend (a), with the attester named in society law so it can change without a code
+  change.* P1 waits on this answer. The design-only merge doesn't.
 
 ## 12. Out of scope
 
