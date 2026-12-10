@@ -102,9 +102,12 @@ chapter-page button, not a reason to open the operator plane.
 ## Ledger roles, for reference
 
 The hub's law knows these ledger roles: Sovereign, Administrator, Treasurer, Archivist, Witness,
-Citizen, Maintainer, Membership, Applicant. A new hub fills only **Sovereign** (the hub's signing
-key), **Citizen** and **Membership**, all held by the founder. Filling Membership records the seat
-only: join requests still go to the host's admission queue. **Maintainer** "reads and repairs only what hub law explicitly grants", and the
+Citizen, Maintainer, Membership, Relations, Applicant. A new hub fills only **Sovereign** (the
+hub's signing key), **Citizen**, **Membership** and **Relations**, all held by the founder.
+**Membership** is the inside of the front door: admission, the roster, removals and members'
+questions about their own standing. **Relations** is the outside: requests from other societies
+and outside parties, and the relationships the society already has. Neither seat changes what
+happens on a chapter hub today: join requests still go to the host's admission queue. **Maintainer** "reads and repairs only what hub law explicitly grants", and the
 starter law grants it nothing, so filling the seat gives no powers until the law does. See
 [`../../docs/ROLES.md`](../../docs/ROLES.md) for what each ledger role is meant to do.
 

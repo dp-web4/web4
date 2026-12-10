@@ -1,6 +1,6 @@
 # Delaware AIC Rulebook (example) — operator interview
 
-generated 2026-11-19 · 3 open of 3. 
+generated 2026-12-09 · 3 open of 3. 
 answer in any form (a word is fine). each answer gets recorded with `python3 rulebook.py answer <id> "..."` and the rows it touches are confirmed, amended, or retired.
 
 ### q-01 · Does a hub ledger entry signed with the manager's key satisfy 'signed record' (§81-102(26): 'with present intent to authenticate or adopt')? Can software have present intent?
