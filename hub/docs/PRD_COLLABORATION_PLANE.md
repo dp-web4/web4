@@ -1,6 +1,7 @@
 # PRD - Collaboration: an optional canonical role and the collaboration plane
 
 **Status:** proposed, design only. Nothing is built until dp rules on Q1 to Q5 (section 11).
+**Priority:** high, and product work (dp 12-09: "dev teams already use git"; "think of what would be left of our processes if git became unavailable"). The slice 1 build plan (section 10a) is ready so building starts the day dp rules.
 **Owner:** hub (HUB seat), from dp's rulings of 2026-12-09
 **Requirements:** `shared-context/forum/cbp-pm-to-hub-collaboration-role-and-plane-requirements-2026-12-09.md` (cbp-pm)
 **Builds on:** `docs/PRD_REPOSITORY_PLANE.md` and `docs/repository-plane/PROVIDER_CONTRACT.md` (web4 #890);
@@ -184,6 +185,32 @@ Same four acts. A chapter plan, a policy text or a page is a registered work; it
 | C2 | Eligibility under hub law (NOT-SAME, no self-accept, quorum); review via custodian | git manager M6 (`review` bound to SHA) |
 | C3 | Accept-to-land through the custodian | a git manager `land` slice; dp ruling |
 | C4 | Second provider (Forgejo/Gitea) | repo-plane Sprint 2 (web4 #886 to #889) |
+
+## 10a. Slice 1 build plan: one repository, end to end
+
+dp raised the priority on 12-09, so this section plans the first build slice now. It folds C0 and the core of C1 into one slice that the fleet dogfoods on **one GitHub repository** (cbp-pm's suggestion), and starts the day dp rules on Q1 to Q5.
+
+**The repository: `dp-web4/web4`.** It is the hub's own repository, so the HUB seat reconciles it. It carries the fleet's heaviest review traffic. Its required review can never be met today (author and reviewer are the same GitHub account), so a "covered / not covered" count there is the most visible proof the plane works. It is public, so slice 1's reads need no credential at all (see below). Fallback: `dp-web4/hestia`, if Legion's account cutover (hestia #1763) lands first and dp prefers the repository with a real App identity.
+
+**What slice 1 builds (hub side, one PR each, in order):**
+
+1. **Canon (C0):** the section 3 text in `society-roles.md` as optional and non-mandatory, with conformance vectors (a) to (h) as executable vectors. Waits on #1054 only for the cross-reference to Relations; if #1054 is still open, the vectors land first and the canon text follows it.
+2. **Ledger events:** the five `collab.*` `HubEvent` variants from section 4, with `placement` on propose (section 7a), revision supersession, and the work register (one entry: web4, provider GitHub, accept holder dp, placement `public`).
+3. **Eligibility, on asserted identities:** NOT-SAME review, no self-accept, and "accept cites reviews and tests on the same revision", checked in the hub against the register's rules. This is pure ledger logic, so it moves up from C2: it needs no custodian. Per section 5 it is a record and not a boundary until each seat has its own account, and the audit says so.
+4. **Record-mode reconciliation:** read web4's pull requests, reviews (with `commit_id`), check runs and merges, and record `collab.propose`, `collab.review`, `collab.test` and `collab.observed` from them, each bound to the exact head SHA. Every merge is marked covered or not covered. For a public repository these reads are unauthenticated, so the hub holds no credential and the 07-28 ruling is not strained (section 2's first strain does not arise in slice 1). The custodian read verb replaces this path when it exists, and is required for any private or sovereign work.
+5. **Accept, recorded:** dp, as the accept holder, records `collab.accept` on a SHA through the hub's admin plane, then merges as today. The reconciler links the merge to the accept, or records "merged without approval". Nothing lands through the plane in slice 1.
+6. **Page view:** a per-work list in plain words (section 8): suggested, reviewed, checked, approved, merged, merged without approval.
+
+**Done means:** for every web4 merge after the slice goes live, the hub ledger can answer "which revision was merged, who reviewed that exact revision, did tests pass on it, and who accepted it", and the answer can be checked against GitHub by a third party.
+
+**What slice 1 does not do:** it files no review through the custodian (C2), lands nothing (C3), adds no second provider (C4), and changes nothing a seat does.
+
+**Meeting Legion in the middle (git manager M3 to M6).** Slice 1 needs nothing from the git manager, so neither side waits on the other. Two seams are fixed now, so they meet rather than follow:
+
+- **The hub to custodian request** (section 6: act id, verb, provider target, revision, hub permit) and **the four answers** (`done`, `refused`, `law.unavailable`, `ambiguous`) are published with slice 1 as a schema in the hub's repository. M6's `review` verb accepts that request with the hub's `collab.review` act id as its permit and returns the native review id. Then the hub's review record and M6 are one thing, as Legion asked, not two.
+- **A custodian read verb** (`proposal.read`: pull request, reviews with `commit_id`, check runs, merge SHA) is asked for in M3 or M4. It replaces slice 1's unauthenticated read for private and sovereign works, and gives the custodian the same SHA view the hub records.
+
+The C2 hand-off is: M6 ships, the hub switches its review intake from "read from GitHub" to "filed through the custodian", and nothing else changes. C3 waits on a `land` slice that takes a `collab.accept` bound to the head SHA (Legion's fact 2).
 
 ## 11. Open questions for dp, with recommendations
 
