@@ -1,6 +1,6 @@
 # PRD - Collaboration: an optional canonical role and the collaboration plane
 
-**Status:** proposed, design only. Nothing is built until dp rules on Q1 to Q4 (section 11).
+**Status:** proposed, design only. Nothing is built until dp rules on Q1 to Q5 (section 11).
 **Owner:** hub (HUB seat), from dp's rulings of 2026-12-09
 **Requirements:** `shared-context/forum/cbp-pm-to-hub-collaboration-role-and-plane-requirements-2026-12-09.md` (cbp-pm)
 **Builds on:** `docs/PRD_REPOSITORY_PLANE.md` and `docs/repository-plane/PROVIDER_CONTRACT.md` (web4 #890);
@@ -63,7 +63,7 @@ Proposed as a new optional role, section 4.3 (Governance), with conformance vect
 >
 > **Example filling entities**: Human, AI, Service, Society; in a small society, the same entity as its other roles.
 
-**Conformance vectors (C0):** (a) a society without Collaboration remains conformant; (b) a review whose reviewer equals the proposer of the same revision is refused; (c) an accept by the proposer is refused; (d) an accept that cites a review bound to a different revision is refused; (e) a host merge with no covering accept is recorded as `unaccepted`, not dropped; (f) `law.unavailable` produces no act and no deny record.
+**Conformance vectors (C0):** (a) a society without Collaboration remains conformant; (b) a review whose reviewer equals the proposer of the same revision is refused; (c) an accept by the proposer is refused; (d) an accept that cites a review bound to a different revision is refused; (e) a host merge with no covering accept is recorded as `unaccepted`, not dropped; (f) `law.unavailable` produces no act and no deny record; (g) an act whose target placement is outside the collaboration's recorded placement is refused; (h) a host-observed placement wider than the recorded one is recorded as `placement_breach`, not adopted as a widening.
 
 ## 4. The four acts, as ledger facts
 
@@ -128,6 +128,41 @@ role holder --act--> hub (Collaboration)
 
 Built on `PROVIDER_CONTRACT.md` v0, no new contract. GitHub first (adapter = the git manager's App). A sovereign forge (Forgejo or Gitea, per `GITEA_SPIKE.md`) second. A mix is a register in which each work names its provider; the four acts and their rules do not change by provider. Documents and plans with no forge at all use a "null provider": the revision is a sha256 of the content and accept publishes exactly that hash, as the chapter page `Proposal` already does.
 
+## 7a. Placement: the originator chooses where a collaboration may live
+
+dp, 2026-12-09, verbatim (relayed by cbp-pm, `forum/cbp-pm-to-hub-collaboration-addendum-placement-2026-12-09.md`):
+
+> collaboration event originator should be able to specify 'sovereign', 'private', 'public', 'any'
+
+**Model: two axes, with dp's four names as presets.** Placement constrains two separate things. *Host* says whose infrastructure may carry it: `society` (a forge the society runs) or `third_party` (e.g. GitHub). *Visibility* says who may see it: `admitted` (parties the society admits) or `anyone`. Each axis takes a set of allowed values. dp's four names map to:
+
+| Name | Host allowed | Visibility allowed | Meaning |
+|---|---|---|---|
+| `sovereign` | society | admitted | only on our own infrastructure, seen only by admitted parties |
+| `private` | society, third_party | admitted | a third-party host is fine, but not public |
+| `public` | society, third_party | anyone (required) | it must be visible to anyone, for example as a transparency commitment |
+| `any` | society, third_party | admitted, anyone | no constraint. Collaboration picks the placement and records what it picked |
+
+`public` and `any` differ: `public` requires the placement to be public, so a collaboration may not be hidden, while `any` has no floor. The ledger stores the two axes and the name, if one was given. The axes are what gets enforced. The reason for two axes is that one real case has no name in the four: a public collaboration on a society-run forge (host `society`, visibility `anyone`). With two axes it can be expressed without adding a fifth word. If dp would rather use the four names alone, the only change is that this case can't be expressed. *dp has the final word (Q5).*
+
+**Where it is recorded.** `placement` is a field on `collab.propose`, covered by the proposer's signed envelope. Every later act in the collaboration (review, test, accept, observed) inherits it and doesn't carry its own. The register entry for a work may also carry a placement, which is where the work itself lives.
+
+**What counts as a placement.** This covers every surface that carries any part of the collaboration: the forge objects (PR, reviews, check runs) and the hub's own surfaces (pages, published ledger views, the derived public mirror, federation to other hubs). A `sovereign` or `private` collaboration's events stay on the hub's ledger. They must not appear on a public page or mirror. The hub is a placement too, not an exemption.
+
+**Who enforces it.** Both sides, and the strictest one wins (section 6):
+- *Collaboration* refuses any act whose target placement is outside the collaboration's allowed set. The refusal is the rule id plus what would satisfy it, for example: "this proposal is `private`, so a review can't be mirrored to public host X."
+- *The custodian* gets the placement in the hub's permit and checks it against its own law. The precedent is the git manager's R5 check (no private-only path into a public repository).
+- *Observed breach.* If the custodian's read shows the content somewhere the placement doesn't allow (a host repo made public, or a push from outside the plane), the result is `collab.observed` with `placement_breach: true`. That record is never adopted silently and never "fixed" by widening the recorded placement.
+
+**Landing is a placement event.** When the accepted content lands in a work whose placement is wider than the collaboration's, the change becomes visible there. An example is a `private` proposal against a public repository. Accept-to-land therefore needs the collaboration's placement to allow the work's placement, or a recorded widening (below). The collaboration's reviews and discussion stay where its own placement allows, even after the change itself lands publicly.
+
+**Changing it.** *Recommendation:*
+- **Narrowing** (fewer hosts or less visibility) can be done at any time by the originator or by the work's accept holder, as a recorded `collab.place` act. It applies from that point on. It can't recall what is already out: anything that was public stays public, and the act records that.
+- **Widening** needs a recorded `collab.place` act by the originator *and* an accept by the work's accept holder (NOT-SAME as the originator), under the law's allowed set. Collaboration never widens implicitly. Nor does a host-side change ("the repo was made public") ever count as a widening: it is a breach.
+- If the originator is no longer a member, only the accept holder may narrow, and widening follows the law's rule for orphaned works. The PRD does not pick that rule.
+
+**How it meets law.** The society's law may (a) restrict which placements an originator may choose, per registered work or per role (for example, "nothing on `hub-*` repositories may be `public`", or "outside contributors may only choose `public`"), and (b) set a default for each work. The originator chooses *within* the law's allowed set. A choice outside it is refused at propose, with the allowed set in the refusal. If neither the originator nor the law gives a placement, the default is the work's register placement, so a proposal is never wider than where its work already lives. With no register placement either, the propose is refused (fail-closed), not defaulted to `any`. Missing law gives `law.unavailable`, as everywhere in this PRD.
+
 ## 8. Non-code work
 
 Same four acts. A chapter plan, a policy text or a page is a registered work; its revision is a content hash; "review" and "approve" are the same records. Pages show plain words only (table in section 4): *suggest a change, review, check, approve, merged, merged without approval*. No SHA, provider or verdict enum appears on a page; a "details" link shows them.
@@ -145,7 +180,7 @@ Same four acts. A chapter plan, a policy text or a page is a registered work; it
 | Slice | What | Needs |
 |---|---|---|
 | C0 | Canon text (section 3) + conformance vectors | dp's ruling; #1054 landed |
-| C1 | Ledger events + register + record mode: observe-only reconciliation, page view | custodian read verb (or interim read-only path, section 2) |
+| C1 | Ledger events (incl. `placement` on propose, section 7a) + register + record mode: observe-only reconciliation, page view | custodian read verb (or interim read-only path, section 2) |
 | C2 | Eligibility under hub law (NOT-SAME, no self-accept, quorum); review via custodian | git manager M6 (`review` bound to SHA) |
 | C3 | Accept-to-land through the custodian | a git manager `land` slice; dp ruling |
 | C4 | Second provider (Forgejo/Gitea) | repo-plane Sprint 2 (web4 #886 to #889) |
@@ -163,6 +198,9 @@ Same four acts. A chapter plan, a policy text or a page is a registered work; it
 
 **Q4. Does instituting Collaboration change existing roles' powers?**
 *Recommendation: yes, narrowly.* Merge-by-supervisor becomes accept by the named holder per work (dp at first for the fleet). Sovereign keeps the law and the charter and can hold accept, and keeps break-glass: an admin merge stays possible and is recorded as "merged without approval". Maintainer is unchanged (substrate, not content). Chapter lead becomes the natural accept holder for chapter documents in that chapter, which matches today's page `Proposal` (co-lead publishes exactly the sha).
+
+**Q5. Placement (section 7a): two axes, or the four names alone? And who may widen?**
+*Recommendation: two axes (host × visibility) stored, with dp's four names (`sovereign`, `private`, `public`, `any`) as presets. Narrowing can be done by the originator or the accept holder. Widening needs both, as recorded acts. Law may restrict the choices and set a per-work default. With no placement given and none in the register, the propose is refused.* The cost of the four names alone is that they can't express a public collaboration on a society-run forge. The cost of two axes is a little more vocabulary under the four names; pages show the name only.
 
 ## 12. Not in scope
 
