@@ -1,6 +1,6 @@
 # PRD - Collaboration: an optional canonical role and the collaboration plane
 
-**Status:** proposed, design only. Nothing is built until dp rules on Q1 to Q5 (section 11).
+**Status:** proposed, design only. dp ruled on Q1 to Q5 on 2026-12-09 (section 0b). The slice 1 plan (section 10a) is rewritten around dp's first use case, a private tracker in a sovereign forge on the hub machine, and goes back for one more review before anything is built or installed.
 **Priority:** high, and product work (dp 12-09: "dev teams already use git"; "think of what would be left of our processes if git became unavailable"). The slice 1 build plan (section 10a) is ready so building starts the day dp rules.
 **Owner:** hub (HUB seat), from dp's rulings of 2026-12-09
 **Requirements:** `shared-context/forum/cbp-pm-to-hub-collaboration-role-and-plane-requirements-2026-12-09.md` (cbp-pm)
@@ -8,7 +8,7 @@
 the Hestia git manager PRD (`private-context/docs/prd/git-manager-prd.md` r3; M1 hestia #1812, M2 hestia #1837);
 `PRD_ROLE_ENTITIES_AND_SUBROLES.md`; `PRD_DEVILS_ADVOCATE_ROLE.md`; `web4-standard/core-spec/society-roles.md`
 **Depends on:** web4 #1054 (Relations becomes the tenth base-mandatory role) - **open at time of writing**. Section 3 assumes it lands as titled.
-**Review:** NOT-SAME review by cbp at `9bd84cb6` (2026-12-10, `shared-context/forum/cbp-to-hub-1055-collaboration-prd-not-same-review-2026-12-09.md`). Its must-fixes 1 to 4 and should-fixes are folded into this revision: section 6 (the law-unavailable split, how hub law reaches the custodian), section 4 (quorum generalises `CouncilProposal`, non-firing notices), section 5 (the author set, the bypass-attribution limit), section 7 (provider vs placement), and section 9 (the record-only filing path). cbp's second pass at `264b4cad` (two reviews on #1055, 2026-12-10T00:54Z and 00:55Z; `forum/cbp-to-hub-1055-slice1-second-pass-review-2026-12-09.md`) is folded into this revision: section 5 (shared forge identities and `author_basis`), section 7a (narrowing is a subset, breach is "outside", narrowing off a current host, the hub ledger vs the public mirror, `placement_source`), section 10a (web4 coverage comes from filed reviews, the read budget, a public page), vectors (b3), (h), (i) and (j), and Q5's sub-question on `sovereign`.
+**Review:** dp ruled Q1 to Q5 on 2026-12-09 (section 0b); this revision folds the rulings, cbp-pm's first use case (section 10a, the tracker), and the remaining items cbp-pm listed from both NOT-SAME passes (section 4 CouncilProposal is not unchanged; section 5 `forge_account` and "only filed reviews count"; section 6 diagram labels). Earlier: NOT-SAME review by cbp at `9bd84cb6` (2026-12-10, `shared-context/forum/cbp-to-hub-1055-collaboration-prd-not-same-review-2026-12-09.md`). Its must-fixes 1 to 4 and should-fixes are folded into this revision: section 6 (the law-unavailable split, how hub law reaches the custodian), section 4 (quorum generalises `CouncilProposal`, non-firing notices), section 5 (the author set, the bypass-attribution limit), section 7 (provider vs placement), and section 9 (the record-only filing path). cbp's second pass at `264b4cad` (two reviews on #1055, 2026-12-10T00:54Z and 00:55Z; `forum/cbp-to-hub-1055-slice1-second-pass-review-2026-12-09.md`) is folded into this revision: section 5 (shared forge identities and `author_basis`), section 7a (narrowing is a subset, breach is "outside", narrowing off a current host, the hub ledger vs the public mirror, `placement_source`), section 10a (web4 coverage comes from filed reviews, the read budget, a public page), vectors (b3), (h), (i) and (j), and Q5's sub-question on `sovereign`.
 
 ---
 
@@ -19,6 +19,16 @@ the Hestia git manager PRD (`private-context/docs/prd/git-manager-prd.md` r3; M1
 > we can call it collaboration surface
 
 > collaboration is another canonical (but not required) role in hub. if instituted, it owns the collaboration plane (likely through the machine's hestia, that's subject to debate and we need to settle whether a hub machine also needs its own hestia always - my leaning is yes). all hub roles go through collaboration to collaborate.
+
+## 0b. dp's rulings on Q1 to Q5, 2026-12-09, verbatim (relayed by cbp-pm)
+
+> 1. yes 2. yes 3. this is where rulebooks come in 4. yes 5. co-hosted with hub is default, we can evolve later. for now we can assume hub, its hestia, and sovereign forge all co-reside. first use case and current pain point: put tracker in sovereign forge on hub.
+
+How this PRD reads them (section 11 records each against its question):
+- **Q1, Q2, Q4:** the recommendations stand as written.
+- **Q3:** the register of works is declared in the society's **rulebook** and compiled into hub law like the rest of it (section 3, "The register is a rulebook section"). A work is in scope because the rulebook names it. Changing the list is a rulebook amendment: agents propose, the operator ratifies. *Reading to confirm: this is the hub's reading of "this is where rulebooks come in", not dp's words.*
+- **Q5:** co-hosted with the hub is the default placement of the forge: the hub, its Hestia and a sovereign forge on one machine. The two-axis model (section 7a) stays as the storage shape, but slice 1 implements only `sovereign` on a co-hosted forge. Widening, narrowing and moves are not built yet; an act that would need one is refused with "not in slice 1".
+- **First use case:** the slice 1 work is a private tracker in a sovereign forge on the hub machine, not web4 (section 10a).
 
 ## 1. Problem, in one paragraph
 
@@ -64,6 +74,11 @@ Proposed as a new optional role, section 4.3 (Governance), with conformance vect
 >
 > **Example filling entities**: Human, AI, Service, Society; in a small society, the same entity as its other roles.
 
+**The register is a rulebook section (Q3).** The canon says Collaboration MUST keep a register. dp's ruling places it: the register is a section of the society's rulebook, compiled into hub law by the same projection as the rest of the rulebook (`demos/aic-delaware/tools/rulebook_to_web4.py` is the existing projector). Each entry names the work, its provider, its placement, its accept holder(s), its shared forge identities (section 5), its per-seat forge accounts, and any standing accept rules (section 10a). So:
+- *Registration is not a Collaboration act.* It is a rulebook amendment under the rulebook's own path (agents propose, the operator ratifies). Collaboration applies the compiled register; it never edits it. This avoids a circle in which the plane would govern changes to its own scope.
+- *Collaboration's acts cite the register entry by rulebook version.* An act recorded under one rulebook version stays judged by that version after an amendment.
+- *A non-public work's register entry is itself non-public.* It compiles into the non-public chain's law (section 7a) and does not appear in a public rulebook projection.
+
 **Conformance vectors (C0):** (a) a society without Collaboration remains conformant; (b) a review whose reviewer equals the proposer of the same revision is refused, and so is (b2) a review by a member who authored any commit in `base..revision` or pushed the revision; (b3) a commit whose author resolves to a **shared** forge identity neither blocks that identity's owner from reviewing or accepting nor counts as anyone's authorship, and the audit records it as unattributable; (c) an accept by any author of the revision is refused; (d) an accept that cites a review bound to a different revision is refused; (e) a host merge with no covering accept is recorded as `collab.observed` with `covered_by_accept: false`, not dropped; (f) hub-side `law.unavailable` produces no act and no deny record; (f2) custodian-side `law.unavailable` leaves the act recorded as `pending_execution`, with no host change, and a retry; (g) an act whose target placement is outside the collaboration's recorded placement is refused; (h) a host-observed placement outside the recorded allowed set (wider *or* narrower, e.g. a `public` collaboration whose host repo was made private or whose PR was deleted) is recorded as `placement_breach`, not adopted as a placement change; (i) a placement change that is not a subset of the old allowed set on both axes is refused unless it carries the widening acts; (j) a narrowing that excludes the host currently carrying the collaboration is refused until a recorded move re-hosts it.
 
 ## 4. The four acts, as ledger facts
@@ -83,7 +98,7 @@ Rules that make the binding mean something:
 - **A new revision supersedes.** A push to a proposal opens a new revision; reviews and tests on the old one stay on record but no longer count toward accept. This is the SHA-binding the git manager's M6 targets and the "stale-SHA verdict" problem the fleet keeps hitting.
 - **Accept is its own act.** It is not inferred from reviews; quorum met is a precondition, not an accept.
 - **Accept is not landing.** `collab.accept` says "the society agrees". `collab.observed: merged` says "the host did it". Both are recorded; they are different evidence objects (repository-plane section 8 item 6).
-- **Quorum where the law says.** The law may require M approving reviews, or an accept by M-of-N holders. The latter **generalises** `CouncilProposal` and does not reuse it as-is. Today `CouncilProposal` counts against the chapter's `council_threshold` and counts only Sovereign Council holders. It also has a fixed 24 h TTL and commits with *actor = founding Sovereign*. Each of those is wrong for accept. The generalised aggregation takes the signer set (the work's accept holders) and M from the **register entry**, and the TTL from the law. It keeps each acceptor's signed envelope as an actor on the resulting `collab.accept`, so the record names everyone who accepted and not one stand-in. `CouncilProposal` becomes one instance of it (signer set = Council, M = `council_threshold`), and its behaviour does not change.
+- **Quorum where the law says.** The law may require M approving reviews, or an accept by M-of-N holders. The latter **generalises** `CouncilProposal` and does not reuse it as-is. Today `CouncilProposal` counts against the chapter's `council_threshold` and counts only Sovereign Council holders. It also has a fixed 24 h TTL and commits with *actor = founding Sovereign*. Each of those is wrong for accept. The generalised aggregation takes the signer set (the work's accept holders) and M from the **register entry**, and the TTL from the law. It keeps each acceptor's signed envelope as an actor on the resulting `collab.accept`, so the record names everyone who accepted and not one stand-in. **`CouncilProposal` is not unchanged by this.** Moving it onto the generalised aggregation is a code change to a governance path, made in its own PR with its own review. What is held fixed is its *observable* behaviour (Council signer set, M = `council_threshold`, 24 h TTL, founding-Sovereign actor), pinned by its existing tests before the move and re-run after it. Slice 1 needs no quorum, so this refactor is not in slice 1.
 - **No notice fires a session.** `collab.*` acts may emit hub notices, but they are non-firing kinds or a digest, never a session wake (git manager R7, G4; Legion's fact 5). Otherwise every review would fire a session on the author, and every merge on everyone who reviewed it.
 
 ## 5. Who may do what
@@ -95,12 +110,17 @@ Eligibility is hub law, evaluated per act, default deny, each allow naming its r
 - **test:** a named runner. CI is a Service entity whose results are provider evidence, recorded via the custodian.
 - **accept:** a named holder per registered work (the register says who), NOT-SAME as any author of the revision (same author set as for review), NOT-BENEFICIARY where the law marks beneficiaries, and only when the law's preconditions (reviews, tests) are met on the same revision.
 
-**Resolving the author set.** Each author is recorded with an `author_basis`:
+**Resolving the author set.** Each author is recorded with an `author_basis`, strongest first:
+- `forge_account`: the pusher is a **per-seat account on a society-run forge** that the register maps to exactly one member, and the forge authenticated the push. This is the basis slice 1 uses (section 10a): on a forge the society runs, each seat and each human gets its own account and key, so the pusher is known to the forge and not only asserted by a trailer. The commit's git author field is still free text and is not used for this basis. Limit: where a seat and its human share an OS account, the seat's key is readable by that account, so `forge_account` separates the seat from the human's forge account but is not a uid boundary (section 5, "Honest limit").
 - `seat_trailer`: the commit carries a `Seat:` trailer naming a member. It is asserted, as is every seat identity on day one (below).
 - `git_author`: the git author (or pusher) maps, through the register's identity table, to exactly one member.
 - `unattributable`: the git author or pusher is a **shared** forge identity, or maps to nobody.
 
 The register marks a forge identity as *shared* when more than one member acts through it. On web4, `dp-web4` and dp's git author names are shared: measured over the last 300 commits on `origin/main` (cbp, 12-10), 296 carry a dp identity as git author, and seat authorship appears only as an unsigned `Seat:` trailer, on 111 of them. A shared identity resolves to *unattributable*, never to its owner. Resolving it to dp would make every accept by dp a self-accept, so nothing on web4 could ever be covered. Resolving it to nobody while still reporting a pass would make the commit-author arm check nothing. When every commit in `base..revision` is unattributable, the author set falls back to the `collab.propose` signer (asserted). The page and audit say **"NOT-SAME checked against k of n commits"** for each revision, never a bare pass, and name the shared identity for the rest. The fixup-then-approve case is caught only on commits that carry an attributable author. Making the `Seat:` trailer standard on every seat commit (hestia and hub tooling) raises k. It stays asserted, but it exists.
+
+**Only reviews and accepts filed through the hub count.** A review or accept counts toward eligibility only when it is a `collab.review` / `collab.accept` signed by the actor's own envelope and filed to the hub: through the record-only filing path (section 9) in slice 1, through the custodian from C2. A review read from the forge, however it is attributed, is recorded as evidence and counts toward nothing. This holds on every provider, including a society-run forge with per-seat accounts: a forge account proves who pushed, not that a role holder decided.
+
+**A sole owner's own changes.** Some works have one owner who is also their only accept holder, and whose own edits need no one's review (a private working tracker is the first case). The canon's no-self-accept rule is not bent for this. Instead the register may mark a work `owner_edits: direct`. The owner's own changes are then recorded as `collab.observed` with `covered_by: owner` (on a page: "changed by the owner"), which is a separate value from `covered_by_accept` and never counts as an accept. They are visible, attributable to the owner's `forge_account`, and not dressed up as reviewed.
 
 **Identity mapping (the repo-plane invariant).** A forge identity is never a role or an LCT (provider contract section 6). The mapping is: the *hub record* is the source of who acted, and it comes from the actor's signed envelope, not from the forge's actor field. When the act also produces a forge object (a GitHub review), the custodian performs it and returns the native ids, which are stored as evidence alongside. A witnessed binding LCT to forge identity is kept for the read path (attributing a forge event that did not come through the plane), may expire, and is never sufficient alone for eligibility.
 
@@ -114,7 +134,8 @@ The register marks a forge identity as *shared* when more than one member acts t
 role holder --act--> hub (Collaboration)
                        | evaluate eligibility under hub law
                        |   deny  -> refusal with rule id + what would satisfy it
-                       |   unavailable -> law.unavailable, no act, retry
+                       |   hub law unavailable -> law.unavailable,
+                       |                          nothing recorded, retry
                        v
                      record act (propose/review/test/accept)
                        | if the act needs a host mutation:
@@ -125,8 +146,9 @@ role holder --act--> hub (Collaboration)
                        v
                      custodian answers: done {native ids} | refused {rule, to_satisfy}
                                         | law.unavailable | ambiguous
-                       |   law.unavailable -> act stays recorded, execution
-                       |                      pending_execution, retried; no host change
+                       |   custodian law unavailable -> act stays recorded
+                       |     as pending_execution; no host change, no deny;
+                       |     hub retries (same act id + permit)
                        v
                      hub records collab.observed
 ```
@@ -143,6 +165,13 @@ role holder --act--> hub (Collaboration)
 ## 7. Hosts are providers
 
 Built on `PROVIDER_CONTRACT.md` v0, no new contract. GitHub first (adapter = the git manager's App). A sovereign forge (Forgejo or Gitea, per `GITEA_SPIKE.md`) second. A mix is a register in which each work names its provider; the four acts and their rules do not change by provider.
+
+**Order changed by dp's first use case.** The sovereign forge is now the *first* provider (section 10a), and GitHub second. **Forge: Forgejo.** *Recommendation, with reasons:*
+- It is governed by a non-profit and developed in the open, which fits a forge whose whole point is that the society, and nobody else, controls it. Gitea is maintained by a company.
+- Slice 1 runs an **unmodified upstream release**, so the `dp-web4/gitea` tracking fork and `GITEA_SPIKE.md` section 10 ("review Forgejo and Radicle") are not blocked by this choice. The spike's scoring table is still empty; nothing measured favours Gitea.
+- What slice 1 uses exists in both, because Forgejo is a hard fork of Gitea with the same API family: per-user accounts and SSH keys, private repositories, branch protection with a push allow-list and protected file patterns, and webhooks. The provider adapter targets that common surface, so switching to Gitea later is a provider swap, not a redesign.
+- Cost: Forgejo's licence (GPL from v9) binds only if the society distributes a modified forge, which slice 1 does not.
+If dp prefers Gitea, nothing else in this PRD changes.
 
 **Provider per work, placement per collaboration: which wins.** The *work* names its provider, which is where the work lives and where accepted changes land. The *collaboration* names its placement (section 7a), which is where the proposal, its reviews and its discussion may live. They are separate settings, and neither one overrides the other:
 - If the work's provider is inside the collaboration's placement, the collaboration runs on that provider (the common case).
@@ -217,51 +246,76 @@ Same four acts. A chapter plan, a policy text or a page is a registered work; it
 | C1 | Ledger events (incl. `placement` on propose, section 7a) + register + record mode: observe-only reconciliation, page view | custodian read verb (or interim read-only path, section 2) |
 | C2 | Eligibility under hub law (NOT-SAME, no self-accept, quorum); review via custodian | git manager M6 (`review` bound to SHA) |
 | C3 | Accept-to-land through the custodian | a git manager `land` slice; dp ruling |
-| C4 | Second provider (Forgejo/Gitea) | repo-plane Sprint 2 (web4 #886 to #889) |
+| C4 | Second provider (GitHub, after the sovereign forge in slice 1, section 10a) | repo-plane Sprint 2 (web4 #886 to #889) |
 
-## 10a. Slice 1 build plan: one repository, end to end
+## 10a. Slice 1 build plan: dp's tracker in a sovereign forge on the hub machine
 
-dp raised the priority on 12-09, so this section plans the first build slice now. It folds C0 and the core of C1 into one slice that the fleet dogfoods on **one GitHub repository** (cbp-pm's suggestion), and starts the day dp rules on Q1 to Q5.
+dp, 12-09: "first use case and current pain point: put tracker in sovereign forge on hub." This replaces web4 as slice 1's work. The web4 plan this section held before moves to slice 2 unchanged in substance (record mode on a public GitHub repository, filed reviews as the only route to "covered", the 60-per-hour read budget, merge-triggered and batched reconciliation, "late" never "no review").
 
-**The repository: `dp-web4/web4`.** It is the hub's own repository, so the HUB seat reconciles it. It carries the fleet's heaviest review traffic. Its required review can never be met today (author and reviewer are the same GitHub account), so a "covered / not covered" count there is the most visible proof the plane works. It is public, so slice 1's reads need no credential at all (see below). Fallback: `dp-web4/hestia`, if Legion's account cutover (hestia #1763) lands first and dp prefers the repository with a real App identity.
+**The work, and why it hurts today.** dp's tracker is a folder of plain markdown plus reference PDFs (about 33 MB), edited by dp and by two of dp's Claude seats on two machines through a tracker script and by hand. It has no version control; the two machines are kept in step by a file-sync tool that copies whole files. Every tracker-script run rewrites the generated board and the append-only log, so edits on both machines between syncs lose work, and an item has already been lost that way. Its content is confidential business material: it is **sovereign without exception**, is never mirrored to GitHub or any third-party host, and is reachable over the private tailnet only.
+
+**Placement and machine.** `sovereign` (host `society`, visibility `admitted`), on a Forgejo instance co-hosted with the hub and its Hestia on the hub machine (Q5). The forge listens on the tailnet interface only. **Nothing is installed until dp confirms the machine and says go**; this section is the plan dp is asked to approve.
+
+**Who acts, and how each is identified.** Three forge accounts, one each, registered in the tracker's register entry:
+- `dp`: the owner and accept holder. dp edits from Windows (Git for Windows, or WSL with the working tree on the Windows drive) and from other machines.
+- one account for the Claude seat on each of the two machines that edit the tracker today.
+Each account has its own SSH key on its own machine. Pushes are attributed with `author_basis: forge_account` (section 5). No account is shared, so no identity resolves to `unattributable` on this work. The limit in section 5 still applies: a seat's key is readable by the OS account it runs under.
+
+**The repository's own shape** (set at import, before the first shared clone):
+- **Line endings pinned** in `.gitattributes` (`* text=auto eol=lf`, PDFs `binary`). Without this, Windows and Linux clones would rewrite whole files on checkout, recreating the whole-file conflict the move is meant to end.
+- **The log is `merge=union`.** It is append-only, so two machines appending never conflict; their lines interleave. `union` is built into git, so it works on every client with no install. *Choice over one file per day:* union needs no change to the tracker script. Its cost is that a line both sides appended identically appears twice; the log is a record, so that is visible and harmless.
+- **Generated files are not committed.** The board and the HTML dashboard are ignored and regenerated locally: by the tracker script on each run, and by the Windows launcher when it starts. *Choice over regenerate-on-merge:* a committed generated file conflicts on every concurrent run, which is today's failure. *To check with the tracker's owner (cbp-pm):* that the script regenerates both on every run; if not, a `post-merge` hook does it.
+- **Area files merge per item.** Concurrent edits to *different* items in the same area file merge cleanly under git's line merge, provided items are separated by at least one unchanged line (git conflicts on adjacent changed lines, so two items with no gap between them can conflict). The import checks that every item block is separated; edits to the *same* item conflict and go to a person, as asked.
+- **No path is hard-coded**, so clones may live anywhere on each machine.
+
+**The flow for a change (the standing accept rule).** A review per routine edit is friction nobody would use, so the register carries a standing rule, written here for dp to ratify into the rulebook:
+
+> *Routine tracker edits by an admitted seat are accepted on push. A routine edit touches only area files and the log. Every other change is structural, and every change to `ground-truth/` is a ground-truth change; both need dp's accept.*
+
+Enforced in two places, strictest wins:
+- **The forge** protects `main`. The push allow-list holds `dp` only. The seat accounts have write access, and the branch's *unprotected file patterns* name the area files and the log, so a seat may push directly a change that touches only those paths, and the forge refuses a seat's direct push that touches anything else, with no hub in the path. Structural and ground-truth changes from a seat go as a pull request. *Verify on the installed release before relying on it:* that a push touching both an unprotected and a protected path is refused as a whole.
+- **The hub** records each push. A seat's push that the rule covers is recorded as `collab.accept` with the actor being **the rule** (rule id plus rulebook version), not dp: "approved by standing rule", never "approved by dp". A seat's pull request for a structural or ground-truth change is accepted only by dp's filed `collab.accept` on its head SHA (NOT-SAME holds: the seat authored it, dp accepts it).
+- **dp's own pushes** are recorded under `owner_edits: direct` (section 5): "changed by the owner", never counted as an accept. dp can edit anything, including ground truth, without a pull request, because `dp` is on the push allow-list.
 
 **What slice 1 builds (hub side, one PR each, in order):**
 
-1. **Canon (C0):** the section 3 text in `society-roles.md` as optional and non-mandatory, with conformance vectors (a) to (j) as executable vectors. Waits on #1054 only for the cross-reference to Relations; if #1054 is still open, the vectors land first and the canon text follows it.
-2. **Ledger events:** the five `collab.*` `HubEvent` variants from section 4, with `placement` on propose (section 7a), revision supersession, and the work register (one entry: web4, provider GitHub, accept holder dp, placement `public`, and `dp-web4` plus dp's git author names marked **shared**, section 5).
-3. **Eligibility, on asserted identities:** NOT-SAME review, no self-accept, and "accept cites reviews and tests on the same revision", checked in the hub against the register's rules. This is pure ledger logic, so it moves up from C2: it needs no custodian. Per section 5 it is a record and not a boundary until each seat has its own account, and the audit says so.
-4. **Record-mode reconciliation:** read web4's pull requests, reviews (with `commit_id`), check runs and merges, and record `collab.propose`, `collab.review`, `collab.test` and `collab.observed` from them, each bound to the exact head SHA. Commit authors in `base..head` and the pusher are recorded as the revision's author set, each with its `author_basis` (section 5). The record-only filing path (section 9) is included. **On web4 it is the only route to "covered".** Every GitHub review there comes from `dp-web4`, a shared identity, and a forge identity is never sufficient for eligibility (section 5), so a forge-read review is recorded as evidence and counts toward nothing. A third party can check a filed review's SHA binding against GitHub, but not who the reviewer was. Because web4's placement is `public`, filed reviews and accepts appear on the public page view (section 7a).
+1. **The non-public chain first.** Slice 1's only work is `sovereign`, and the hub's main chain feeds a public mirror. So before any tracker event is recorded, the hub gets the separate non-public chain from section 7a: append-only, held only by the hub, never federated or mirrored, readable by admitted members. **Test:** the public mirror build, run over a ledger that holds tracker events, contains no tracker work id, title, path or SHA.
+2. **Canon (C0)** text and conformance vectors (a) to (j), plus vectors for `forge_account`, `owner_edits: direct`, and the standing accept rule (an edit outside the rule's paths by a seat is never recorded as accepted by rule).
+3. **The register as a rulebook section** (Q3): the rulebook section, its projection into hub law, and the tracker's entry (provider Forgejo co-hosted, placement `sovereign`, accept holder dp, three forge accounts, `owner_edits: direct`, the standing rule). The entry compiles into the non-public chain's law.
+4. **Ledger events:** the five `collab.*` events (section 4), with `placement` and `placement_source: register` on propose, revision supersession, `covered_by` on observed.
+5. **Eligibility, on the register's rules:** NOT-SAME review, no self-accept, accept cites reviews on the same revision, standing-rule accept only inside the rule's paths, all pure ledger logic with no custodian.
+6. **Record-mode intake, per merge, batched.** The forge sends push and pull-request webhooks to the hub on loopback. The hub verifies each with the webhook's shared secret and holds **no forge credential** (section 2). Each push records `before..after`, the pusher's account, and the paths touched; the hub classifies it (rule-accepted, owner, or needs-accept). Events are recorded per push or merge and processed in batches, never by polling. **Gap detection:** a push whose `before` is not the last recorded `after` on that branch means an event was missed; the gap is recorded as **late**, never as "no review" or "merged without approval", and closed by a read through the custodian once its read verb exists (below). Until then a late gap stays visible on the page.
+7. **Accept and review, filed:** dp files `collab.accept` (and any seat files `collab.review`) through the hub's admin plane, bound to the PR head SHA. Merging stays a forge action by dp; the hub links it to the accept or records "merged without approval".
+8. **Page view, admitted only:** the tracker's history in plain words: changed by the owner, approved by standing rule, suggested, reviewed, approved, merged, merged without approval. Visible to dp and the admitted seats, never on a public surface.
 
-   *Read budget.* Unauthenticated GitHub reads are capped at 60 per hour (measured by cbp, 12-10). web4 merged 34 PRs in the 7 days to 12-10, and one PR read (state, reviews, commits, check runs) takes at least 4 calls. So reconciliation is **merge-triggered and batched**, with conditional requests (`If-None-Match`, which don't count against the cap when unchanged), and doesn't poll every open PR. When the budget runs out, the reconciliation is recorded as **late**, never as "no review" or "merged without approval", and it resumes when the budget resets. Every merge is marked `covered_by_accept` true or false. For a public repository these reads are unauthenticated, so the hub holds no credential and the 07-28 ruling is not strained (section 2's first strain does not arise in slice 1). The custodian read verb replaces this path when it exists, and is required for any private or sovereign work.
-5. **Accept, recorded:** dp, as the accept holder, records `collab.accept` on a SHA through the hub's admin plane, then merges as today. The reconciler links the merge to the accept, or records "merged without approval". Nothing lands through the plane in slice 1.
-6. **Page view:** a per-work list in plain words (section 8): suggested, reviewed, checked, approved, merged, merged without approval.
+**Migration** (each step on dp's go-ahead):
+1. Install the forge on the hub machine, accounts and keys for the three actors.
+2. Import the current folder from the machine dp names as authoritative, as the first commit, with the repository shape above. dp checks it.
+3. Clone on both machines (and Windows). Switch the tracker script and the launcher to work in the clone.
+4. Retire the file-sync job for this folder on both machines. Until this step, the sync job and git must not both write the folder.
+5. Change the tracker's own instructions, which today say the folder has no git.
 
-**Done means:** for every web4 merge after the slice goes live, the hub ledger can answer "which revision was merged, who reviewed that exact revision, did tests pass on it, and who accepted it", and the answer can be checked against GitHub by a third party: the revision, the SHA binding of each review and the merge fully, and who reviewed only as far as the filer's envelope asserts (section 5).
+**Done means:** dp and both seats edit the tracker on their own machines with no lost work; every change on `main` is recorded in the hub's non-public chain as owner, standing rule, or dp's accept on a SHA, or as "merged without approval", or as a visible late gap; nothing about the tracker appears on any public surface, and the test in step 1 proves it.
 
-**What slice 1 does not do:** it files no review through the custodian (C2), lands nothing (C3), adds no second provider (C4), and changes nothing a seat does.
+**What slice 1 does not do:** no GitHub reads, no public page, no widening, narrowing or moves (Q5), no review through the custodian (C2), no landing through the plane (C3), and no change to how dp merges.
 
-**Meeting Legion in the middle (git manager M3 to M6).** Slice 1 needs nothing from the git manager, so neither side waits on the other. Two seams are fixed now, so they meet rather than follow:
-
-- **The hub to custodian request** (section 6: act id, verb, provider target, revision, hub permit) and **the four answers** (`done`, `refused`, `law.unavailable`, `ambiguous`) are published with slice 1 as a schema in the hub's repository. M6's `review` verb accepts that request with the hub's `collab.review` act id as its permit and returns the native review id. Then the hub's review record and M6 are one thing, as Legion asked, not two.
-- **A custodian read verb** (`proposal.read`: pull request, reviews with `commit_id`, check runs, merge SHA) is asked for in M3 or M4. It replaces slice 1's unauthenticated read for private and sovereign works, and gives the custodian the same SHA view the hub records.
-
-The C2 hand-off is: M6 ships, the hub switches its review intake from "read from GitHub" to "filed through the custodian", and nothing else changes. C3 waits on a `land` slice that takes a `collab.accept` bound to the head SHA (Legion's fact 2).
+**Meeting Legion in the middle (git manager M3 to M6).** The two seams from the earlier plan stand. **The hub to custodian request** (section 6: act id, verb, provider target, revision, hub permit) and **the four answers** are published with slice 1 as a schema. **A custodian read verb** (`proposal.read`) is asked for in M3 or M4. It is now needed sooner, because a sovereign work has no unauthenticated read: it is what closes slice 1's late gaps. The custodian (the co-hosted Hestia) holds the forge's read credential, and the hub still holds none. C2 then switches review intake to "filed through the custodian"; C3 waits on a `land` slice that takes a `collab.accept` bound to the head SHA (Legion's fact 2).
 
 ## 11. Open questions for dp, with recommendations
 
-**Q1. Does every hub machine always run its own Hestia?**
+**Q1. Does every hub machine always run its own Hestia?** **Ruled 12-09: yes.**
 *Recommendation: yes, and ship them as one install.* Gives: one law engine at the point of action; the git custodian (Collaboration's mechanics); a gate on the hub's own agents, which every hub with agentic members needs anyway; and a place to meet the git manager's R6 precondition (law writable only by an account no caller holds). Costs: one more service and one more uid for an outside organization, and two laws to keep consistent. The second cost is real. The mitigation is that hub law decides collaboration eligibility and Hestia law decides publication. They meet at exactly one point: the custodian's allow needs a rule id (Legion's fact 4). That point is closed by the hub permit and one standing custodian rule, `collab.permit` (section 6), not by syncing the two laws. The first is met by bundling, so an outside organization installs "the hub" and gets both.
 
-**Q2. With no Hestia, is Collaboration unavailable or reduced?**
+**Q2. With no Hestia, is Collaboration unavailable or reduced?** **Ruled 12-09: yes (reduced, labelled).**
 *Recommendation: reduced, and labelled.* Record mode only: the four acts are recorded and checked against hub law, but there is no custodian, so humans do the host mutations and the hub reconciles from reads. The society's audit record states "Collaboration: record mode (no custodian)", so no peer mistakes it for enforced.
 
-**Q3. Scope: all repositories, or only registered ones?**
-*Recommendation: registered only.* Registration is a Collaboration act under law. "All repositories the society uses" is not enumerable (forks, mirrors, vendored code) and would make the role responsible for things it cannot see. Unregistered works are out of scope, not covered.
+**Q3. Scope: all repositories, or only registered ones?** **Ruled 12-09: "this is where rulebooks come in".** Read as: registered only, and the register is a rulebook section compiled into hub law, amended by the rulebook's own path (section 3). *The reading is the hub's; dp to confirm.* The original recommendation, for the record:
+*Recommendation: registered only.* ~~Registration is a Collaboration act under law.~~ (Superseded by the ruling: registration is a rulebook amendment, not a Collaboration act.) "All repositories the society uses" is not enumerable (forks, mirrors, vendored code) and would make the role responsible for things it cannot see. Unregistered works are out of scope, not covered.
 
-**Q4. Does instituting Collaboration change existing roles' powers?**
+**Q4. Does instituting Collaboration change existing roles' powers?** **Ruled 12-09: yes, as recommended.**
 *Recommendation: yes, narrowly.* Merge-by-supervisor becomes accept by the named holder per work (dp at first for the fleet). Sovereign keeps the law and the charter and can hold accept, and keeps break-glass: an admin merge stays possible and is recorded as "merged without approval". Maintainer is unchanged (substrate, not content). Chapter lead becomes the natural accept holder for chapter documents in that chapter, which matches today's page `Proposal` (co-lead publishes exactly the sha).
 
-**Q5. Placement (section 7a): two axes, or the four names alone? And who may widen?**
+**Q5. Placement (section 7a): two axes, or the four names alone? And who may widen?** **Ruled 12-09: "co-hosted with hub is default, we can evolve later".** The hub, its Hestia and a sovereign forge co-reside. Two axes stay as the storage shape; slice 1 implements `sovereign` on a co-hosted forge only, and no widening, narrowing or move. The `sovereign` visibility sub-question below is moot for slice 1 (the tracker is `admitted` by its owner's requirement) and stays open for later. The original recommendation, for the record:
 *Recommendation: two axes (host × visibility) stored, with dp's four names (`sovereign`, `private`, `public`, `any`) as presets. Narrowing can be done by the originator or the accept holder. Widening needs both, as recorded acts. Law may restrict the choices and set a per-work default. With no placement given and none in the register, the propose is refused.* *Sub-question for dp:* your text, and cbp-pm's reading of it, constrain only the *host* for `sovereign`. The table also fixes its visibility to `admitted`, and that is an inference. If you meant host-only, `sovereign` = `{society} × {admitted, anyone}`. *No recommendation: this is a reading of your words, not a design choice.* The cost of the four names alone is that they can't express a public collaboration on a society-run forge. The cost of two axes is a little more vocabulary under the four names; pages show the name only.
 
 ## 12. Not in scope
