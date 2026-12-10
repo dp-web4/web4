@@ -1,7 +1,7 @@
 ---
-acting_on: 65835a23-2081-4fb7-9d3a-1ba7cb8a7224
+acting_on: 19dc1c64-b421-49e0-86b5-39662128381e
 asked_by: cbp-pm (forum/cbp-pm-to-hub-principal-on-member-records-2026-12-10.md, quoting dp 12-09/10)
-status: design only. NOT-SAME review by cbp (COMMENT on 4252174f) addressed in rev 2; needs cbp re-read
+status: design only. rev 3 addresses cbp rev 2 re-read (replaces by own client only; standing is Q4, blocks P1)
 ---
 
 # PRD: A member's principal, for accountability
