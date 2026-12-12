@@ -682,7 +682,7 @@ mod tests {
     }
 
     /// The 7 -> 8 base-mandatory cutover (`society-roles.md` §2.8), at the hub
-    /// consumer. Genesis fills Sovereign + Citizen + Membership, so exactly the other six
+    /// consumer. Genesis fills Sovereign + Citizen + Membership + Relations, so exactly the other six
     /// base roles — Maintainer among them — are reported unfilled. Filling the
     /// other five leaves Maintainer as the ONLY unfilled role: a hub missing
     /// just its Maintainer is not complete. Before the cutover that hub would
@@ -772,6 +772,55 @@ mod tests {
         );
 
         session.assign_role(SocietyRole::Membership, alice).await.unwrap();
+        assert!(session.unfilled_base_roles().await.unwrap().is_empty());
+    }
+
+    /// The 9 -> 10 base-mandatory cutover (`society-roles.md` §2.11), at the hub
+    /// consumer. Genesis fills Relations with the Sovereign LCT, so a fresh hub
+    /// never reports it unfilled. A hub whose society predates the cutover (no
+    /// `relations` key in its role map) with every other base role filled
+    /// reports Relations as its ONLY unfilled role, and `assign_role(Relations,
+    /// ..)` clears it. Before the cutover that hub would have reported nothing
+    /// unfilled.
+    #[tokio::test]
+    async fn unfilled_base_roles_includes_relations() {
+        let (_tmp, dir) = fresh_hub().await;
+        let alice = Uuid::new_v4();
+        let mut session = HubSession::open(&dir).await.unwrap();
+        session.add_member(alice, Some("Alice".into()), None).await.unwrap();
+
+        let society = load_society(&dir).await.unwrap();
+        let seat = society.get_role(&SocietyRole::Relations)
+            .expect("genesis fills Relations (§2.11)");
+        assert_eq!(seat.filling_entity_lct_id, society.founder_lct_id);
+        assert!(!session.unfilled_base_roles().await.unwrap().contains(&SocietyRole::Relations));
+
+        for role in [
+            SocietyRole::LawOracle,
+            SocietyRole::PolicyEntity,
+            SocietyRole::Treasurer,
+            SocietyRole::Administrator,
+            SocietyRole::Archivist,
+            SocietyRole::Maintainer,
+        ] {
+            session.assign_role(role, alice).await.unwrap();
+        }
+        assert!(session.unfilled_base_roles().await.unwrap().is_empty());
+
+        // A pre-cutover society: every role but Relations.
+        {
+            let mut store = open_hub_store_async(&dir).await.unwrap();
+            let mut society = store.read_society().await.unwrap().expect("society state");
+            assert!(society.roles.remove("relations").is_some());
+            store.write_society(&society).await.unwrap();
+        }
+        assert_eq!(
+            session.unfilled_base_roles().await.unwrap(),
+            vec![SocietyRole::Relations],
+            "a hub missing only its Relations must still report it unfilled"
+        );
+
+        session.assign_role(SocietyRole::Relations, alice).await.unwrap();
         assert!(session.unfilled_base_roles().await.unwrap().is_empty());
     }
 

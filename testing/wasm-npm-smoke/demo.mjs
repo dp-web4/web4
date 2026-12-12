@@ -89,9 +89,9 @@ console.log(`  recharge(rate=0.3, max=2.0x): ${recharged.toFixed(2)} ATP regener
 
 // ---------------------------------------------------------------------------
 // 7. Society + roles. Entities aren't just floating reputation scores —
-//    they hold roles inside a society. The 9 base-mandatory roles
+//    they hold roles inside a society. The 10 base-mandatory roles
 //    (Sovereign, Law Oracle, Policy-Entity, Treasurer, Administrator,
-//    Archivist, Citizen, Maintainer, Membership) are the same regardless of which society you
+//    Archivist, Citizen, Maintainer, Membership, Relations) are the same regardless of which society you
 //    bootstrap — the structural taxonomy is part of the Web4 spec.
 // ---------------------------------------------------------------------------
 console.log('\nBootstrap a small society. Inspect the base-mandatory roles.');

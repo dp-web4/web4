@@ -13,6 +13,21 @@ The Web4 package family currently consists of:
 
 ### web4-core (next release after 0.4.0)
 
+- **BREAKING (public vocabulary): `SocietyRole::Relations` — base-mandatory roles go from 9 to 10**
+  (`society-roles.md` §2.11, dp's ruling of 2026-12-09). New wire value `"relations"`;
+  `is_base_mandatory()` and `base_mandatory()` include it (10 roles, spec order, Relations last).
+  Relations takes the outside half of what §2.10 Membership held: requests from other societies and
+  outside entities to establish a relationship (accept, refuse, revoke), conducting those
+  relationships, and proposing what outsiders can reach. It cannot commit the society (joining or
+  federating with another society, resource obligations, terms that change law): those need the
+  Sovereign or the act the law names. Membership narrows to admission, the roster, removals and
+  members' questions; its description no longer mentions outside relationships. A society missing
+  only Relations fails `validate_minimum_viable()` and `go_operational()`; `Society::bootstrap`
+  fills it with the founder. Exhaustive matches on `SocietyRole` need a new arm. Same landing unit:
+  Python SDK (`SocietyRole.RELATIONS`), conformance vectors (`society-roles.json` 0.4.0: soc-001 /
+  role-001 → 10, new mvs-005), WASM binding source (`"relations"`, `baseMandatory()` → 10) and the
+  hub. **The committed `web4-trust-core/pkg/` is NOT rebuilt in this change** (no wasm toolchain on
+  the authoring machine): it still returns 9 until the next wasm build.
 - **BREAKING (public vocabulary): `SocietyRole::Membership` — base-mandatory roles go from 8 to 9**
   (`society-roles.md` §2.10). New wire value `"membership"`; `is_base_mandatory()` and
   `base_mandatory()` include it (9 roles, spec order, Membership last). Membership is the
@@ -29,6 +44,11 @@ The Web4 package family currently consists of:
 
 ### hub
 
+- **`hub init` fills Relations at genesis.** `FOUNDER_ROLES_AT_GENESIS` is now Sovereign + Citizen +
+  Membership + Relations, all with the Sovereign LCT. `unfilled_base_roles()` reports Relations for a
+  hub whose society predates this change; `hub assign-role <dir> relations <lct>` fills it (CLI
+  `parse_role`, admin role form + JS canonical-name list, and law `KNOWN_ROLES` accept `relations`).
+  `hub/docs/ROLES.md` moves outside relationships from Membership to Relations.
 - **`hub init` fills Membership at genesis.** `FOUNDER_ROLES_AT_GENESIS` is now Sovereign + Citizen +
   Membership, all with the Sovereign LCT (`Charter::found` names no other filler); the other six base
   roles still start unfilled. `unfilled_base_roles()` reports Membership for a hub whose society
