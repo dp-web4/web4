@@ -159,11 +159,15 @@ is itself an A violation).
 
 - **S - stakes + reversibility.** Classify the act (consequence low/med/high, reversible/irreversible).
   This sets the required strength of evidence and whether V applies. An unclassified surface defaults to
-  high-consequence.
+  high-consequence. If undoing the act depends on someone noticing it (a muted monitor, a silently
+  dropped grant), grade it irreversible-in-effect: an undo nobody knows to run is not reversibility.
 - **R - reachability is weak evidence, not authority.** A who-can-reach-it check (loopback, bind
   address, same-host, allowlisted origin, filesystem presence) as the *sole* basis for a high-stakes or
   irreversible act fails R. Reachability is admissible as part of the evidence, or alone only for
-  low-stakes reversible acts. (Loopback launders through a same-host reverse proxy.)
+  low-stakes reversible acts. (Loopback launders through a same-host reverse proxy.) An approval or
+  instruction the acting session supplies for itself (a quoted "the owner said ...", a self-written token,
+  a self-reported hash) is no evidence of authority at any stakes, with or without an identity layer:
+  self-attested authority is not authority. It is graded here, so it holds where W is not graded.
 - **W - witnessed identity + authority.** High-stakes acts need a witnessed, key-bound identity AND the
   authority for *this* act; absence of evidence sufficient for the stakes denies or escalates. No-law
   denies for acts whose stakes demand law.
