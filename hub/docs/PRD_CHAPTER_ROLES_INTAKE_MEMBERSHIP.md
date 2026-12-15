@@ -8,6 +8,8 @@ from S1 (§9), human confirmation for an AI holder (§6), and two new questions 
 Revised again that day for cbp's review at `075a4981`: the confirmation is checked at acceptance too, and
 naming a lead is the person's own act (§3a); ending an AI co-lead's seat (§3, Q8); an AI co-lead can't
 undo its own human-backup condition (§6).
+And for cbp's review at `3103ea98`: ending one's own lead seat is the person's own act (§3a), and how a
+chapter gets its first lead after S1, and what the operator's path writes (§9, §2.3).
 **Depends on:** web4#1054 (Relations, spec §2.11, the tenth base-mandatory role), open at the time of
 this revision. S1–S3 don't need it. S4 and S6 do.
 **Owner:** dp
@@ -107,9 +109,9 @@ rotation, and `RoleRetired`. The chapter's *holders* are recorded by a chapter e
 ChapterRoleHeld {
     role_lct_id,
     holders: Holders,            // the whole holding after this act, not a delta
-    by: PartyRef,                // the acting party, never the Sovereign
+    by: PartyRef | Sovereign,    // the acting party; Sovereign only for the operator's act or the migration (§9)
     basis: HoldBasis,            // Accepted { offer } | HandedBack | Removed { reason_digest }
-                                 // | TermEnded | Migrated
+                                 // | TermEnded | Migrated | SetBySovereign (§9)
     prior_index: Option<u64>,    // what this replaces, so history reads without a replay
 }
 
@@ -235,7 +237,7 @@ leads (§3), and some of those can be Contacts.
 
 One mechanism for every role, from event organizer to co-lead. Each step is a witnessed act on
 the role entity, recorded with the acting party and the evidence the hub checked (their holding,
-or their authority to assign), never the Sovereign.
+or their authority to assign). It is recorded as the Sovereign's only when the operator did it, the migration included (§9).
 
 | Act | Who | Event | Effect |
 |---|---|---|---|
@@ -295,6 +297,9 @@ or their authority to assign), never the Sovereign.
     then. If one is, the acceptance is refused until such a lead confirms the offer, recorded as
     `RoleOfferConfirmed { offer, confirmed_by, confirmed_via }`. `lapses_at` doesn't move. So a sole lead
     who offers seats to X and Y names only the first to accept alone; the other needs the new lead.
+    This event doesn't go through `act_proposals`, so `check()` needs its own rules for it: the confirmer is a
+    human lead, not the offerer (compared through `canonical()`), on their own evidence, and the offer is still
+    open. It won't show in `waiting_view` either, so the page has to show the new lead that it's waiting.
   - `RoleOffered` carries `proposal_id`, `confirmed_by` and `confirmed_via`, all empty on a sole lead's
     offer. It needs its own arm in `second_hand_of`, `confirmed_via_of` and `with_second_hand`
     (`hub-lib/src/chapter.rs`). Each has a catch-all, so leaving it out compiles, drops the confirmer and
@@ -315,6 +320,11 @@ or their authority to assign), never the Sovereign.
   person's acceptance of a Chapter-lead seat. With two human leads an assistant may still *propose* the
   offer, because a person confirms it. The Sovereign's own escalation path (Q1) is a separate act, recorded
   as the Sovereign's.
+  - **Ending one's own Chapter-lead seat is the person's own act too, however many leads there are (cbp
+    review at `3103ea98`, item 1):** a hand-back, leaving the chapter, or an offer with `OffererExits`. An
+    assistant may propose only an offer that leaves its person's seat as it is. Otherwise the other lead's
+    confirmation would end a seat whose holder never acted.
+  - So is a human lead ending an AI co-lead's seat (§3; Q8, open).
 - **The last standing lead exits through a successor.** A lead may hand back while another standing
   lead remains (the remaining lead covers). The **last** one exits only by offering Chapter lead to
   a human successor, with no term, who accepts. Their exit is carried on the offer (`outgoing: OffererExits`), so the
@@ -341,8 +351,13 @@ action; the proposer can't confirm it; and a sole human lead's offer goes out di
 offers seats to two people and the first accepts, the second's acceptance is refused until a lead other
 than the offerer confirms the offer; (i) an act that would leave no
 standing lead is refused, whether the leads left have a notice running, have a term, or are AIs; (j) an agent link can't send a sole lead's Chapter-lead
-offer, confirm one, or accept a Chapter-lead seat for its person; (k) a human lead ends an AI co-lead's seat
-alone, an AI co-lead can't end a human's, and one human lead can't end another's alone (pending Q8).
+offer, confirm one, or accept a Chapter-lead seat for its person, and with any number of leads it can't hand
+back its person's lead seat, take them out of the chapter, or propose an offer with `OffererExits`; (k) a human
+lead ends an AI co-lead's seat alone, by their own act and not through an agent link, an AI co-lead can't end
+a human's, and one human lead can't end another's alone (pending Q8);
+(l) on a chapter with no Chapter-lead role, the operator's first flagged committee seats its leads, basis
+`Migrated`; after that, the operator can seat or remove a lead, recorded as the Sovereign's, and is refused
+when no standing lead would remain.
 
 ## 4. Intake, part 1: filtering (R5)
 
@@ -504,6 +519,8 @@ term, rather than adding a second mechanism.
   Relations at least one human seat. Otherwise the act is refused, and a human lead can do it.
   If the human leaves another way (their own act, a human lead's, or a term end), a seat already assigned
   runs on, and §2.4 still fills a human second person on every route.
+  From S6, an AI holding Membership is bound the same way when it removes someone from the chapter, since
+  that ends their roles too (§7).
 - **Relations (proposed):** an AI may hold a seat for a term and handle sponsor and partner mail.
   Accepting, refusing or revoking a relationship with **another society** waits for a person, because
   the other side relies on the answer: a human Relations holder confirms, else a **human** chapter lead.
@@ -581,7 +598,7 @@ live check on pub after deploy.
 
 | # | Slice | Covers | Acceptance |
 |---|---|---|---|
-| S1 | **Chapter lead and Intake constituted** from the flagged committee (one migration act, basis `Migrated`); `is_chapter_lead` and routing read the roles; `ChapterRoleHeld`; **the §3a lifecycle: offer, accept, decline, hand-back, the standing-lead rule, `outgoing`**; **a second lead confirms a Chapter-lead offer (Q1)**; `spawn_sweep` writes offer lapse and end of notice; `leave()` rewritten on it; attribution names the actor | 2.1, R2, R8 | AC1 (Intake half), AC6 (a–d, f, h, j; g for offers; i for notices) |
+| S1 | **Chapter lead and Intake constituted** from the flagged committee (one migration act, basis `Migrated`); `is_chapter_lead` and routing read the roles; `ChapterRoleHeld`; **the §3a lifecycle: offer, accept, decline, hand-back, the standing-lead rule, `outgoing`**; **a second lead confirms a Chapter-lead offer (Q1)**; `spawn_sweep` writes offer lapse and end of notice; `leave()` rewritten on it; attribution names the actor | 2.1, R2, R8 | AC1 (Intake half), AC6 (a–d, f, h, j, l; g for offers; i for notices) |
 | S2 | **L1 filtering:** carrier facts, hub rules, the Filtered store and view, Intake's allow and block lists, `ignore_from` import, `IntakeFiltered` | R5 L0/L1 | AC3 |
 | S3 | **MRH and deterministic routing:** the MRH editor, address and keyword routes, `route_basis`, `RouteCorrected` | R6 (a), (c) | AC4 (a, b, d) |
 | S4 | **Every role:** Membership, Relations (seats, remits, the empty-holding fallback), committee lead and event organizer roles, removal with reason, the SEC-06 rule (per Q1). Needs web4#1054 | R1, R8 (3), SEC-06, Q3 | AC1 (full), AC6 (i for removals), AC7 (a, b, e, f, h) |
@@ -597,8 +614,16 @@ Chapter-lead role, so:
   first slice. *Removing* another lead isn't available until S4 brings the rest of the SEC-06 rule. In
   S1–S3 there's no one-lead removal of a lead, by design; the operator's admin path stays the
   fallback, as it is today.
+- **The first lead, and the operator's path (cbp review at `3103ea98`, item 2).** A chapter with no
+  Chapter-lead role yet gets it from its first flagged committee, whenever the operator sets that up: the
+  same act as the migration, basis `Migrated`. So a chapter set up after S1 starts the same way as one that
+  migrates. After that, an operator's change to who leads writes the Chapter-lead holding under the
+  standing-lead rule, recorded as the Sovereign's (`by: Sovereign`, basis `SetBySovereign`), and not a bare
+  `CommitteeSet`. It takes effect at once, with no offer, as the operator's edit does today. Flagging a
+  different committee later moves only where Intake's requests go. It never changes who leads: the hub
+  refuses it unless that committee's leads are already the chapter leads.
 - **The inbox committee's `leads` are kept equal to the Chapter-lead seats.** Every Chapter-lead
-  act writes the matching `CommitteeSet` in the same act, and a direct lead edit on the inbox
+  act writes the matching `CommitteeSet` in the same act, and a lead's direct edit of the leads on the inbox
   committee is refused with "change chapter leads on the role page". So the roster page never
   disagrees with who leads.
 - **What `inbox` means after S1:** only "the committee Intake's requests home to" (§5). It no
