@@ -42,6 +42,8 @@ mod front_door;
 pub(crate) use front_door::*;
 mod mcp_door;
 pub(crate) use mcp_door::*;
+mod reports;
+pub(crate) use reports::*;
 
 const HOME_LABEL: &[u8] = b"web4-hub chapter home v1\n";
 /// A chapter link minted after its person signed out everywhere: it also names their epoch.

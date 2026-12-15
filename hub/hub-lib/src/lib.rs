@@ -28,6 +28,7 @@ pub mod build_info;
 pub mod chapter;
 pub mod chapter_page;
 pub mod charter;
+pub mod client_reports;
 pub mod commitments;
 pub mod constellation;
 pub mod council_mirror;

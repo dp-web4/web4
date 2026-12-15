@@ -89,6 +89,7 @@ The demo chapter hub is running.
   directory   $ROOT
   front page  $BASE/
   contract    $BASE/app/v1/openapi.json
+  operator    http://127.0.0.1:$ADMIN_PORT/
   a co-lead   $LEAD
   token       $TOKEN
 
