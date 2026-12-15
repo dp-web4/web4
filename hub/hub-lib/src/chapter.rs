@@ -868,12 +868,16 @@ pub fn check(chapter: &Chapter, event: &HubEvent) -> Result<(), Refusal> {
             }
             Ok(())
         }
-        HubEvent::ClientActReported { client_id, report, public_key, .. } => {
+        HubEvent::ClientActReported { client_id, report, signed_body, public_key, .. } => {
             let c = chapter.live_client(client_id).ok_or_else(|| Refusal::Unknown(format!("no client {client_id}")))?;
             if c.report_key.as_deref() != Some(public_key.as_str()) {
                 return Err(Refusal::Invalid("that isn't the client's key".into()));
             }
             report.check()?;
+            // The fields everyone reads are the ones that were signed.
+            if serde_json::from_str::<crate::client_reports::ClientReport>(signed_body).ok().as_ref() != Some(report) {
+                return Err(Refusal::Invalid("the signed body isn't this report".into()));
+            }
             if chapter.report(client_id, &report.external_id).is_some() {
                 return Err(Refusal::Conflict(format!("{} was already reported", report.external_id)));
             }
@@ -1820,11 +1824,13 @@ mod tests {
         let mut c = Chapter::default();
         let key = web4_core::crypto::KeyPair::generate().verifying_key().to_hex();
         let set = |k: Option<&str>| HubEvent::ClientKeySet { client_id: "c1".into(), public_key: k.map(str::to_string), set_by: Uuid::nil() };
-        let said = |id: &str, key: &str, hub_event: Option<&str>| HubEvent::ClientActReported { client_id: "c1".into(),
-            report: serde_json::from_value(serde_json::json!({ "external_id": id, "act": "event.publish", "actor_kind": "system",
+        let said = |id: &str, key: &str, hub_event: Option<&str>| {
+            let body = serde_json::json!({ "external_id": id, "act": "event.publish", "actor_kind": "system",
                 "occurred_at": "2026-12-15T18:00:00Z", "ref": { "type": "event" }, "hub_event_id": hub_event,
-                "content_sha256": format!("sha256:{}", "a".repeat(64)) })).unwrap(),
-            signed_sha256: String::new(), signature: String::new(), public_key: key.into() };
+                "content_sha256": format!("sha256:{}", "a".repeat(64)) });
+            HubEvent::ClientActReported { client_id: "c1".into(), signed_body: body.to_string(),
+                report: serde_json::from_value(body).unwrap(), signature: String::new(), public_key: key.into() }
+        };
         assert!(check(&c, &set(Some(&key))).is_err(), "no such client");
         fold(&mut c, &HubEvent::ClientRegistered { client_id: "c1".into(), name: "Chapter site".into(),
             redirect_uris: vec!["https://a.example/cb".into()], origins: vec![], registered_by: Uuid::nil() }, Utc::now(), 1);
@@ -1835,6 +1841,10 @@ mod tests {
         assert!(check(&c, &said("a1", &key, None)).is_ok());
         assert!(check(&c, &said("a1", &"b".repeat(64), None)).is_err(), "another key");
         assert!(check(&c, &said("a1", &key, Some("nowhere"))).is_err(), "an event the hub doesn't have");
+        let mut other_body = said("a1", &key, None);
+        let HubEvent::ClientActReported { signed_body, .. } = &mut other_body else { unreachable!() };
+        *signed_body = signed_body.replace("event.publish", "event.sign_off");
+        assert!(check(&c, &other_body).is_err(), "fields that aren't the ones signed");
         let before = c.clone();
         fold(&mut c, &said("a1", &key, None), Utc::now(), 3);
         assert_eq!(c.report("c1", "a1").map(|r| r.index), Some(3));

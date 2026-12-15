@@ -11,7 +11,9 @@
 //
 // `--demo` writes to the hub's permanent record. Run it only against a throwaway hub (demo-hub.sh).
 
-import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
@@ -90,8 +92,9 @@ async function demo() {
 
   // The site's part: one report per act.
   const { content_sha256 } = saltedDigest(JSON.stringify({ title: "Winter demo night", status: "published" }));
+  // A random id, not the id of a row in the site's history: the record keeps it forever.
   const report = {
-    external_id: "log-41", act: "event.publish", actor_kind: "person", actor: `r_${randomBytes(12).toString("hex")}`,
+    external_id: randomUUID(), act: "event.publish", actor_kind: "person", actor: `r_${randomBytes(12).toString("hex")}`,
     occurred_at: new Date().toISOString(), ref: { type: "event", id: "e-9", url: "https://site.example.org/events/e-9" }, content_sha256,
   };
   const url = `${hub}/app/v1/reports`;
@@ -103,7 +106,7 @@ async function demo() {
   const elsewhere = signedReport({ hubId: "00000000-0000-4000-8000-000000000000", clientId, privateKey, report });
   expect("signed for another hub is refused", await post(url, elsewhere.body, elsewhere.headers), 401);
   const worker = signedReport({ hubId, clientId, privateKey, report: {
-    external_id: "log-42", act: "message.send", actor_kind: "system", follows: "log-41", occurred_at: new Date().toISOString(),
+    external_id: randomUUID(), act: "message.send", actor_kind: "system", follows: report.external_id, occurred_at: new Date().toISOString(),
     ref: { type: "message", id: "m-3" }, content_sha256: saltedDigest("hello").content_sha256 } });
   expect("a worker's act names nobody and points at what led to it", await post(url, worker.body, worker.headers), 200);
 
@@ -111,7 +114,9 @@ async function demo() {
   console.log(`\nWhat the operator sees:\n${JSON.stringify(seen, null, 2)}`);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Run directly, not imported. The path is resolved and URL-encoded the way Node does it for
+// `import.meta.url`; compared as typed, a space or a symlink in it would make every mode do nothing.
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const mode = process.argv[2];
   if (mode === "--keygen") {
     const { pem, publicHex } = keygen();

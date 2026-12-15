@@ -13,7 +13,9 @@
 //! **The record can't be erased,** so a report carries no name, no address and no content. The
 //! content stays with the client, which sends a digest of it, salted so that something short
 //! can't be guessed back. `actor` is a value the client makes for this purpose and can make
-//! meaningless by forgetting whose it was.
+//! meaningless by forgetting whose it was. That works only if nothing else here leads back to the
+//! person: `external_id`, `follows` and `ref` may name a row in the client's own history, so the
+//! client has to be able to clear the name there too.
 
 use std::collections::BTreeMap;
 
@@ -117,12 +119,18 @@ pub struct ReportRecord {
 /// Every report, by client and then by the client's own id for it.
 pub type Reports = BTreeMap<String, BTreeMap<String, ReportRecord>>;
 
+/// `@`, or `%40`, which is the same thing in a link. This is a guard against a slip, not a proof
+/// that a value names nobody.
+fn has_at(s: &str) -> bool {
+    s.contains('@') || s.contains("%40")
+}
+
 /// An id that is safe to keep forever: printable ASCII, no spaces, and no `@`, so an email
 /// address can't be sent as one by mistake.
 fn opaque(s: &str, field: &str) -> Result<(), Refusal> {
-    if s.is_empty() || s.len() > MAX_REPORT_ID_LEN || !s.bytes().all(|b| b.is_ascii_graphic()) || s.contains('@') {
+    if s.is_empty() || s.len() > MAX_REPORT_ID_LEN || !s.bytes().all(|b| b.is_ascii_graphic()) || has_at(s) {
         return Err(Refusal::Invalid(format!(
-            "{field} is 1 to {MAX_REPORT_ID_LEN} plain characters, with no spaces and no @")));
+            "{field} is 1 to {MAX_REPORT_ID_LEN} plain characters, with no spaces and no @ or %40")));
     }
     Ok(())
 }
@@ -162,10 +170,11 @@ impl ClientReport {
             opaque(id, "ref.id")?;
         }
         if let Some(u) = &self.reference.url {
-            // `%40` is an `@` too. This is a guard against a slip, not a proof that a URL names nobody.
-            if u.len() > MAX_REPORT_URL_LEN || !valid_redirect(u) || u.contains('@') || u.contains("%40") {
+            // `valid_redirect` also takes http on this machine, for a client in development. A link
+            // that is kept forever has no use for that.
+            if u.len() > MAX_REPORT_URL_LEN || !u.starts_with("https://") || !valid_redirect(u) || has_at(u) {
                 return Err(Refusal::Invalid(format!(
-                    "ref.url is an https address of at most {MAX_REPORT_URL_LEN} characters, with no # and no @")));
+                    "ref.url is an https address of at most {MAX_REPORT_URL_LEN} characters, with no #, and no @ or %40")));
             }
         }
         if !is_digest(&self.content_sha256) {
@@ -252,12 +261,19 @@ mod tests {
         assert!(report().check().is_ok());
         assert!(bad(&|r| r.actor = Some("natalie@example.org".into())));
         assert!(bad(&|r| r.actor = Some("Natalie Lead".into())));
+        // `%40` is an `@`, in every id.
+        assert!(bad(&|r| r.actor = Some("nat%40example.org".into())));
+        assert!(bad(&|r| r.external_id = "nat%40example.org".into()));
+        assert!(bad(&|r| r.follows = Some("nat%40example.org".into())));
+        assert!(bad(&|r| r.reference.id = Some("nat%40example.org".into())));
+        assert!(bad(&|r| r.hub_event_id = Some("nat%40example.org".into())));
         assert!(bad(&|r| r.external_id = String::new()));
         assert!(bad(&|r| r.external_id = "x".repeat(MAX_REPORT_ID_LEN + 1)));
         assert!(bad(&|r| r.act = "Event Publish".into()));
         assert!(bad(&|r| r.follows = Some("log-41".into())), "itself");
         assert!(bad(&|r| r.reference.url = Some("https://site.example.org/u?mail=a%40b.org".into())));
         assert!(bad(&|r| r.reference.url = Some("http://site.example.org/x".into())));
+        assert!(bad(&|r| r.reference.url = Some("http://localhost/x".into())) && bad(&|r| r.reference.url = Some("http://127.0.0.1:3000/x".into())));
         assert!(bad(&|r| r.content_sha256 = "a".repeat(64)), "the digest says what it is");
         // A field nobody asked for is refused, not dropped: the site's own label can hold a name.
         let mut v = serde_json::to_value(report()).unwrap();

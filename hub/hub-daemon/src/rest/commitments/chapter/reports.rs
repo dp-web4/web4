@@ -69,6 +69,7 @@ async fn take_report(s: &RestState, client_id: &str, signature: &str, body: &[u8
     }
     let report: ClientReport = serde_json::from_slice(body).map_err(|e| ApiError::bad_request(format!("that isn't a report: {e}")))?;
     report.check().map_err(ch_refused)?;
+    let signed_body = std::str::from_utf8(body).map_err(|_| ApiError::bad_request("that isn't a report: not UTF-8"))?.to_string();
 
     let _serial = COMMITMENT_LOCK.lock().await;
     // Again under the lock: the key may have been removed, or the client revoked, since.
@@ -93,7 +94,7 @@ async fn take_report(s: &RestState, client_id: &str, signature: &str, body: &[u8
             message: format!("this client has sent {MAX_REPORTS_PER_DAY} reports in a day; keep the rest and send them later") });
     }
     let event = HubEvent::ClientActReported { client_id: client_id.to_string(), report: report.clone(),
-        signed_sha256: web4_core::crypto::sha256_hex(body), signature: signature.to_lowercase(), public_key };
+        signed_body, signature: signature.to_lowercase(), public_key };
     report_law(s, &event).await?;
     Ok(said(chapter_witness(s, event).await?, false))
 }
@@ -102,10 +103,10 @@ async fn take_report(s: &RestState, client_id: &str, signature: &str, body: &[u8
 ///
 /// surface: client_act_reported   act: keep a client's signed claim on the chapter's record
 /// S: low/irreversible [construct: the entry can't be erased, but it is a claim nothing acts on; ClientReport
-///    refuses unknown fields, spaces and @ in ids, so a name or an address isn't kept by a slip]
+///    refuses unknown fields, and spaces, @ and %40 in ids, so a name or an address isn't kept by a slip]
 /// R: n/a   W: pass [construct: signed_by: the live client's registered Ed25519 key over hub id, client id and body]
 /// O: pass [construct: signed_by, the repeat check, the daily limit and report_law before chapter_witness, under COMMITMENT_LOCK]
-/// A: pass [construct: ClientActReported carries the report, the body's digest, the signature and the key]
+/// A: pass [construct: ClientActReported carries the report, the body as sent, the signature and the key]
 /// V: present [construct: client_key_set with no key, or client_revoked, stops the client's next report]
 /// verdict: PASS
 pub(crate) async fn app_report(
@@ -174,26 +175,31 @@ pub(crate) async fn admin_client_reports(
 /// `ReportBody`, for the contract's description.
 pub(crate) fn report_schema() -> serde_json::Value {
     use serde_json::json;
-    let id = |what: &str| json!({ "type": "string", "maxLength": cr::MAX_REPORT_ID_LEN, "pattern": "^[!-?A-~]+$", "description": what });
+    let id = |what: &str| json!({ "type": "string", "maxLength": cr::MAX_REPORT_ID_LEN, "pattern": "^[!-?A-~]+$",
+        "not": { "pattern": "%40" }, "description": what });
     let name = |what: &str| json!({ "type": "string", "maxLength": cr::MAX_REPORT_NAME_LEN, "pattern": "^[a-z0-9._-]+$", "description": what });
+    const LEADS_BACK: &str = "If this leads to a row on your side that names a person, you must be able to clear that name too.";
     json!({ "type": "object", "additionalProperties": false,
         "description": "Nothing here can be erased later. Send no name, no address and no content, in any field.",
         "required": ["external_id", "act", "actor_kind", "occurred_at", "ref", "content_sha256"],
         "properties": {
-            "external_id": id("Your own id for this act, used once. The same id with anything changed is refused."),
+            "external_id": id(&format!("Your own id for this act, used once. The same id with anything changed is refused. \
+                A random one is best. {LEADS_BACK}")),
             "act": name("What happened: a short name you choose, like event.publish."),
             "actor_kind": { "type": "string", "enum": ["person", "agent", "system", "visitor"],
                 "description": "agent: someone's AI did it, and actor is that person. system: nobody was signed in. visitor: someone not signed in." },
             "actor": id("Required for person and agent; leave it out for system and visitor. It must be a value you can make \
-                meaningless: a random one you make for this purpose and keep in your own table, so that destroying your row leaves \
-                this pointing at nobody. Never an account id, a name or an email address."),
-            "follows": id("The external_id of an earlier act of yours that led to this one. It may be one you never reported."),
+                meaningless: a random one you make for this purpose and keep in your own table, so that you can destroy \
+                your row. The record then points at nobody only if external_id, follows and ref don't lead to the person either. \
+                Never an account id, a name or an email address."),
+            "follows": id(&format!("The external_id of an earlier act of yours that led to this one. It may be one you never reported. {LEADS_BACK}")),
             "occurred_at": { "type": "string", "format": "date-time", "description": "When you say it happened. The hub adds when it was recorded." },
             "ref": { "type": "object", "additionalProperties": false, "required": ["type"], "description": "Your own record of what was acted on.",
                 "properties": {
                     "type": name("What it is, like event or message."),
-                    "id": id("Its id on your side, if it has one."),
-                    "url": { "type": "string", "maxLength": cr::MAX_REPORT_URL_LEN, "description": "An https link, with no # and no @." },
+                    "id": id(&format!("Its id on your side, if it has one. Never an account id. {LEADS_BACK}")),
+                    "url": { "type": "string", "maxLength": cr::MAX_REPORT_URL_LEN, "pattern": "^https://[^@# ]+$",
+                        "not": { "pattern": "%40" }, "description": format!("An https link, with no #, and no @ or %40. {LEADS_BACK}") },
                 } },
             "content_sha256": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$",
                 "description": "A digest of the content, which stays with you. Add a random salt and keep it: a digest of something short can be guessed." },
@@ -213,7 +219,8 @@ pub(crate) fn describe_report_route(op: &mut serde_json::Value, answer: &dyn Fn(
         "403": answer("Refused: the chapter's rules don't take that report."),
         "409": answer("Refused: that external_id was already reported with different content."),
         "413": answer("Refused: too large."),
-        "429": answer("Refused for now: too many reports in a day. Keep it and send it later."),
+        "429": answer("Refused for now: too many reports in a day. Keep it and send it later. Too many requests a second is also \
+            a 429, in plain text and not JSON: check the status before reading the body."),
     });
 }
 
@@ -290,12 +297,14 @@ mod tests {
         }
         assert_eq!(length(&s).await, before + 1, "neither a repeat nor a refusal adds anything");
 
-        // The record carries what a reader needs to check the signature again.
+        // The record alone shows that the client signed these fields: the body is there byte for
+        // byte as first sent, the signature is good for it, and it says what `report` says.
         let ledger = s.ledger.lock().await;
-        let HubEvent::ClientActReported { client_id, signed_sha256, signature, public_key, .. } = &ledger.entries().last().unwrap().event
+        let HubEvent::ClientActReported { client_id, report, signed_body, signature, public_key } = &ledger.entries().last().unwrap().event
             else { panic!("not a report") };
-        assert_eq!((client_id, signed_sha256), (&site, &web4_core::crypto::sha256_hex(body("a1").to_string().as_bytes())));
-        assert!(cr::verify(&cr::parse_client_key(public_key).unwrap(), s.hub_id, &site, body("a1").to_string().as_bytes(), signature));
+        assert_eq!((client_id, signed_body), (&site, &body("a1").to_string()));
+        assert!(cr::verify(&cr::parse_client_key(public_key).unwrap(), s.hub_id, client_id, signed_body.as_bytes(), signature));
+        assert_eq!(&serde_json::from_str::<ClientReport>(signed_body).unwrap(), report);
     }
 
     #[tokio::test]
@@ -355,6 +364,7 @@ mod tests {
         let with = |f: &dyn Fn(&mut serde_json::Value)| { let mut b = body("a1"); f(&mut b); b.to_string() };
         for (why, b) in [
             ("an email address", with(&|b| b["actor"] = "nat@example.org".into())),
+            ("one written for a link", with(&|b| b["actor"] = "nat%40example.org".into())),
             ("no kind", with(&|b| { b.as_object_mut().unwrap().remove("actor_kind"); })),
             ("a person with no actor", with(&|b| { b.as_object_mut().unwrap().remove("actor"); })),
             ("a system act naming one", with(&|b| b["actor_kind"] = "system".into())),

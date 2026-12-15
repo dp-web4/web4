@@ -122,7 +122,7 @@ node report-client.mjs --demo
 
 | Field | Required | Meaning |
 |---|---|---|
-| `external_id` | yes | Your own id for this act, used once per client |
+| `external_id` | yes | Your own id for this act, used once per client. A random one is best; see below. |
 | `act` | yes | A short name you choose, such as `event.publish` |
 | `actor_kind` | yes | `person`, `agent`, `system` or `visitor` |
 | `actor` | for `person` and `agent` only | Who did it. For `agent`, the person whose AI it was. See below. |
@@ -134,9 +134,10 @@ node report-client.mjs --demo
 
 **Nothing in a report can be erased, so nothing in it may identify a person.**
 
-- **`actor` must be a value you can make meaningless.** Use a random one, made for this purpose and kept in your own table. When someone deletes their account, destroy that row, and the record points at nobody. Never send an account id: it is a stable handle on a person.
+- **`actor` must be a value you can make meaningless.** Use a random one, made for this purpose and kept in your own table. When someone deletes their account, destroy that row. Never send an account id: it is a stable handle on a person.
+- **`external_id`, `follows` and `ref` (`id` and `url`) can lead back to a person too.** Say `external_id` is the id of a row in your own history, and that row names who acted. Destroying the `actor` row then changes nothing: anyone who can read your history still finds the name. If one of these leads to a row on your side that names a person, you must be able to clear that name too. The time and the act can also match such a row, even when `external_id` is random. The record points at nobody only once both are gone, the `actor` row and the name in your history.
 - **Salt the digest** and keep the salt with the content. A digest of something short, like an address, can be guessed.
-- The hub refuses spaces and `@` in ids and links. That catches a slip. It can't recognise a name.
+- The hub refuses spaces, `@` and `%40` in ids and links. That catches a slip. It can't recognise a name.
 
 **Signing.** Send two headers with the body: `X-Client-Id`, and `X-Client-Signature` (the Ed25519 signature as 128 hex digits). What is signed is four lines, each ended by a newline:
 
@@ -149,7 +150,9 @@ web4-hub client report v1
 
 There is no time in it. **Save the body and the headers before the first send, and retry with those same bytes,** however late. If you replace the key first, sign the same body again.
 
-**Answers:**
+The hub keeps the body exactly as you sent it, with the signature and your public key, so the record shows on its own what you signed.
+
+**Answers.** Check the status before you read the body: the 429 for too many requests a second is plain text, and a proxy in front of the hub may answer in its own format.
 
 | Status | Meaning | What to do |
 |---|---|---|
