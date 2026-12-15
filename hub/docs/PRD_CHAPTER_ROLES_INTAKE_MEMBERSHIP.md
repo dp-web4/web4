@@ -3,6 +3,8 @@
 **Status:** proposed, 2026-12-08; revised the same day for cbp-pm's addendum (A1, A2 → §3a, §6),
 and again for cbp's review of PR 1047 (§2.5, holder shape, routing fill, home committee, S1 interim).
 Revised 2026-12-14 for dp's 12-09 rulings on Q1–Q5 (§10): one Membership, and a new Relations role.
+Revised 2026-12-15 for cbp's review at `facf5425`: the standing-lead rule (§3a), a second lead confirms
+from S1 (§9), human confirmation for an AI holder (§6), and two new questions for dp (§10, Q6 and Q7).
 **Depends on:** web4#1054 (Relations, spec §2.11, the tenth base-mandatory role), open at the time of
 this revision. S1–S3 don't need it. S4 and S6 do.
 **Owner:** dp
@@ -39,11 +41,14 @@ And, 12-08 ~14:25 PT (via cbp-pm's addendum):
 > roles are assigned. also, we need an acceptance/exit process for roles, up to and including
 > co-leads.
 
-And, 12-09 ~11:40 PT (via cbp-pm, ruling on Q3; the example's names are left out here):
+And, 12-09 ~11:40 PT (via cbp-pm, ruling on Q3; square brackets replace names):
 
 > there should be a separate outreach role that handles external relationships, it is a separate
 > function from membership. the membership role is the same for hub and chapter (1:1 mapping), so it
-> is one role. pull outreach functionality out of it as separate canonical role, update canon.
+> is one role. pull outreach functionality out of it as separate canonical role, update canon. specific
+> example in [a] chapter: [one person] handles partnerships and sponsors. [two others] also handle some
+> of that, and also relations with global. when they do, all fill the outreach role (or if you think
+> another name is better, suggest).
 
 dp then named the role **Relations** and made it base-mandatory (12-09, via cbp-pm).
 
@@ -122,7 +127,9 @@ organization. The role kind fixes the shape, so no other role can take `Seats`. 
 from Chapter lead:
 
 - **It may be empty.** An empty Relations holding goes to the chapter leads (§2.4), so a relationship
-  request never reaches an unfilled seat, which §2.11 requires.
+  request never reaches an unfilled seat, which §2.11 requires. A lead who acts while covering does so
+  on their Chapter-lead seat. The record names **Relations** as the role, the lead as the filler, and
+  Chapter lead as the holding they covered from.
 - **A seat is a standing holding**, even for someone who acts in it only now and then. Every act has
   to land on a holding that existed before the act, or the record can't show who held the seat. Each
   act names the holder who did it.
@@ -193,7 +200,7 @@ leads (§3), and some of those can be Contacts.
 
 | Role | Kind | Instances | Default holders | Who reassigns |
 |---|---|---|---|---|
-| Chapter lead | Office, `Seats` holding (§2.3) | 1 | the current flagged committee's leads | a lead proposes, a different lead confirms (Q1) |
+| Chapter lead | Office, `Seats` holding (§2.3) | 1 | the current flagged committee's leads | a lead proposes, a different lead confirms; a sole lead may name a second alone (Q1) |
 | Intake | Office | 1 | current `intake_pair()` (migration); chapter leads (new chapter) | any chapter lead; the holder can hand it on |
 | Membership | Office, the chapter's instance of §2.10 (§2.2) | 1 | chapter leads | any chapter lead; the holder can hand it on |
 | Relations | Office, the chapter's instance of §2.11, `Seats` holding (§2.3) | 1 | chapter leads | any chapter lead; a holder can hand on their own seat |
@@ -209,7 +216,9 @@ leads (§3), and some of those can be Contacts.
   one they don't hold. Only whoever has authority to assign the role (a chapter lead, by default)
   can remove a holder.
 - **Naming or removing a chapter lead** is a Chapter-lead act only. Membership and Relations can't
-  do it, and an AI holder of an ordinary role never can (§6; for Chapter lead itself, see Q5).
+  do it, and no AI holder can: an AI co-lead's assignment power covers ordinary roles only (§6, Q5). So
+  the lead who proposes and the lead who confirms are both human, and a chapter whose only human lead
+  sits beside AI co-leads counts as having a sole lead here.
 - **Relations is an ordinary role** for Q1's purpose: one chapter lead alone can assign it. **This is
   the author's proposal, not part of dp's ruling**, which listed Intake, Membership, committee lead
   and event organizer. The reason: the acts that bind the chapter are already outside the role (§7a),
@@ -223,7 +232,7 @@ or their authority to assign), never the Sovereign.
 
 | Act | Who | Event | Effect |
 |---|---|---|---|
-| Offer | whoever has authority to assign the role; a holder offering it on | `RoleOffered { role, slot, to: Holder, by, term?, outgoing, lapses_at }` | none yet. The current holder keeps the role. `outgoing` says, in advance, where the slot's current holder goes on acceptance (see below). |
+| Offer | whoever has authority to assign the role; a holder offering it on. For Chapter lead, a different lead confirms before the offer goes out (below) | `RoleOffered { role, slot, to: Holder, by, term?, outgoing, lapses_at }` | none yet. The current holder keeps the role. `outgoing` says, in advance, where the slot's current holder goes on acceptance (see below). |
 | Accept | the offeree (for an AI, its assigner; see Q4) | `ChapterRoleHeld { basis: Accepted { offer } }` | the swap happens atomically, as the offer's `outgoing` named it. The one event records both the incoming and the outgoing party. |
 | Decline | the offeree | `RoleOfferAnswered { offer, declined }` | the role stays as it was: with its holder, or, if it was vacant, with its assigner. No reason field, so nothing is recorded against the person beyond "declined". |
 | Hand back | the holder, any time, with optional notice (default none, max 30 days) | `ChapterRoleHeld { basis: HandedBack }` at the end of notice | open tasks move to the backup; the role shows **vacant, awaiting assignment** and goes to its assigner |
@@ -257,9 +266,33 @@ or their authority to assign), never the Sovereign.
   checked **at use**, like `page_agent`. A holding past `ends_at` is refused at its next act even
   if the sweep hasn't run, and an offer past `lapses_at` can't be accepted. A late sweep delays
   the record, but it never extends anyone's power.
-- **The chapter never has zero chapter leads.** A co-lead with another co-lead remaining may hand
-  back (the remaining co-lead covers). The **last** co-lead exits only by offering Chapter lead to
-  a successor who accepts. Their exit is carried on the offer (`outgoing: OffererExits`), so the
+- **The chapter always has a standing lead (cbp review at `facf5425`, item 1).** A *standing lead* is a
+  human holder of a Chapter-lead seat with no scheduled exit: no notice running and no `ends_at`. At
+  least one must remain after **every** act on the Chapter-lead holding, or the hub refuses the act.
+  - This covers a hand-back, with notice or without; a removal, the Sovereign's included; leaving or
+    being removed from the chapter; and an acceptance, which is checked against the holding as it is
+    then, not as it was when the offer was made.
+  - A hand-back with notice counts as an exit from the moment notice is **given**. With leads A and B, if
+    A gives 30 days' notice, B can't give notice until another standing lead is seated.
+  - An offer that could never pass is refused when it's made: for example, the only standing lead
+    offering their seat on, with `OffererExits`, to an AI or for a term.
+  - Scheduled exits then run out only on seats the rule doesn't count, so the sweep can never leave the
+    chapter with no lead or with only AI leads. This is how the hub meets Q5's "at all times".
+  - The cost: a chapter can't put a term on every lead at once (Q7).
+- **A different lead confirms a Chapter-lead offer (Q1; cbp review at `facf5425`, item 2).** When the
+  chapter has another human lead, the offer waits, and `RoleOffered` is written only once a different
+  human lead confirms it. `OffererExits` is included, since it names a lead too. A sole human lead's
+  offer goes out directly.
+  - The pattern is `governed_act` / `confirm_act` (`chapter/second_hand.rs`), which already refuse the
+    proposer and an agent link as confirmer. `RoleOffered` joins `SECOND_HAND_ACTIONS`, and
+    `holds_role_for` learns the Chapter-lead role.
+  - **The trigger has to be the role, not `builtin_floor`.** That floor lets a lead who signs with their
+    own key act alone, and it steps back when the chapter's law names the action. Q1 allows neither.
+  - A waiting act expires after 7 days (`ACT_PROPOSAL_TTL_DAYS`). `lapses_at` is set when the offer is
+    proposed, so the offeree still has at least 7 of the 14 days.
+- **The last standing lead exits through a successor.** A lead may hand back while another standing
+  lead remains (the remaining lead covers). The **last** one exits only by offering Chapter lead to
+  a human successor, with no term, who accepts. Their exit is carried on the offer (`outgoing: OffererExits`), so the
   successor's acceptance is the single event that records both parties' acts: the offer by the
   outgoing lead, and the acceptance by the successor. This generalizes today's
   rule in `leave()` (`chapter.rs:1771-1778` on `efd64927`: "you're the last chapter lead…"), and
@@ -272,11 +305,15 @@ or their authority to assign), never the Sovereign.
 **Acceptance (AC6, from the addendum):** (a) a declined offer leaves the role as it was, tested
 both ways: a held role keeps its holder, and a vacant role stays with its assigner;
 (b) an accepted offer fills it; (c) a hand-back moves open tasks to the backup and shows the role
-vacant; (d) the last co-lead can't exit without an accepted successor; (e) an AI's term expires
+vacant; (d) the last standing lead can't exit without an accepted successor who is human and has no
+term, and with two leads, once one has given notice, the other's notice is refused; (e) an AI's term expires
 and the role returns vacant, with notice to the assigner; (f) an accepted `ToBackup` offer leaves
 the old primary as backup, and an accepted `OffererExits` offer ends the offerer's seat in the same
 event; (g) a holding past `ends_at`, or an offer past `lapses_at`, is refused at use before the
-sweep has run.
+sweep has run; (h) with two human leads, one lead's offer of a Chapter-lead seat reaches nobody until
+the other confirms, even when the proposer signs with their own key and the chapter's law allows the
+action; the proposer can't confirm it; and a sole human lead's offer goes out directly; (i) an act that
+would leave only AI leads, or only leads with a term or notice running, is refused.
 
 ## 4. Intake, part 1: filtering (R5)
 
@@ -412,22 +449,29 @@ term, rather than adding a second mechanism.
 - **What the record says:** every act an AI holder takes is recorded with
   `acting: <agent>, in_role: <role_lct>, assigned_by: <PartyRef>, term: <index>`. The assigner
   stays accountable for the assignment.
-- **Bound by the same law**, including second-hand floors such as `not_an_assistant_alone`. The
-  law gate is asked in role `<role>` with actor kind `agent`. Where a floor forbids the act for an
-  assistant alone, it escalates to the backup if human, else to the assigner. An AI taking the
-  primary slot over a human defaults to `outgoing: ToBackup` (§3a), so the usual case has a human
-  backup.
+- **Bound by the same law**, including the second-hand floors. The law gate is asked in role `<role>`
+  with actor kind `agent`. Where a floor forbids the act for an
+  AI alone, the act waits for a person to confirm it: the backup if human, else **a human who can assign
+  the role**. The assigner isn't enough, because an AI co-lead can be one. The standing-lead rule
+  (§3a) means there is always such a human. An AI taking the primary slot over a human defaults to
+  `outgoing: ToBackup` (§3a), so the usual case has a human backup.
+- **The mechanism is `confirm_act`, extended.** `not_an_assistant_alone` refuses outright, never
+  escalates, and only sees an act that arrives by agent link, so it would miss an AI *holder*.
+  `confirm_act` already waits for a second person and refuses an agent link as confirmer. S5 adds two
+  checks: the act waits because its *holder* is an AI, whatever door it came through, and the confirmer's
+  holding must be a human's.
 - **Which roles:** Intake first (it's what L2 and routing step 3 need). The mechanism is general.
 - **Chapter lead (ruled, Q5):** an AI may hold it only while at least one human co-lead does, and its
-  assignment power is limited to ordinary roles, each with a human backup. The hub refuses any act
-  that would leave Chapter lead with no human holder: a removal, a hand-back, or an offer's
-  `outgoing`. *Proposed, not part of the ruling:* when the last human lead's term ends, there is no
-  act to refuse, so AI co-leads lose their Chapter-lead powers at that moment and the vacancy goes
-  to the Sovereign.
+  assignment power is limited to ordinary roles, each with a human backup. The standing-lead rule
+  (§3a) enforces the first part, term ends included. For the second, the hub refuses an AI co-lead's
+  assignment unless the role has a human backup. Relations has no backup slot, so there an AI co-lead can
+  assign a seat only while a human holds **another** Relations seat; otherwise a human lead assigns it.
+  If that human leaves later, the seat already assigned runs on, and §2.4 still fills a human second
+  person on every route.
 - **Relations (proposed):** an AI may hold a seat for a term and handle sponsor and partner mail.
-  Accepting or revoking a relationship with **another society** carries `not_an_assistant_alone`: the
-  other side relies on it, so a human holder confirms, else a chapter lead. This is a floor on the
-  role's act, like the others here.
+  Accepting, refusing or revoking a relationship with **another society** waits for a person, because
+  the other side relies on the answer: a human Relations holder confirms, else a **human** chapter lead.
+  This is a floor on the role's act, like the others here, and uses the same mechanism.
 - **Privacy:** under L2 and routing, message text goes into the assistant's job prompt. That's
   the hub's own runner, the same trust as today's page agent. The prompt is composed by the hub
   and isn't stored past the job. The Intake page states this in one plain line before the holder
@@ -460,17 +504,21 @@ The chapter's instance of §2.11. The limits below are the spec's, applied to a 
   - anything that changes the law or the charter.
 
   Relations can negotiate and propose these, and carry them out once they're approved. The request
-  stays with the Relations holder, marked as waiting for approval.
+  stays with the Relations holder, marked as waiting for approval. Who approves when the chapter's law
+  names nobody is **Q6**, open with dp.
 - **Doesn't own:** admission or the roster (Membership), or naming or removing leads.
-- **Each decision records** the role and the holder who acted. A refusal says nothing beyond the
+- **Each decision records** the role and the holder who acted, or the lead who covered (§2.3). A refusal says nothing beyond the
   refusal itself.
 
 **Acceptance (AC7):** (a) with two Relations holders, mail matching one seat's remit is owned by that
 holder, with the other as backup; (b) with no Relations holders, the same mail goes to a chapter lead
 and isn't refused; (c) a Relations holder who tries to join another society or accept sponsorship
-terms is refused, and the proposal goes to whoever the law names; (d) an AI holder can't alone accept
-or revoke a relationship with another society; (e) a Contact can hold a Relations seat; (f) removing
-one Relations holder leaves the others' seats as they were.
+terms is refused, and the proposal goes to whoever the law names, or the Q6 default; (d) an AI holder
+can't alone accept, refuse or revoke a relationship with another society: the act waits for a human
+Relations holder, else a human chapter lead, and an AI co-lead can't confirm it; (e) a Contact can hold a Relations seat; (f) removing
+one Relations holder leaves the others' seats as they were; (g) an AI co-lead can't assign a Relations
+seat unless a human holds another one; (h) a lead's act while Relations is empty is recorded under
+Relations, with the lead as filler.
 
 ## 8. Pages (R7)
 
@@ -495,19 +543,20 @@ live check on pub after deploy.
 
 | # | Slice | Covers | Acceptance |
 |---|---|---|---|
-| S1 | **Chapter lead and Intake constituted** from the flagged committee (one migration act, basis `Migrated`); `is_chapter_lead` and routing read the roles; `ChapterRoleHeld`; **the §3a lifecycle: offer, accept, decline, hand-back, last-co-lead rule, `outgoing`**; `spawn_sweep` writes offer lapse and end of notice; `leave()` rewritten on it; attribution names the actor | 2.1, R2, R8 | AC1 (Intake half), AC6 (a–d, f, g for offers) |
+| S1 | **Chapter lead and Intake constituted** from the flagged committee (one migration act, basis `Migrated`); `is_chapter_lead` and routing read the roles; `ChapterRoleHeld`; **the §3a lifecycle: offer, accept, decline, hand-back, the standing-lead rule, `outgoing`**; **a second lead confirms a Chapter-lead offer (Q1)**; `spawn_sweep` writes offer lapse and end of notice; `leave()` rewritten on it; attribution names the actor | 2.1, R2, R8 | AC1 (Intake half), AC6 (a–d, f, h; g for offers) |
 | S2 | **L1 filtering:** carrier facts, hub rules, the Filtered store and view, Intake's allow and block lists, `ignore_from` import, `IntakeFiltered` | R5 L0/L1 | AC3 |
 | S3 | **MRH and deterministic routing:** the MRH editor, address and keyword routes, `route_basis`, `RouteCorrected` | R6 (a), (c) | AC4 (a, b, d) |
-| S4 | **Every role:** Membership, Relations (seats, remits, the empty-holding fallback), committee lead and event organizer roles, removal with reason, the SEC-06 rule (per Q1). Needs web4#1054 | R1, R8 (3), SEC-06, Q3 | AC1 (full), AC7 (a, b, e, f) |
-| S5 | **An AI holder:** terms and term-end notices, the act allowlist from role law, revocation at use, L2 labels, the routing proposal and threshold | R4, R8 (5), R5 L2, R6 (b), Q5 | AC2, AC4 (c), AC6 (e) |
-| S6 | **Membership and Relations powers:** admission, list questions and removals move off the co-leads to Membership; relationship decisions move to Relations, with the §7a limits and the AI floor (§6) | R3, Q3 | AC5, AC7 (c, d) |
+| S4 | **Every role:** Membership, Relations (seats, remits, the empty-holding fallback), committee lead and event organizer roles, removal with reason, the SEC-06 rule (per Q1). Needs web4#1054 | R1, R8 (3), SEC-06, Q3 | AC1 (full), AC7 (a, b, e, f, h) |
+| S5 | **An AI holder:** terms and term-end notices, the act allowlist from role law, revocation at use, L2 labels, the routing proposal and threshold | R4, R8 (5), R5 L2, R6 (b), Q5 | AC2, AC4 (c), AC6 (e, i; g for holdings), AC7 (g) |
+| S6 | **Membership and Relations powers:** admission, list questions and removals move off the co-leads to Membership; relationship decisions move to Relations, with the §7a limits and the AI floor (§6). Needs Q6 answered | R3, Q3 | AC5, AC7 (c, d) |
 
 **Between S1 and S4 (cbp review, item 5).** Once S1 ships, `is_chapter_lead` reads the
 Chapter-lead role, so:
 
 - **The chapter-lead roster changes only through §3a, which S1 ships.** A chapter lead can offer a
-  seat (a new lead joins on acceptance), and a lead can hand back their own seat under the
-  last-co-lead rule. *Removing* another lead isn't available until S4 brings the SEC-06 rule. In
+  seat, which a different lead confirms if there is one (§3a), and the new lead joins on acceptance. A
+  lead can hand back their own seat under the standing-lead rule. So naming a lead follows Q1 from the
+  first slice. *Removing* another lead isn't available until S4 brings the rest of the SEC-06 rule. In
   S1–S3 there's no one-lead removal of a lead, by design; the operator's admin path stays the
   fallback, as it is today.
 - **The inbox committee's `leads` are kept equal to the Chapter-lead seats.** Every Chapter-lead
@@ -523,10 +572,12 @@ reassignment and then retrofitting offer/accept would change the event shape aft
 ledger. S4 comes before S5 because the
 assistant's "can never reassign" test (AC2) needs real reassignment to test against.
 
-**The rulings don't change S1's scope.** S1 builds the `Seats` shape for Chapter lead. S4 reuses it for
-Relations, so S1 should key the "never empty" rule to the role kind, not to the shape.
+**What the rulings add to S1.** Q1 adds the second lead's confirmation on a Chapter-lead offer, and Q5's
+"at all times" shapes the standing-lead rule. S1 has no AI holders and no terms yet, but it should build
+the rule whole, so S5 doesn't have to change it. S1 also builds the `Seats` shape for Chapter lead. S4
+reuses it for Relations, so S1 should key the standing-lead rule to the role kind, not to the shape.
 
-## 10. Questions for dp, ruled 2026-12-09
+## 10. Questions for dp: Q1–Q5 ruled 2026-12-09, Q6 and Q7 open
 
 dp agreed to the recommendations on Q1, Q2, Q4 and Q5 as written here, and overruled the one on Q3.
 The rulings are recorded in comments on PR 1047.
@@ -563,16 +614,20 @@ So err toward holding.
 §2.10 also held outside relationships. dp's answer removes that reason: outside relationships move to
 a separate role, **Relations**, which is base-mandatory.
 
-These follow from the rulings but weren't ruled on. They are **proposals for review:**
+dp also ruled that several people can fill it at once: "when they do, all fill the outreach role" (§1).
+
+These follow from the rulings but weren't ruled on. They are **proposals**. cbp reviewed them at
+`facf5425` and agreed, with changes that are now folded in:
 
 | Point | Proposal | Where |
 |---|---|---|
-| Several people fill Relations at once | `Seats`; may be empty, and then the chapter leads cover it | §2.3, §2.4 |
+| What shape holds several people? | `Seats`; may be empty, and then the chapter leads cover it | §2.3, §2.4 |
 | Can a Contact hold Membership or Relations? | Yes. Only acts that need an LCT escalate | §2.5 |
 | Who can assign Relations? | One chapter lead alone, as an ordinary role | §3 |
 | What can Relations bind alone? | Ordinary relationships, never a commitment (from §2.11) | §7a |
-| Can an AI hold Relations? | Yes, for a term. A human confirms decisions about another society | §6 |
-| The last human lead's term ends and only AI leads remain (Q5) | AI leads lose their lead powers; the vacancy goes to the Sovereign | §6 |
+| Can an AI hold Relations? | Yes, for a term. A human confirms accepting, refusing or revoking a relationship with another society | §6 |
+| Can an AI co-lead assign Relations, which has no backup slot (Q5)? | Only while a human holds another Relations seat | §6 |
+| How is "at least one human co-lead at all times" kept when terms and notices run out (Q5)? | The standing-lead rule: one human lead always has no scheduled exit | §3a |
 
 **Q4 (addendum A2.1). Is an AI's acceptance its assigner's act?**
 **Ruled: yes, as recommended.** The offer and acceptance are one act by the
@@ -585,8 +640,26 @@ But Chapter lead carries the power to assign roles and appoint agents, so an AI 
 assign AIs to roles with no human in the chain.
 **Ruled: as recommended, yes with limits.** The Chapter-lead role's own law requires at least one
 human co-lead at all times (a law on the role, so A1's "no special case for AI" holds), and an AI
-co-lead's assignment power is limited to ordinary roles, each with a human backup. §6 says how the hub
-enforces it.
+co-lead's assignment power is limited to ordinary roles, each with a human backup. §3a and §6 say how the
+hub enforces it.
+
+**Q6 (open, from cbp's review; needed before S6). Who approves a commitment Relations proposes, when the
+chapter's law names nobody?**
+As §2.11 stands, it goes to the Sovereign, which for a hosted chapter is the operator. So every
+sponsorship would wait on the operator, in a flow dp asked to be operator-free.
+**Recommended**, written into the starter chapter law so a chapter can read it and change it:
+
+- **Sponsorship or partnership terms:** one human chapter lead, other than the person who proposed them.
+- **Joining or federating with another society**, a regional or global hub included: two human chapter
+  leads.
+- A chapter without enough leads for either goes to the Sovereign, as now.
+
+Changes to the law or the charter aren't part of this question. They stay where §2.11 puts them.
+
+**Q7 (open, blocks nothing). May every chapter lead have a term at once?**
+The standing-lead rule says no. **Recommended: keep it.** It matters only to a chapter that elects all
+its leads for fixed terms. Allowing that would need a rule for what happens when the last term ends with
+no successor seated.
 
 ## 11. Out of scope
 
