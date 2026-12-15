@@ -116,7 +116,15 @@ async function demo() {
 
 // Run directly, not imported. The path is resolved and URL-encoded the way Node does it for
 // `import.meta.url`; compared as typed, a space or a symlink in it would make every mode do nothing.
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+// A path that doesn't resolve (a server started as `node dist/server`, with no extension) isn't this file.
+const runDirectly = () => {
+  try {
+    return import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
+  } catch {
+    return false;
+  }
+};
+if (runDirectly()) {
   const mode = process.argv[2];
   if (mode === "--keygen") {
     const { pem, publicHex } = keygen();

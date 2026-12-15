@@ -41,9 +41,11 @@ fn signed_by(s: &RestState, state: &HubState, client_id: &str, signature: &str, 
 /// Whether the chapter's law lets a client report this. Nobody can confirm a client's claim for
 /// it, so "send it to a second person" is a refusal that names the rule. A law that says nothing
 /// leaves it allowed: registering the key was the operator's recorded act.
-async fn report_law(s: &RestState, event: &HubEvent) -> Result<(), ApiError> {
+///
+/// `Some` names the rule that warned. A warned report is still recorded, and the caller logs it.
+async fn report_law(s: &RestState, event: &HubEvent) -> Result<Option<String>, ApiError> {
     let guard = s.law.read().await;
-    let Some(law) = guard.as_ref() else { return Ok(()) };
+    let Some(law) = guard.as_ref() else { return Ok(None) };
     let out = law.evaluate_outcome(&R6Request {
         role: "client".to_string(),
         action: event.kind().to_string(),
@@ -51,7 +53,8 @@ async fn report_law(s: &RestState, event: &HubEvent) -> Result<(), ApiError> {
         resource: [("evidence".to_string(), serde_yaml::Value::String("client_signature".into()))].into_iter().collect(),
     });
     match out.decision {
-        Decision::Allow | Decision::Warn => Ok(()),
+        Decision::Allow => Ok(None),
+        Decision::Warn => Ok(Some(out.winning_norm.unwrap_or_else(|| "no norm named".into()))),
         Decision::Deny | Decision::Escalate => Err(ApiError { status: StatusCode::FORBIDDEN,
             message: format!("the chapter's rules don't take that report ({})",
                 out.winning_norm.as_deref().unwrap_or("an escalation trigger")) }),
@@ -95,8 +98,13 @@ async fn take_report(s: &RestState, client_id: &str, signature: &str, body: &[u8
     }
     let event = HubEvent::ClientActReported { client_id: client_id.to_string(), report: report.clone(),
         signed_body, signature: signature.to_lowercase(), public_key };
-    report_law(s, &event).await?;
-    Ok(said(chapter_witness(s, event).await?, false))
+    let warned = report_law(s, &event).await?;
+    let index = chapter_witness(s, event).await?;
+    // After the append, so the line points at an entry that exists.
+    if let Some(norm) = warned {
+        tracing::warn!("client report recorded as entry {index}, flagged by hub law (norm: {norm})");
+    }
+    Ok(said(index, false))
 }
 
 /// `POST /app/v1/reports`: a registered client says something happened on its side.
@@ -394,6 +402,63 @@ mod tests {
             assert_eq!(st, want, "{decision}: {v}");
             assert!(want == StatusCode::OK || v["error"].as_str().unwrap().contains("NO-REPORTS"), "the refusal names the rule: {v}");
         }
+    }
+
+    /// What is logged on this thread while the guard is held.
+    #[derive(Clone, Default)]
+    struct Logged(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Logged {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Logged {
+        fn start(&self) -> tracing::subscriber::DefaultGuard {
+            let to = self.clone();
+            tracing::subscriber::set_default(tracing_subscriber::fmt().with_ansi(false).with_writer(move || to.clone()).finish())
+        }
+        fn flagged(&self) -> Vec<String> {
+            let all = String::from_utf8(self.0.lock().unwrap().clone()).unwrap();
+            all.lines().filter(|l| l.contains("flagged by hub law")).map(str::to_string).collect()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_report_the_law_warns_about_is_recorded_and_the_warning_is_logged() {
+        let logged = Logged::default();
+        let _on = logged.start();
+        let (_dir, s) = fresh_rest_state(None).await;
+        let key = KeyPair::generate();
+        let site = client(&s, "Chapter site").await;
+        set_key(&s, &site, Some(&key)).await.expect("key");
+        let law = |decision: &str| Some(hub_lib::law::Law::parse_and_validate(&format!(
+            "version: \"1.0.0\"\nnorms:\n  - id: WATCH-REPORTS\n    selector: r6.request.action\n    operator: \"==\"\n    \
+            value: client_act_reported\n    decision: {decision}\n    priority: 90\n")).expect("law"));
+
+        // No law, and a law that allows it: recorded, and nothing to notice.
+        assert_eq!(send(&s, &site, &key, &body("a1").to_string()).await.0, StatusCode::OK);
+        *s.law.write().await = law("allow");
+        assert_eq!(send(&s, &site, &key, &body("a2").to_string()).await.0, StatusCode::OK);
+        assert_eq!(logged.flagged(), Vec::<String>::new());
+
+        *s.law.write().await = law("warn");
+        let before = length(&s).await;
+        let (st, v) = send(&s, &site, &key, &body("a3").to_string()).await;
+        assert_eq!((st, &v["result"], length(&s).await), (StatusCode::OK, &"recorded".into(), before + 1), "{v}");
+        let lines = logged.flagged();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("WARN") && lines[0].contains("WATCH-REPORTS")
+            && lines[0].contains(&format!("entry {},", v["record_index"])), "{lines:?}");
+
+        // A repeat records nothing, so there is nothing more to log.
+        assert_eq!(send(&s, &site, &key, &body("a3").to_string()).await.1["repeat"], true);
+        assert_eq!(logged.flagged().len(), 1);
     }
 
     #[tokio::test]

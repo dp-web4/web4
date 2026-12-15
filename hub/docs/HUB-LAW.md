@@ -324,7 +324,7 @@ What the decision means for these acts:
 
 | Decision | What happens |
 |---|---|
-| `allow`, `warn` | The act is recorded. |
+| `allow`, `warn` | The act is recorded. For a client's report (`client_act_reported`), `warn` is also logged, with the norm and the entry's index. |
 | `escalate` | The act **waits for a second hand**: `chapter_act_proposed` records that it waits, under which norm. Another holder of the role confirms it (the act's own event, carrying `proposal_id`, `confirmed_by` and `confirmed_via`), or someone discards it (`chapter_act_discarded`). The proposer can't confirm their own, and neither can an agent link or an operator relay. It waits at most 7 days. |
 | `deny` | Refused. Nothing is stored. |
 
