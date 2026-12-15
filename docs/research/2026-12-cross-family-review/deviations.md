@@ -89,3 +89,10 @@ The second labeller also named split verdicts as the main difficulty. It may the
 Written 2026-12-15, after the second labeller's results were known, by the coordinating seat.
 
 D11 requires the abstract to state the Claude-GPT difference in strictness, because its interval excludes zero. D12 says that its added check cannot be used to choose a better band or wording. The abstract still states the D11 result in full and in the same words. We added one sentence after it, saying that the difference largely disappears without the 11 split-verdict texts. Without it, a reader of the abstract alone would not learn that the two labellers had different instructions for those texts. No band, figure or other wording changed.
+
+## D14. Correction: withheld PRs can be identified
+Written 2026-12-15, after the first public version (web4 pull request 1062, commit ec21733c).
+
+That version said that PRs with open objections carry opaque names "so that the data is not a ready list of open objections", and that their exact dates are removed. Both statements were wrong. A disclosure check by the `mcnugget-claude` seat found that the day codes can be turned back into dates and that 172 of the 177 withheld rows are unique on repository, size and month. A second check by another Claude seat found the simpler route: GitHub's list of PRs, minus the PRs named in `data/prs.csv`, leaves exactly the withheld ones. The coordinating seat had checked only that the codes themselves cannot be reversed.
+
+The data is unchanged, because coarser fields would not hide which PRs were withheld and would alter some results. The README and section 8 now say plainly what the opaque names do and do not do. The same correction applies to D10. No result changed.

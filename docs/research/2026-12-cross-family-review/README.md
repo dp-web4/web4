@@ -31,9 +31,9 @@ Run `--raw` in a separate copy, because it overwrites `data/`. A rebuild will di
 
 ## Withheld identifiers
 
-Some PRs appear as `withheld-pr-NNN`. For these, the PR number, links, item ids, commit hashes, text lengths and exact dates are removed in every file. They include every PR with a blocking review whose outcome is *unresolved* or *merged unchanged* (merged with no later change), so that this data is not a ready list of open objections. The rows are kept, and the same opaque name is used everywhere, so every count still reproduces.
+Some PRs appear as `withheld-pr-NNN`. For these, the PR number, links, item ids, commit hashes and text lengths are removed in every file, and times are cut to the month. They include every PR with a blocking review whose outcome is *unresolved* or *merged unchanged* (merged with no later change). The rows are kept, and the same opaque name is used everywhere, so every count still reproduces.
 
-The underlying reviews are public on GitHub, and someone could rebuild the links by running the scripts against it. Withholding removes the ready-made list, not the information.
+**This is not anonymity.** It only means that the files do not link straight to these PRs. They can be identified from public information: they are the PRs that GitHub lists and `data/prs.csv` does not name. Most rows can also be matched to one PR by repository, size and month, and the day codes in `data/` can be turned back into dates. The reviews themselves are public on GitHub.
 
 ## Also left out
 
