@@ -7139,6 +7139,13 @@ const RESOLVED_AS_MEMBERSHIP: &str = "membership";
 /// plane — the Sovereign's override of the Membership role.
 const RESOLVED_AS_OPERATOR: &str = "operator";
 
+/// Serialises join decisions from the `Pending` check to the witnessed
+/// `MemberJoinResolved`. The Membership holder (over the channel) and the operator
+/// override can decide the same request at once; without this both could read
+/// `Pending` and both write, leaving two resolutions on the ledger.
+/// Taken before `COMMITMENT_LOCK`, never after it.
+static JOIN_RESOLUTION_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Operator approves a pending join request: admit the member live (no restart)
 /// and witness the resolution. The audit trail is request → resolution + the
 /// `MemberAdded`, all signed by the Sovereign. Recorded `resolved_as: "operator"`.
@@ -7151,6 +7158,7 @@ async fn approve_join(s: &RestState, request_id: Uuid, resolved_by: Uuid) -> Res
 async fn approve_join_as(
     s: &RestState, request_id: Uuid, resolved_by: Uuid, resolved_as: &str, reason: Option<String>,
 ) -> Result<(u64, String), ApiError> {
+    let _resolution = JOIN_RESOLUTION_LOCK.lock().await;
     let jr = pending_join(s, request_id).await?;
     // Anchor cap: re-priced against the law in force AT APPROVAL, not at request
     // time — the queue is a slower door, not a way around the gate, and the grant
@@ -7196,6 +7204,7 @@ async fn deny_join(s: &RestState, request_id: Uuid, resolved_by: Uuid, reason: O
 async fn deny_join_as(
     s: &RestState, request_id: Uuid, resolved_by: Uuid, resolved_as: &str, reason: Option<String>,
 ) -> Result<u64, ApiError> {
+    let _resolution = JOIN_RESOLUTION_LOCK.lock().await;
     let _jr = pending_join(s, request_id).await?;
     witness_event(s, HubEvent::MemberJoinResolved {
         request_id,
@@ -16159,6 +16168,36 @@ norms:
         let after = call_tool(&state, &hub_pub, &alice, alice_lct, "membership_list_joins",
             serde_json::json!({})).await.unwrap();
         assert_eq!(after["pending"], serde_json::json!(0), "resolved joins leave the pending list");
+    }
+
+    /// The holder approves while the operator denies: exactly one decision is recorded and
+    /// the loser is told. Held open on purpose: `approve_join_as` reads the law after its
+    /// `Pending` check, so holding the law's write lock parks it between check and witness.
+    #[tokio::test]
+    async fn concurrent_approve_and_deny_record_one_resolution() {
+        let (_tmp, state, hub_pub, (_alice, alice_lct), _bob) = membership_fixture().await;
+        let (_applicant, applicant_lct, request_id) = escalate_join(&state, &hub_pub, "Contested").await;
+
+        let law_hold = state.law.write().await;
+        let approve = approve_join_as(&state, request_id, alice_lct, RESOLVED_AS_MEMBERSHIP, None);
+        let deny = async {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            deny_join(&state, request_id, state.sovereign_lct_id, None).await
+        };
+        let release = async {
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            drop(law_hold);
+        };
+        let (approved, denied, ()) = tokio::join!(approve, deny, release);
+
+        let ledger = state.ledger.lock().await;
+        let resolutions = ledger.entries().iter().filter(|e| matches!(&e.event,
+            HubEvent::MemberJoinResolved { request_id: r, .. } if *r == request_id)).count();
+        assert_eq!(resolutions, 1, "one request, one decision on the ledger");
+        assert!(approved.is_ok(), "the approval was first to check, so it stands");
+        let loser = denied.expect_err("the denial lost and is refused");
+        assert!(loser.message.contains("already Approved"), "{}", loser.message);
+        assert!(HubState::project(&ledger).members.contains_key(&applicant_lct));
     }
 
     #[tokio::test]

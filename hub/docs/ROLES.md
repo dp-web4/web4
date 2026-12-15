@@ -57,6 +57,9 @@ The role LCT id stays stable — rotate the Treasurer to Bob later and the role'
 LCT follows. The *filling entity* changes; the *role identity* doesn't. That is
 what "authority binds to the role, not the entity" means structurally.
 
+A role can also have additional holders beside its filler. For Membership they can
+list and decide joins, but only the filler gets the `notify:join_pending` notice.
+
 ## When to delegate
 
 A few heuristics:
