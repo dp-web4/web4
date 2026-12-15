@@ -48,7 +48,7 @@ fn primary(to: &PartyRef) -> OfferAsk {
 
 async fn email(s: &RestState, id: &str) -> String {
     intake(s, IntakeBody { message_id: id.into(), from_name: "V".into(), from_address: "v@example.org".into(), subject: id.into(),
-        text: "hello".into(), received_at: None }).await.expect("intake")["commitment_id"].as_str().unwrap().to_string()
+        text: "hello".into(), received_at: None, facts: None }).await.expect("intake")["commitment_id"].as_str().unwrap().to_string()
 }
 
 fn held_by(s: &RestState, job: &str) -> (String, String) {
@@ -220,7 +220,7 @@ async fn the_chapters_email_goes_to_whoever_holds_intake_and_open_ones_move_when
     { let _l = COMMITMENT_LOCK.lock().await;
       hand_back(&s, ChapterRole::Intake, 0, &b.party_id, AckVia::Link, digest()).await.unwrap(); }
     let refused = intake(&s, IntakeBody { message_id: "<4@x>".into(), from_name: String::new(), from_address: "v@example.org".into(),
-        subject: "x".into(), text: String::new(), received_at: None }).await.unwrap_err();
+        subject: "x".into(), text: String::new(), received_at: None, facts: None }).await.unwrap_err();
     assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE);
 }
 

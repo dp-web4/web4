@@ -44,6 +44,13 @@ The Web4 package family currently consists of:
 
 ### hub
 
+- **Email to the chapter is filtered before it becomes a job** (same PRD, slice S2). `hub-intake` now
+  reports what the mailbox's provider said about the sender and whether the headers say newsletter or
+  automatic reply; the hub applies the rules, keeps what it sets aside for 30 days, and shows it to whoever
+  holds Intake with "Not spam" and "Block sender". New `intake.json` keys: `authserv_id` (needed for the
+  sender check), `own_lists` (**set it if the chapter's address is a mailing list**, or every email reads as
+  a newsletter) and `dns_server`. `ignore_from` is copied into the hub's list once and is deprecated. New
+  events: `intake_filtered`, `intake_released`, `intake_list_changed`. Restart the hub before `hub-intake`.
 - **Chapter lead and Intake are roles** (`hub/docs/PRD_CHAPTER_ROLES_INTAKE_MEMBERSHIP.md`, slice S1). A
   hub with a committee flagged `inbox` gets both roles from it on the first sweep after upgrade, with the
   same people. After that, chapter leads are asked and accept (a second lead confirms when there is one),
