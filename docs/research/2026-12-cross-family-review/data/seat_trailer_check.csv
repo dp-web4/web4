@@ -1,0 +1,16 @@
+branch_prefix,commits_first_seen_here,commits_carried_from_other_prs,commits_on_prs_of_5_or_fewer
+cbp,"{'claude': 1341, 'author-name:none': 266, 'kimi': 6, 'author-name:kimi': 9, 'author-name:claude': 4, 'gpt': 3}","{'claude': 105, 'author-name:claude': 1, 'kimi': 2, 'author-name:none': 20}","{'claude': 918, 'none': 150, 'kimi': 7}"
+cbp-pm,{'claude': 61},{'claude': 1},{'claude': 36}
+claude,"{'claude': 375, 'author-name:none': 102, 'gpt': 4, 'author-name:claude': 3}","{'claude': 26, 'author-name:none': 10, 'gpt': 7, 'author-name:kimi': 1}","{'claude': 243, 'none': 50}"
+codex,"{'author-name:none': 213, 'gpt': 48, 'claude': 13}","{'claude': 5, 'author-name:none': 5, 'gpt': 3}","{'none': 94, 'gpt': 27, 'claude': 1}"
+gemini,{'author-name:none': 3},{},{'none': 3}
+gpt,"{'author-name:none': 337, 'claude': 10}",{'author-name:none': 1},"{'none': 84, 'claude': 3}"
+hub,"{'claude': 425, 'author-name:none': 83}","{'claude': 111, 'author-name:none': 149}","{'claude': 314, 'none': 25}"
+kimi,"{'author-name:none': 765, 'author-name:kimi': 20, 'kimi': 24, 'claude': 373, 'gpt': 2}","{'kimi': 1, 'claude': 611, 'author-name:none': 510, 'gpt': 4, 'author-name:kimi': 2}","{'none': 311, 'kimi': 22, 'claude': 83, 'gpt': 4}"
+legion,"{'claude': 632, 'author-name:none': 97, 'gpt': 1, 'kimi': 1, 'author-name:claude': 2}","{'claude': 6, 'author-name:none': 30, 'author-name:claude': 1}","{'claude': 261, 'none': 49, 'kimi': 1}"
+mcnugget,"{'claude': 191, 'author-name:none': 27, 'author-name:claude': 1}","{'claude': 5, 'author-name:none': 1}","{'claude': 183, 'none': 21}"
+nomad,"{'claude': 57, 'author-name:none': 6}",{'claude': 2},"{'claude': 55, 'none': 3}"
+nova,"{'author-name:none': 36, 'claude': 1}",{},"{'none': 36, 'claude': 1}"
+pub,"{'claude': 16, 'author-name:none': 1, 'gpt': 1}",{},"{'claude': 16, 'none': 1, 'gpt': 1}"
+sprout,"{'claude': 399, 'author-name:claude': 18, 'author-name:none': 21, 'gpt': 2}","{'claude': 22, 'author-name:claude': 1}","{'claude': 321, 'none': 25, 'gpt': 2}"
+thor,"{'claude': 60, 'author-name:none': 13, 'gpt': 1}",{},"{'claude': 50, 'none': 6, 'gpt': 1}"
