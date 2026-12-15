@@ -543,7 +543,11 @@ pub(crate) async fn home_page(State(s): State<RestState>, Path(token): Path<Stri
     let waiting_on_me: Vec<&Commitment> = open.iter().copied().filter(|c| needs(&state, c, &me, now)).collect();
     let needed = |c: &&Commitment| waiting_on_me.iter().any(|w| w.commitment_id == c.commitment_id);
     html.push_str("<section><h2>Needs you</h2>");
-    if waiting_on_me.is_empty() {
+    let offers = offers_for(&state, &book, &claim.token, &me, now);
+    html.push_str(&offers);
+    if waiting_on_me.is_empty() && !offers.is_empty() {
+        // The offer is what needs them; "nothing right now" under it would be wrong.
+    } else if waiting_on_me.is_empty() {
         html.push_str("<p class=\"ok\">Nothing right now.</p>");
     } else {
         html.push_str("<ul>");

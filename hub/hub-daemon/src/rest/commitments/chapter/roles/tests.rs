@@ -164,14 +164,16 @@ async fn a_sole_leads_second_offer_waits_for_the_first_to_confirm_it() {
     assert!(matches!(out, ActOutcome::Recorded { .. }));
     let (oy, _) = offer_role(&s, seat(&y), &a.party_id, AckVia::Link, digest()).await.unwrap();
     let book = load_book(&s).unwrap();
-    let page = |who: &PartyRef| roles_section(&state_of(&s), &book, "t", &who.party_id, Utc::now());
+    let asks = |who: &PartyRef| offers_for(&state_of(&s), &book, "t", &who.party_id, Utc::now());
+    let page = |who: &PartyRef| asks(who) + &roles_section(&state_of(&s), &book, "t", &who.party_id, Utc::now());
+    assert!(asks(&a).is_empty(), "Ann has nothing to answer");
     assert!(page(&y).contains("Ann asked you to be a chapter lead") && page(&y).contains("Yes, I'll do it"));
     let mailed = |s: &RestState| role_offer_notices(&state_of(s), &book, "Chapter", Utc::now()).len();
     assert_eq!(mailed(&s), 2);
     accept_offer(&s, &ox, &x.party_id, AckVia::Link, digest()).await.unwrap();
     assert!(accept_offer(&s, &oy, &y.party_id, AckVia::Link, digest()).await.is_err());
     assert!(page(&y).contains("once another chapter lead confirms it") && !page(&y).contains("Yes, I'll do it"));
-    assert!(page(&x).contains("needs you to confirm it") && !page(&a).contains("Confirm it</button>"));
+    assert!(asks(&x).contains("needs you to confirm it") && !page(&a).contains("Confirm it</button>"));
     assert_eq!(mailed(&s), 0, "nobody is asked by email for what they can't say yes to");
     assert!(confirm_offer(&s, &oy, &a.party_id, AckVia::Link, digest()).await.is_err());
     confirm_offer(&s, &oy, &x.party_id, AckVia::Link, digest()).await.unwrap();

@@ -472,15 +472,53 @@ fn offer_form(tok: &str, role: &str, slot: &str, outgoing: &str, label: &str, pe
         <span>{label}</span><select name=\"to\">{people}</select><button class=\"secondary\">{button}</button></form>")
 }
 
-fn back_form(tok: &str, role: ChapterRole) -> String {
-    format!("<form method=\"post\" action=\"/h/{tok}/roles/handback\" class=\"row\"><input type=\"hidden\" name=\"role\" value=\"{}\">\
-        <select name=\"days\"><option value=\"0\">today</option><option value=\"7\">in a week</option>\
-        <option value=\"14\">in two weeks</option><option value=\"30\">in 30 days</option></select>\
-        <button class=\"secondary\">Hand this back</button></form>", role.as_str())
+fn doing(role: ChapterRole) -> &'static str {
+    if role == ChapterRole::ChapterLead { "being a chapter lead" } else { role_words(role) }
 }
 
-/// Who leads the chapter and who answers its email, with what this person can do about it: their
-/// offers first. Empty until the roles are set up.
+fn back_form(tok: &str, role: ChapterRole) -> String {
+    // Nothing is picked to start with: handing back today takes effect at once.
+    format!("<form method=\"post\" action=\"/h/{tok}/roles/handback\" class=\"row\"><input type=\"hidden\" name=\"role\" value=\"{}\">\
+        <span>Stop {}</span><select name=\"days\" required><option value=\"\">When?</option><option value=\"0\">today</option>\
+        <option value=\"7\">in a week</option><option value=\"14\">in two weeks</option><option value=\"30\">in 30 days</option></select>\
+        <button class=\"secondary\">Hand it back</button></form>", role.as_str(), doing(role))
+}
+
+/// What a chapter role is waiting on this person for: an offer to answer, or one to confirm. It
+/// sits under "Needs you", because nothing happens until they do it. Empty when there is nothing.
+pub(crate) fn offers_for(state: &HubState, book: &ContactBook, token: &str, me: &str, now: DateTime<Utc>) -> String {
+    let tok = esc(token);
+    let name = |id: &str| esc(&name_by_id(state, book, id));
+    let mut h = String::new();
+    for o in open_offers(state, now) {
+        let waits = cr::needs_confirmation(&state.chapter, o);
+        let act = |what: &str, label: &str| format!("<form method=\"post\" action=\"/h/{tok}/offers/{}/{what}\"><button>{label}</button></form>",
+            esc(&o.offer_id));
+        if o.to.is_party(me) {
+            h.push_str(&format!("<p>{} asked you to {}. Answer by {}.{}</p><div class=\"chips\">{}{}</div>",
+                name(&o.by), offer_words(o), esc(&local_day(o.lapses_at)),
+                if waits { " You can say yes once another chapter lead confirms it." } else { "" },
+                if waits { String::new() } else { act("accept", "Yes, I'll do it") }, act("decline", "No thanks")));
+        } else if waits && o.by != me && is_chapter_lead(state, me) {
+            h.push_str(&format!("<p>{} asked {} to {} before you were a lead, so it needs you to confirm it.</p><div class=\"chips\">{}</div>",
+                name(&o.by), name(offeree(o)), offer_words(o), act("confirm", "Confirm it")));
+        }
+    }
+    h
+}
+
+fn open_offers(state: &HubState, now: DateTime<Utc>) -> Vec<&RoleOffer> {
+    let mut v: Vec<&RoleOffer> = state.chapter.role_offers.values().filter(|o| o.is_open() && now < o.lapses_at).collect();
+    v.sort_by_key(|o| o.index);
+    v
+}
+
+fn offeree(o: &RoleOffer) -> &str {
+    o.to.party().map(|p| p.party_id.as_str()).unwrap_or_default()
+}
+
+/// Who leads the chapter and who answers its email, with what this person can do about it. What
+/// waits on them is [`offers_for`]. Empty until the roles are set up.
 pub(crate) fn roles_section(state: &HubState, book: &ContactBook, token: &str, me: &str, now: DateTime<Utc>) -> String {
     let (Some(lead), Some(intake)) = (state.chapter.roles.get(&ChapterRole::ChapterLead), state.chapter.roles.get(&ChapterRole::Intake))
         else { return String::new() };
@@ -488,29 +526,9 @@ pub(crate) fn roles_section(state: &HubState, book: &ContactBook, token: &str, m
     let name = |id: &str| esc(&name_by_id(state, book, id));
     let i_lead = is_chapter_lead(state, me);
     let mut h = String::from("<section><h2>Who runs the chapter</h2>");
-
-    let mut offers: Vec<&RoleOffer> = state.chapter.role_offers.values().filter(|o| o.is_open() && now < o.lapses_at).collect();
-    offers.sort_by_key(|o| o.index);
-    for o in &offers {
-        let waits = cr::needs_confirmation(&state.chapter, o);
-        let to = o.to.party().map(|p| p.party_id.as_str()).unwrap_or_default();
-        let act = |what: &str, label: &str| format!("<form method=\"post\" action=\"/h/{tok}/offers/{}/{what}\"><button>{label}</button></form>",
-            esc(&o.offer_id));
-        let until = esc(&local_day(o.lapses_at));
-        if to == me {
-            h.push_str(&format!("<p>{} asked you to {}. Answer by {until}.</p><div class=\"chips\">{}{}</div>",
-                name(&o.by), offer_words(o), if waits { String::new() } else { act("accept", "Yes, I'll do it") }, act("decline", "No thanks")));
-            if waits {
-                h.push_str("<p class=\"muted\">You can say yes once another chapter lead confirms it.</p>");
-            }
-        } else if i_lead || o.by == me {
-            h.push_str(&format!("<p class=\"muted\">{} asked {} to {}. No answer yet; it runs out on {until}.</p>",
-                name(&o.by), name(to), offer_words(o)));
-            if waits && i_lead && o.by != me {
-                h.push_str(&format!("<p>It was offered before you were a lead, so it needs you to confirm it.</p><div class=\"chips\">{}</div>",
-                    act("confirm", "Confirm it")));
-            }
-        }
+    for o in open_offers(state, now).into_iter().filter(|o| !o.to.is_party(me) && (i_lead || o.by == me)) {
+        h.push_str(&format!("<p class=\"muted\">{} asked {} to {}. No answer yet; it runs out on {}.</p>",
+            name(&o.by), name(offeree(o)), offer_words(o), esc(&local_day(o.lapses_at))));
     }
 
     let leaving = |r: &cr::Holding, id: &str| r.notices.get(id).map(|n| format!(" (until {})", esc(&local_day(n.effective_at)))).unwrap_or_default();
@@ -616,8 +634,7 @@ pub(crate) async fn home_role_handback(
         let days: u32 = form_field(&form, "days").parse().map_err(|_| ApiError::bad_request("pick when from the list"))?;
         hand_back(&s, role, days, &me, AckVia::Link, digest).await?;
         Ok(if days == 0 { format!("Done. You're no longer {}.", role_words(role)) }
-            else { format!("Noted. You'll stop {} in {days} days.",
-                if role == ChapterRole::ChapterLead { "being a chapter lead" } else { role_words(role) }) })
+            else { format!("Noted. You'll stop {} in {days} days.", doing(role)) })
     }).await
 }
 
