@@ -25,9 +25,9 @@ The Web4 package family currently consists of:
   only Relations fails `validate_minimum_viable()` and `go_operational()`; `Society::bootstrap`
   fills it with the founder. Exhaustive matches on `SocietyRole` need a new arm. Same landing unit:
   Python SDK (`SocietyRole.RELATIONS`), conformance vectors (`society-roles.json` 0.4.0: soc-001 /
-  role-001 → 10, new mvs-005), WASM binding source (`"relations"`, `baseMandatory()` → 10) and the
-  hub. **The committed `web4-trust-core/pkg/` is NOT rebuilt in this change** (no wasm toolchain on
-  the authoring machine): it still returns 9 until the next wasm build.
+  role-001 → 10, new mvs-005), WASM binding source (`"relations"`, `baseMandatory()` → 10; the
+  committed `web4-trust-core/pkg/` is rebuilt with wasm-bindgen 0.2.126 + wasm-opt -O, cargo under
+  cargo-serial) and the hub.
 - **BREAKING (public vocabulary): `SocietyRole::Membership` — base-mandatory roles go from 8 to 9**
   (`society-roles.md` §2.10). New wire value `"membership"`; `is_base_mandatory()` and
   `base_mandatory()` include it (9 roles, spec order, Membership last). Membership is the
