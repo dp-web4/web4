@@ -1,6 +1,6 @@
 # Hub Law Schema — YAML Surface + RDF Canonical
 
-**Status:** Draft • **Last Updated:** 2026-07-13 • **Track:** U3
+**Status:** Draft • **Last Updated:** 2026-12-14 • **Track:** U3
 
 This document defines the **YAML ergonomic surface** for hub law and its
 mapping to the canonical RDF representation (`ontology/hub-law.ttl`).
@@ -17,10 +17,12 @@ Hub law operates under the ratified accountability invariant (RWOA + S + V,
 2026-07-12). Every consequential act is authorized by a **contextual preponderance
 of evidence scaled to the act's stakes and irreversibility** (S), decided before
 side effects (O), committed atomically with its evidence-basis (A); reachability is
-weak evidence, not authority (R); witnessed identity + authority is strong (W);
+weak evidence, not authority, and an approval the acting party supplies for itself is
+no evidence of authority (R); witnessed identity + authority is strong (W);
 irreversible / high-consequence acts pass a **catastrophic-risk veto** (V) that MAY
 require a quorum of signatures by law. Unclassified surfaces default to
-high-consequence. This is a **gradient, not a binary** — the same non-boolean model
+high-consequence, and an act whose undo depends on someone noticing it counts as
+irreversible in effect. This is a **gradient, not a binary** — the same non-boolean model
 as T3/V3 and MRH — so law should *not* flip to default-deny.
 
 How the invariant is expressed in the YAML surface (see the starter law,

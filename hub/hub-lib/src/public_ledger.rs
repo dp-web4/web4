@@ -733,6 +733,7 @@ mod tests {
             resolved_by: member,
             reason: Some("did not meet the vouching bar".into()),
             resolved_at: Utc::now(),
+            resolved_as: Some("membership".into()),
         });
         let p = public_projection(&e);
         assert_eq!(p.disclosure, Disclosure::Disclosed);

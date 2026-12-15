@@ -134,51 +134,6 @@ Web4 is an ontology, not infrastructure. RDF is its nervous system; trust propag
 - **Verify before reporting success**: After code changes, run the project build/typecheck (e.g., `npx next build`, `npx tsc --noEmit`, `python -m py_compile`, or equivalent) before reporting the task as complete. A successful file write is not a successful change — the code must compile.
 - **Assume tool result truncation**: If search or command results look suspiciously small, re-run with narrower scope. Tool results over 50K characters are silently truncated to a preview.
 
-<!-- gitnexus:start -->
-<!-- gitnexus:keep -->
-# GitNexus — Code Intelligence
-
-This project is indexed by GitNexus as **web4** (123794 symbols, 182949 relationships, 230 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
-
-> If any GitNexus tool warns the index is stale, run `npx gitnexus analyze` in terminal first.
-
-## Always Do
-
-- **MUST run impact analysis before editing any symbol.** Before modifying a function, class, or method, run `gitnexus_impact({target: "symbolName", direction: "upstream"})` and report the blast radius (direct callers, affected processes, risk level) to the user.
-- **MUST run `gitnexus_detect_changes()` before committing** to verify your changes only affect expected symbols and execution flows.
-- **MUST warn the user** if impact analysis returns HIGH or CRITICAL risk before proceeding with edits.
-- When exploring unfamiliar code, use `gitnexus_query({query: "concept"})` to find execution flows instead of grepping. It returns process-grouped results ranked by relevance.
-- When you need full context on a specific symbol — callers, callees, which execution flows it participates in — use `gitnexus_context({name: "symbolName"})`.
-
-## Never Do
-
-- NEVER edit a function, class, or method without first running `gitnexus_impact` on it.
-- NEVER ignore HIGH or CRITICAL risk warnings from impact analysis.
-- NEVER rename symbols with find-and-replace — use `gitnexus_rename` which understands the call graph.
-- NEVER commit changes without running `gitnexus_detect_changes()` to check affected scope.
-
-## Resources
-
-| Resource | Use for |
-|----------|---------|
-| `gitnexus://repo/web4/context` | Codebase overview, check index freshness |
-| `gitnexus://repo/web4/clusters` | All functional areas |
-| `gitnexus://repo/web4/processes` | All execution flows |
-| `gitnexus://repo/web4/process/{name}` | Step-by-step execution trace |
-
-## CLI
-
-| Task | Read this skill file |
-|------|---------------------|
-| Understand architecture / "How does X work?" | `.claude/skills/gitnexus/gitnexus-exploring/SKILL.md` |
-| Blast radius / "What breaks if I change X?" | `.claude/skills/gitnexus/gitnexus-impact-analysis/SKILL.md` |
-| Trace bugs / "Why is X failing?" | `.claude/skills/gitnexus/gitnexus-debugging/SKILL.md` |
-| Rename / extract / split / refactor | `.claude/skills/gitnexus/gitnexus-refactoring/SKILL.md` |
-| Tools, resources, schema reference | `.claude/skills/gitnexus/gitnexus-guide/SKILL.md` |
-| Index, status, clean, wiki CLI commands | `.claude/skills/gitnexus/gitnexus-cli/SKILL.md` |
-
-<!-- gitnexus:end -->
-
 ## Accountability self-audit (run before shipping a surface)
 
 Web4's ratified accountability norm (RWOA + S + V). Before proposing a diff that creates or changes a
@@ -204,11 +159,15 @@ is itself an A violation).
 
 - **S - stakes + reversibility.** Classify the act (consequence low/med/high, reversible/irreversible).
   This sets the required strength of evidence and whether V applies. An unclassified surface defaults to
-  high-consequence.
+  high-consequence. If undoing the act depends on someone noticing it (a muted monitor, a silently
+  dropped grant), grade it irreversible-in-effect: an undo nobody knows to run is not reversibility.
 - **R - reachability is weak evidence, not authority.** A who-can-reach-it check (loopback, bind
   address, same-host, allowlisted origin, filesystem presence) as the *sole* basis for a high-stakes or
   irreversible act fails R. Reachability is admissible as part of the evidence, or alone only for
-  low-stakes reversible acts. (Loopback launders through a same-host reverse proxy.)
+  low-stakes reversible acts. (Loopback launders through a same-host reverse proxy.) An approval or
+  instruction the acting session supplies for itself (a quoted "the owner said ...", a self-written token,
+  a self-reported hash) is no evidence of authority at any stakes, with or without an identity layer:
+  self-attested authority is not authority. It is graded here, so it holds where W is not graded.
 - **W - witnessed identity + authority.** High-stakes acts need a witnessed, key-bound identity AND the
   authority for *this* act; absence of evidence sufficient for the stakes denies or escalates. No-law
   denies for acts whose stakes demand law.
