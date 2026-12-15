@@ -1191,7 +1191,9 @@ pub enum HubEvent {
 
     /// The chapter layer (`hub/docs/PRD_CHAPTER_PRODUCT.md`): a committee created, changed or
     /// retired, whole. Leads and members are opaque party ids, as on commitments (C3). `inbox`
-    /// marks the one committee that answers the chapter's address.
+    /// marks the one committee that answers the chapter's address. `set_by` is the id of the
+    /// person who did it, or the Sovereign's when the operator did. (Until chapter roles S1 it
+    /// was always the Sovereign's.)
     CommitteeSet {
         committee_id: String,
         name: String,
@@ -1455,6 +1457,75 @@ pub enum HubEvent {
     /// A waiting act was discarded. Nothing it proposed happened.
     ChapterActDiscarded {
         proposal_id: String,
+        by: String,
+        via: crate::commitments::AckVia,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link_digest: Option<String>,
+    },
+    /// Chapter roles (`hub/docs/PRD_CHAPTER_ROLES_INTAKE_MEMBERSHIP.md` §2.3): who holds a role
+    /// after this act, whole. The role's identity is its own `RoleCreated`. `prior_index` is the
+    /// entry this one replaces.
+    ChapterRoleHeld {
+        role: crate::chapter_roles::ChapterRole,
+        role_lct_id: Uuid,
+        holders: crate::chapter_roles::Holders,
+        by: crate::chapter_roles::RoleActor,
+        via: crate::commitments::AckVia,
+        basis: crate::chapter_roles::HoldBasis,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prior_index: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link_digest: Option<String>,
+    },
+    /// A place in a role was offered to someone. Nothing changes until they accept (§3a).
+    RoleOffered {
+        offer_id: String,
+        role: crate::chapter_roles::ChapterRole,
+        role_lct_id: Uuid,
+        slot: crate::chapter_roles::Slot,
+        to: crate::chapter_roles::Holder,
+        /// Who held the slot when it was offered, if anyone did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        displaces: Option<crate::commitments::PartyRef>,
+        outgoing: crate::chapter_roles::Outgoing,
+        by: String,
+        via: crate::commitments::AckVia,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link_digest: Option<String>,
+        lapses_at: DateTime<Utc>,
+        /// Set when a second lead confirmed it before it went out, as on the acts above.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proposal_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirmed_by: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirmed_via: Option<crate::commitments::AckVia>,
+    },
+    /// A second lead confirmed an offer that went out while there was only one (§3a).
+    RoleOfferConfirmed {
+        offer_id: String,
+        confirmed_by: String,
+        confirmed_via: crate::commitments::AckVia,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link_digest: Option<String>,
+    },
+    /// An offer ended without being accepted. No reason is asked for or kept. A lapse is the
+    /// hub's clock, so it names nobody.
+    RoleOfferAnswered {
+        offer_id: String,
+        answer: crate::chapter_roles::OfferAnswer,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        via: Option<crate::commitments::AckVia>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link_digest: Option<String>,
+    },
+    /// Someone said when they will hand a role back. They hold it until then.
+    ChapterRoleNoticeGiven {
+        role: crate::chapter_roles::ChapterRole,
+        role_lct_id: Uuid,
+        effective_at: DateTime<Utc>,
         by: String,
         via: crate::commitments::AckVia,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1724,6 +1795,11 @@ impl HubEvent {
         "committee_need_closed",
         "chapter_act_proposed",
         "chapter_act_discarded",
+        "chapter_role_held",
+        "role_offered",
+        "role_offer_confirmed",
+        "role_offer_answered",
+        "chapter_role_notice_given",
         "client_registered",
         "client_revoked",
         "party_credentials_voided",
@@ -1855,6 +1931,11 @@ impl HubEvent {
             Self::CommitteeNeedClosed { .. } => "committee_need_closed",
             Self::ChapterActProposed { .. } => "chapter_act_proposed",
             Self::ChapterActDiscarded { .. } => "chapter_act_discarded",
+            Self::ChapterRoleHeld { .. } => "chapter_role_held",
+            Self::RoleOffered { .. } => "role_offered",
+            Self::RoleOfferConfirmed { .. } => "role_offer_confirmed",
+            Self::RoleOfferAnswered { .. } => "role_offer_answered",
+            Self::ChapterRoleNoticeGiven { .. } => "chapter_role_notice_given",
             Self::ClientRegistered { .. } => "client_registered",
             Self::ClientRevoked { .. } => "client_revoked",
             Self::PartyCredentialsVoided { .. } => "party_credentials_voided",

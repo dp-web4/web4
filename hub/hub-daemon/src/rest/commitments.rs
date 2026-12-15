@@ -1334,6 +1334,9 @@ pub(crate) struct SweepReport {
     pub commitments_missed: u32,
     pub obligations_missed: u32,
     pub deltas: u32,
+    /// Chapter roles whose notice ran out, and offers nobody answered.
+    pub roles_handed_back: u32,
+    pub offers_lapsed: u32,
 }
 
 /// Start the in-daemon sweep (K2). It runs only while the hub is unlocked: a locked hub cannot
@@ -1347,6 +1350,7 @@ pub(crate) fn spawn_sweep(s: RestState) {
             if s.is_locked() {
                 continue;
             }
+            constitute_from_sweep(&s).await;
             match sweep_once(&s, Utc::now()).await {
                 Ok(r) if r != SweepReport::default() => tracing::info!(?r, "commitments sweep"),
                 Ok(_) => {}
@@ -1392,8 +1396,9 @@ pub(crate) async fn sweep_once(s: &RestState, now: DateTime<Utc>) -> Result<Swee
         chrono::Duration::minutes(i64::from(minutes))
     };
     let _serial = COMMITMENT_LOCK.lock().await;
+    let settled = settle(s, now).await?;
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
-    let mut report = SweepReport::default();
+    let mut report = SweepReport { roles_handed_back: settled.handed_back, offers_lapsed: settled.lapsed, ..Default::default() };
 
     for c in state.commitments.values().filter(|c| c.is_open()) {
         if c.due_at.map_or(false, |due| now >= due + grace) {

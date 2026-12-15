@@ -40,7 +40,7 @@ Officers already live in email and Slack, and they shouldn't have to learn a new
 
 ## 4. How it's built
 
-- **Committees** (`committee_set`): a name, a purpose, leads and members, as opaque party ids. One committee is marked `inbox`: it answers the chapter's address. Its first two people (leads first) are the owner and backup of each new request.
+- **Committees** (`committee_set`): a name, a purpose, leads and members, as opaque party ids. One committee is marked `inbox`: it answers the chapter's address. New requests go to whoever holds the chapter's Intake role, with its backup or a chapter lead behind them; its leads are the chapter leads, and change only by offer and acceptance (`PRD_CHAPTER_ROLES_INTAKE_MEMBERSHIP.md`). Both roles start from this committee's people.
 - **A chapter commitment** carries `leads_role = committee:<id>`, so the last step of the ladder is that committee's leads. Those leads may be contacts.
 - **Events** (`chapter_event_planned`, `chapter_event_closed`): the checklist items are commitments with `group = event:<id>`.
   - No item has a `due_at`. On a commitment, a due date means "missed" when it passes, and a late venue still needs a venue.

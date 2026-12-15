@@ -2660,6 +2660,10 @@ pub fn router(state: RestState) -> Router {
         .route("/h/:token/people/set", post(commitments::home_people_set))
         .route("/h/:token/committees/add", post(commitments::home_committee_add))
         .route("/h/:token/invite", post(commitments::home_invite_all))
+        // Chapter roles (PRD_CHAPTER_ROLES_INTAKE_MEMBERSHIP §3a): offer a place, answer one, hand one back.
+        .route("/h/:token/roles/offer", post(commitments::home_role_offer))
+        .route("/h/:token/roles/handback", post(commitments::home_role_handback))
+        .route("/h/:token/offers/:offer_id/:what", post(commitments::home_offer_act))
         .route("/h/:token/leave", get(commitments::leave_page).post(commitments::leave_act))
         // Committee plans, milestones and needs (PRD_CHAPTER_LEADS_ASKS §4.2), and the core team's view.
         .route("/h/:token/team", get(commitments::team_page))
