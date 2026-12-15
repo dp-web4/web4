@@ -134,7 +134,7 @@ fly ssh console -C "hub init /chapter/data"      # founding charter + sovereign 
 `hub init` resolves the passphrase from a TTY prompt (`HUB_PASSPHRASE` would also satisfy it, but
 this deployment sets none) and seals the identity under it. `fly ssh console` gives you a terminal so
 the prompt works; an empty value is allowed but must be explicit, and on a real chapter must not be
-empty. Genesis currently mints all nine base-mandatory role LCTs and the hub
+empty. Genesis currently mints all ten base-mandatory role LCTs and the hub
 discards six of them (`hub-lib/src/init.rs` `v2_unfill_non_founder_roles`, pending a `web4-core` bootstrap parameter) — this is
 known, harmless, and cosmetic in the ledger.
 

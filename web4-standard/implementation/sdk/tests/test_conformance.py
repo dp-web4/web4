@@ -659,7 +659,7 @@ class TestSocietyRoleConformance:
     # ── soc-001: Solo founder bootstrap ────────────────────────
 
     def test_bootstrap_solo_founder(self) -> None:
-        """soc-001: Solo founder bootstraps society — fills all 9 base-mandatory roles."""
+        """soc-001: Solo founder bootstraps society — fills all 10 base-mandatory roles."""
         vec = self.suite["bootstrap_vectors"][0]
         inp = vec["input"]
         roles = bootstrap_society_roles(inp["founder_lct"])
@@ -722,7 +722,7 @@ class TestSocietyRoleConformance:
     # ── role-001: Base mandatory roles ─────────────────────────
 
     def test_base_mandatory_roles(self) -> None:
-        """role-001: 9 base-mandatory roles per spec — exact set, exact order."""
+        """role-001: 10 base-mandatory roles per spec — exact set, exact order."""
         vec = self.suite["role_vectors"][0]
         exp = vec["expected"]
 
@@ -838,7 +838,7 @@ class TestSocietyRoleConformance:
         """mvs-001: Operational society with single filler fails differentiation check."""
         vec = self.suite["minimum_viable_vectors"][0]
 
-        # Create all 9 base-mandatory roles filled by same entity
+        # Create all 10 base-mandatory roles filled by same entity
         founder = "lct:web4:human:alice"
         roles = bootstrap_society_roles(founder)
 
@@ -878,6 +878,14 @@ class TestSocietyRoleConformance:
         """mvs-004: Society missing ONLY Membership fails validation."""
         vec = self.suite["minimum_viable_vectors"][3]
         assert vec["id"] == "mvs-004"
+        self._check_missing_only(vec)
+
+    # ── mvs-005: Missing only Relations fails validation ────────
+
+    def test_mvs_missing_only_relations(self) -> None:
+        """mvs-005: Society missing ONLY Relations fails validation."""
+        vec = self.suite["minimum_viable_vectors"][4]
+        assert vec["id"] == "mvs-005"
         self._check_missing_only(vec)
 
     @staticmethod

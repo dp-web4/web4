@@ -10,7 +10,7 @@ Tests cover:
 6. RoleAssignment.remove_holder() — holder removal
 7. RoleAssignment.is_authorized() — primary + additional holders
 8. RoleAssignment.to_dict() / from_dict() — round-trip serialization
-9. bootstrap_society_roles() — solo-founder genesis produces 9 role assignments
+9. bootstrap_society_roles() — solo-founder genesis produces 10 role assignments
 10. bootstrap_society_roles() — custom role_lct_factory
 11. BASE_MANDATORY_ROLES constant — correct count and membership
 """
@@ -30,13 +30,13 @@ from web4.trust import T3, V3
 class TestSocietyRole:
     """Tests for the SocietyRole enum."""
 
-    def test_has_nine_base_mandatory(self) -> None:
-        """Spec requires exactly 9 base-mandatory roles (society-roles.md §2)."""
+    def test_has_ten_base_mandatory(self) -> None:
+        """Spec requires exactly 10 base-mandatory roles (society-roles.md §2)."""
         base = [r for r in SocietyRole if r.is_base_mandatory]
-        assert len(base) == 9
+        assert len(base) == 10
 
     def test_base_mandatory_members(self) -> None:
-        """All 9 spec-defined base-mandatory roles are present."""
+        """All 10 spec-defined base-mandatory roles are present."""
         expected = {
             "sovereign",
             "law_oracle",
@@ -47,6 +47,7 @@ class TestSocietyRole:
             "citizen",
             "maintainer",
             "membership",
+            "relations",
         }
         actual = {r.value for r in SocietyRole if r.is_base_mandatory}
         assert actual == expected
@@ -67,6 +68,7 @@ class TestSocietyRole:
             "citizen",
             "maintainer",
             "membership",
+            "relations",
         ]
 
     def test_maintainer_is_base_mandatory(self) -> None:
@@ -76,11 +78,20 @@ class TestSocietyRole:
         assert "standing state" in SocietyRole.MAINTAINER.description
 
     def test_membership_is_base_mandatory(self) -> None:
-        """Membership (society-roles.md §2.10) is base-mandatory, last in order, with a description."""
+        """Membership (society-roles.md §2.10) is base-mandatory, with a description
+        that no longer claims outside relationships (moved to Relations, §2.11)."""
         assert SocietyRole("membership") is SocietyRole.MEMBERSHIP
         assert SocietyRole.MEMBERSHIP.is_base_mandatory
-        assert BASE_MANDATORY_ROLES[-1] is SocietyRole.MEMBERSHIP
+        assert BASE_MANDATORY_ROLES[-2] is SocietyRole.MEMBERSHIP
         assert "front door" in SocietyRole.MEMBERSHIP.description
+        assert "outside" not in SocietyRole.MEMBERSHIP.description
+
+    def test_relations_is_base_mandatory(self) -> None:
+        """Relations (society-roles.md §2.11) is base-mandatory, last in order, with a description."""
+        assert SocietyRole("relations") is SocietyRole.RELATIONS
+        assert SocietyRole.RELATIONS.is_base_mandatory
+        assert BASE_MANDATORY_ROLES[-1] is SocietyRole.RELATIONS
+        assert "outside relationships" in SocietyRole.RELATIONS.description
 
     def test_citizen_is_base_standing(self) -> None:
         """Citizen is base standing (§2.7); Membership is the role that grants it."""
@@ -93,8 +104,8 @@ class TestSocietyRole:
         assert not SocietyRole.AUDITOR.is_base_mandatory
 
     def test_total_enum_members(self) -> None:
-        """11 total roles: 9 base-mandatory + 2 context-mandatory."""
-        assert len(SocietyRole) == 11
+        """12 total roles: 10 base-mandatory + 2 context-mandatory."""
+        assert len(SocietyRole) == 12
 
     def test_string_values(self) -> None:
         """All roles have snake_case string values for JSON serialization."""
@@ -441,13 +452,13 @@ class TestRoleAssignmentSerialization:
 class TestBootstrapSocietyRoles:
     """Tests for solo-founder genesis role creation."""
 
-    def test_produces_nine_assignments(self) -> None:
-        """Bootstrap creates exactly 9 role assignments (one per base-mandatory)."""
+    def test_produces_ten_assignments(self) -> None:
+        """Bootstrap creates exactly 10 role assignments (one per base-mandatory)."""
         assignments = bootstrap_society_roles("founder-001")
-        assert len(assignments) == 9
+        assert len(assignments) == 10
 
     def test_all_base_mandatory_roles_covered(self) -> None:
-        """All 9 base-mandatory roles are represented."""
+        """All 10 base-mandatory roles are represented."""
         assignments = bootstrap_society_roles("founder-001")
         roles = {a.role for a in assignments}
         expected = {
@@ -460,6 +471,7 @@ class TestBootstrapSocietyRoles:
             SocietyRole.CITIZEN,
             SocietyRole.MAINTAINER,
             SocietyRole.MEMBERSHIP,
+            SocietyRole.RELATIONS,
         }
         assert roles == expected
 
@@ -479,7 +491,7 @@ class TestBootstrapSocietyRoles:
         """Each role gets its own LCT ID — different from each other and from the founder."""
         assignments = bootstrap_society_roles("founder-001")
         lct_ids = [a.role_lct_id for a in assignments]
-        assert len(set(lct_ids)) == 9  # all unique
+        assert len(set(lct_ids)) == 10  # all unique
         for lct_id in lct_ids:
             assert lct_id != "founder-001"  # different from founder
 
@@ -499,8 +511,8 @@ class TestBootstrapSocietyRoles:
 
         assignments = bootstrap_society_roles("founder-001", role_lct_factory=factory)
         assert assignments[0].role_lct_id == "custom-lct-1"
-        assert assignments[8].role_lct_id == "custom-lct-9"
-        assert counter["n"] == 9
+        assert assignments[9].role_lct_id == "custom-lct-10"
+        assert counter["n"] == 10
 
     def test_timestamp_propagated(self) -> None:
         """Timestamp is set on all assignments."""
@@ -524,7 +536,7 @@ class TestBaseMandatoryRolesConstant:
     """Tests for the BASE_MANDATORY_ROLES module-level constant."""
 
     def test_count(self) -> None:
-        assert len(BASE_MANDATORY_ROLES) == 9
+        assert len(BASE_MANDATORY_ROLES) == 10
 
     def test_all_base_mandatory(self) -> None:
         for role in BASE_MANDATORY_ROLES:
@@ -558,9 +570,9 @@ class TestValidateMinimumViable:
         assert errors == []
 
     def test_empty_roles_fails(self) -> None:
-        """Empty role list should report all 9 base-mandatory as missing."""
+        """Empty role list should report all 10 base-mandatory as missing."""
         errors = validate_minimum_viable([])
-        assert len(errors) == 9
+        assert len(errors) == 10
         for role in BASE_MANDATORY_ROLES:
             assert any(role.value in e for e in errors)
 
@@ -587,11 +599,19 @@ class TestValidateMinimumViable:
         errors = validate_minimum_viable(roles, is_operational=True)
         assert errors == ["Base-mandatory role 'membership' not assigned"]
 
+    def test_missing_only_relations_fails(self) -> None:
+        """Falsifier for the 9 -> 10 cutover: a society with every other base role
+        (plus witness and differentiation) but no Relations is not viable."""
+        roles = [_make_assignment(r, "entity-001") for r in BASE_MANDATORY_ROLES if r != SocietyRole.RELATIONS]
+        roles.append(_make_assignment(SocietyRole.WITNESS, "entity-002"))
+        errors = validate_minimum_viable(roles, is_operational=True)
+        assert errors == ["Base-mandatory role 'relations' not assigned"]
+
     def test_missing_multiple_base_mandatory(self) -> None:
         """Multiple missing base-mandatory roles are all reported."""
         roles = [_make_assignment(SocietyRole.SOVEREIGN)]
         errors = validate_minimum_viable(roles)
-        assert len(errors) == 8  # 9 - 1
+        assert len(errors) == 9  # 10 - 1
 
     def test_operational_solo_founder_fails_differentiation(self) -> None:
         """Solo-founder (1 entity filling all roles) fails operational checks."""
@@ -640,7 +660,7 @@ class TestValidateMinimumViable:
     def test_non_operational_skips_differentiation_and_witness(self) -> None:
         """Non-operational: differentiation and witnessing are not checked."""
         roles = bootstrap_society_roles("founder-001")
-        # All 9 base-mandatory filled by one entity, no witness
+        # All 10 base-mandatory filled by one entity, no witness
         errors = validate_minimum_viable(roles, is_operational=False)
         assert errors == []
 

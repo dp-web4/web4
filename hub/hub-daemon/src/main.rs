@@ -401,7 +401,7 @@ enum Command {
         hub_dir: PathBuf,
         /// One of: sovereign | law_oracle | policy_entity | treasurer
         /// | administrator | archivist | citizen | maintainer | membership
-        /// | witness | auditor.
+        /// | relations | witness | auditor.
         /// Assigning membership moves admission: escalated join requests
         /// notify the new filler, who resolves them with the channel tools
         /// membership_list_joins / membership_resolve_join. The operator
@@ -848,12 +848,13 @@ fn parse_role(s: &str) -> Result<SocietyRole> {
         "citizen" => Citizen,
         "maintainer" => Maintainer,
         "membership" => Membership,
+        "relations" => Relations,
         "witness" => Witness,
         "auditor" => Auditor,
         other => return Err(anyhow::anyhow!(
             "unknown role '{}'. Expected one of: sovereign, law_oracle, \
              policy_entity, treasurer, administrator, archivist, citizen, \
-             maintainer, membership, witness, auditor", other
+             maintainer, membership, relations, witness, auditor", other
         )),
     })
 }

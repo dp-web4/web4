@@ -49,9 +49,13 @@ pub const KNOWN_ROLES: &[&str] = &[
     // files must be able to name it in role-typed fields.
     "maintainer",
     // Base-mandatory per `society-roles.md` §2.10: the society's front door.
-    // Admission and relationship decisions are made under the hub's law, so
-    // law files must be able to name Membership as approver / escalation target.
+    // Admission decisions are made under the hub's law, so law files must be
+    // able to name Membership as approver / escalation target.
     "membership",
+    // Base-mandatory per `society-roles.md` §2.11: the society's outside
+    // relationships. Relationship decisions are made under the hub's law, so
+    // law files must be able to name Relations as approver / escalation target.
+    "relations",
     "applicant",
 ];
 

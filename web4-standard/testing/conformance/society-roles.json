@@ -1,13 +1,13 @@
 {
   "$schema": "https://web4.io/schemas/test-vectors/v1.json",
   "suite": "Society & Role Operations",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Conformance test vectors for Web4 society lifecycle and role management.",
 
   "bootstrap_vectors": [
     {
       "id": "soc-001",
-      "description": "Solo founder bootstraps society — fills all 9 base-mandatory roles",
+      "description": "Solo founder bootstraps society — fills all 10 base-mandatory roles",
       "operation": "bootstrap",
       "input": {
         "name": "Acme Corp",
@@ -16,11 +16,11 @@
       "expected": {
         "state": "genesis",
         "citizen_count": 1,
-        "role_count": 9,
+        "role_count": 10,
         "roles_present": [
           "sovereign", "law_oracle", "policy_entity",
           "treasurer", "administrator", "archivist", "citizen",
-          "maintainer", "membership"
+          "maintainer", "membership", "relations"
         ],
         "all_roles_filled_by_founder": true,
         "each_role_has_own_lct": true
@@ -46,14 +46,14 @@
   "role_vectors": [
     {
       "id": "role-001",
-      "description": "9 base-mandatory roles (society-roles.md §2.1–§2.8, §2.10), exact wire values in spec order",
+      "description": "10 base-mandatory roles (society-roles.md §2.1–§2.8, §2.10, §2.11), exact wire values in spec order",
       "operation": "base_mandatory",
       "expected": {
-        "count": 9,
+        "count": 10,
         "roles": [
           "sovereign", "law_oracle", "policy_entity",
           "treasurer", "administrator", "archivist", "citizen",
-          "maintainer", "membership"
+          "maintainer", "membership", "relations"
         ],
         "not_base_mandatory": ["witness", "auditor"]
       }
@@ -163,6 +163,20 @@
         "valid": false,
         "error_count": 1,
         "error_contains": "membership"
+      }
+    },
+    {
+      "id": "mvs-005",
+      "description": "Society missing ONLY Relations (all other base roles, a witness, two distinct fillers) fails validation — the 9 -> 10 cutover falsifier",
+      "operation": "validate",
+      "state": "operational",
+      "missing_role": "relations",
+      "with_witness": true,
+      "distinct_fillers": 2,
+      "expected": {
+        "valid": false,
+        "error_count": 1,
+        "error_contains": "relations"
       }
     }
   ]

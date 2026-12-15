@@ -2369,8 +2369,8 @@
         "datatype": "boolean",
         "type": "calculated",
         "nullable": true,
-        "formula": "=AND({{Kind}} <> \"machine-hestia\", {{BaseRoleSlotCount}} < 9)",
-        "Description": "Witness: non-hearth societies that don't declare all 9 base-mandatory role slots."
+        "formula": "=AND({{Kind}} <> \"machine-hestia\", {{BaseRoleSlotCount}} < 10)",
+        "Description": "Witness: non-hearth societies that don't declare all 10 base-mandatory role slots."
       },
       {
         "name": "Scenarios",
