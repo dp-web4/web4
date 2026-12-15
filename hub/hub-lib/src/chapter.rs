@@ -542,6 +542,8 @@ pub struct Chapter {
     pub roles: BTreeMap<crate::chapter_roles::ChapterRole, crate::chapter_roles::Holding>,
     /// Every place ever offered, open or answered, by offer id.
     pub role_offers: BTreeMap<String, crate::chapter_roles::RoleOffer>,
+    /// Every email that was set aside, by its digest (`intake_filter`).
+    pub filtered: BTreeMap<String, crate::intake_filter::FilteredRecord>,
 }
 
 impl Chapter {
@@ -734,6 +736,7 @@ pub fn check(chapter: &Chapter, event: &HubEvent) -> Result<(), Refusal> {
         return Err(Refusal::Invalid("a confirmation names the waiting act it confirms".into()));
     }
     crate::chapter_roles::check(chapter, event)?;
+    crate::intake_filter::check(chapter, event)?;
     match event {
         HubEvent::ChapterEventListed { event_id, listed, sha256, by, .. } => {
             let e = chapter.events.get(event_id).ok_or_else(|| Refusal::Unknown(format!("no event {event_id}")))?;
@@ -1440,6 +1443,7 @@ pub fn fold(chapter: &mut Chapter, event: &HubEvent, ts: DateTime<Utc>, index: u
         _ => {}
     }
     crate::chapter_roles::fold(chapter, event, ts, index);
+    crate::intake_filter::fold(chapter, event, index);
 }
 
 fn close_proposals(chapter: &mut Chapter, how: ProposalEnd, at: DateTime<Utc>, index: u64, which: impl Fn(&Proposal) -> bool) {

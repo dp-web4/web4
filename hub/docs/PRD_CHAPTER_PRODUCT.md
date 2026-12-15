@@ -52,7 +52,7 @@ Officers already live in email and Slack, and they shouldn't have to learn a new
 - **Notices** (`/admin/api/chapter/notices`): a welcome per person, "you're on this event", and recaps.
   - They're sent by `hub-nudge` alongside nudges and recorded off the ledger in `chapter-notices.json`.
   - A notice moves no job.
-- **Intake** (`hub-intake`): reads new mail from a mailbox over IMAP, through `curl` with a netrc file, so the hub never holds the mailbox login.
+- **Intake** (`hub-intake`): reads new mail from a mailbox over IMAP, through `curl` with a netrc file, so the hub never holds the mailbox login. With each message it reports what the provider said about the sender and what kind of mail it is; the hub filters on that before anything becomes a job (`PRD_CHAPTER_ROLES_INTAKE_MEMBERSHIP.md` §4).
   - It skips auto-replies and the hub's own sender.
   - The hub dedups by Message-ID.
 

@@ -640,7 +640,7 @@ fn parse<T: serde::de::DeserializeOwned>(v: &str, what: &str) -> Result<T, ApiEr
 type Form = axum::extract::Form<std::collections::HashMap<String, String>>;
 
 /// Run one role form: verify the person's page, take the lock, act, and say what happened.
-async fn role_form<F, Fut>(s: RestState, token: String, f: F) -> axum::response::Response
+pub(crate) async fn role_form<F, Fut>(s: RestState, token: String, f: F) -> axum::response::Response
 where
     F: FnOnce(RestState, String, Option<String>) -> Fut,
     Fut: std::future::Future<Output = Result<String, ApiError>>,

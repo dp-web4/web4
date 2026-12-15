@@ -91,9 +91,21 @@ What the runner can and can't do:
   "netrc_file": "/home/<user>/.config/chapter-hub/imap.netrc",
   "state_file": "/home/<user>/.local/state/chapter-hub/intake-state.json",
   "ignore_from": ["chapter@example.org"],
+  "authserv_id": "mx.google.com",
+  "own_lists": ["chapter.example.org"],
   "backfill_days": 1
 }
 ```
+
+**What gets filtered.** The hub sets aside forged senders, newsletters, automatic replies, floods and anyone on the "Never accept" list. Nothing is deleted: whoever answers the chapter's email sees it, and why, under **Filtered email** on their chapter page, for 30 days. Three settings decide how well it works:
+
+- **`authserv_id`**: the name your mailbox's provider puts first in `Authentication-Results` (open any message's original source to see it). Without it, no sender check is made and forged mail isn't caught.
+- **`own_lists`**: **set this if the chapter's address is a Google Group or any other mailing list.** Every email through one carries list headers, so without it all of the chapter's email would be filtered as newsletters. It is the `List-Id` from a message the group delivered. Leave it out otherwise.
+- **`ignore_from`**: copied once into the hub's "Never accept" list. After that, the list on the page is the one that counts. Keep the hub's own sending address in it.
+
+The sender check asks DNS about a sender's domain only when that check failed. `dns_server` names a server to ask; left out, it is the machine's own.
+
+**Upgrading:** restart the hub before `hub-intake`. A new `hub-intake` asks the hub whether it filters, and behaves as before with one that doesn't. Try `hub-intake --dry-run` first.
 
 On a token-mode hub, `hub-intake` takes the same `operator_token_file`.
 
