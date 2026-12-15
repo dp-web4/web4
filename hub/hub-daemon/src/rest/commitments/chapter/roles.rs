@@ -413,38 +413,70 @@ pub(crate) async fn hand_back(
 }
 
 /// Someone stopped answering the chapter's email: the emails still open in their name go to
-/// whoever a new one would go to. Emails they were only the backup on stay as they are; the
-/// person answering them hasn't changed. The caller holds [`COMMITMENT_LOCK`].
+/// whoever a new one would go to first, and those they were the backup on get another backup. The
+/// caller holds [`COMMITMENT_LOCK`].
 pub(crate) async fn move_intake_jobs(
     s: &RestState, leaver: &str, by: &str, via: AckVia, digest: Option<String>,
-) -> Result<u32, ApiError> {
+) -> Result<(), ApiError> {
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
     let now = Utc::now();
     if state.chapter.roles.get(&ChapterRole::Intake).is_some_and(|h| h.holds_at(leaver, now)) {
-        return Ok(0);
+        return Ok(());
     }
-    let Some(inbox) = state.chapter.inbox() else { return Ok(0) };
     // One person is enough here: an email already open is better with whoever is left than with
     // someone who has stopped. (A new one still needs two, as it always has.)
-    let line = intake_line(&state, now);
-    let Some(owner) = line.first().filter(|p| p.party_id != leaver) else { return Ok(0) };
-    let backup = line.iter().skip(1).find(|p| p.party_id != leaver);
-    let jobs: Vec<&Commitment> = state.commitments.values().filter(|c| c.is_open() && c.owner.party_id == leaver)
-        .filter(|c| state.chapter.request_of_commitment(&c.commitment_id).is_some_and(|r| r.committee_id == inbox.committee_id))
-        .collect();
-    for c in &jobs {
-        // Handing a job to its backup swaps the two, which would leave the leaver as backup. Going
-        // through the new backup first ends with both places right.
-        let mut hops = vec![owner.clone()];
-        if let Some(backup) = backup.filter(|_| c.backup.party_id == owner.party_id) {
-            hops.insert(0, backup.clone());
-        }
-        for to in hops {
-            witness_move(s, c, MoveBody { by: by.to_string(), move_kind: MoveKind::Handoff, to: Some(to), note_ref: None },
+    if let Some(owner) = intake_line(&state, now).into_iter().find(|p| p.party_id != leaver) {
+        for c in state.commitments.values().filter(|c| c.is_open() && c.owner.party_id == leaver && is_chapter_email(&state, c)) {
+            // If that was the backup, the two swap, and the next step replaces the leaver.
+            witness_move(s, c, MoveBody { by: by.to_string(), move_kind: MoveKind::Handoff, to: Some(owner.clone()), note_ref: None },
                 via, digest.clone()).await?;
         }
     }
-    Ok(jobs.len() as u32)
+    replace_backup(s, leaver, by, via, digest, false).await
+}
+
+/// A request still with the committee that answers the chapter's email.
+fn is_chapter_email(state: &HubState, c: &Commitment) -> bool {
+    let inbox = state.chapter.inbox().map(|k| k.committee_id.as_str());
+    inbox.is_some() && state.chapter.request_of_commitment(&c.commitment_id).map(|r| r.committee_id.as_str()) == inbox
+}
+
+/// Give every open job someone was the backup on another backup: the chapter's emails, or, when
+/// they are leaving the chapter (`all`), everything. In order: for an email, whoever answers the
+/// chapter's email next; otherwise the job's own leads, then the chapter leads; when leaving, then
+/// anyone in the chapter. Never the owner. The caller holds [`COMMITMENT_LOCK`].
+///
+/// surface: chapter_backup_replace   act: name a new backup on jobs whose backup has gone
+/// S: low/reversible [construct: changes no owner; the next change replaces it]
+/// R: n/a (internal)   W: pass [construct: only for someone who stopped or left, by that act or the sweep's]
+/// O: pass [construct: COMMITMENT_LOCK; commitments::check refuses the owner, the same backup, or a closed job]
+/// A: pass [construct: CommitmentBackupChanged carries by, via and the link's digest]
+/// V: n/a (reversible)
+/// verdict: PASS
+pub(crate) async fn replace_backup(
+    s: &RestState, leaver: &str, by: &str, via: AckVia, digest: Option<String>, all: bool,
+) -> Result<(), ApiError> {
+    let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
+    let now = Utc::now();
+    for c in state.commitments.values().filter(|c| c.is_open() && c.backup.party_id == leaver) {
+        let email = is_chapter_email(&state, c);
+        if !all && !email {
+            continue;
+        }
+        let first = if email { intake_line(&state, now) } else { lead_parties(&state, c) };
+        let anyone = if all { chapter_people(&state) } else { Vec::new() };
+        let next = first.into_iter().chain(chapter_leads(&state, now)).chain(anyone)
+            .find(|p| p.party_id != leaver && p.party_id != c.owner.party_id);
+        match next {
+            Some(to) => {
+                checked_witness(s, HubEvent::CommitmentBackupChanged { commitment_id: c.commitment_id.clone(), to, by: by.to_string(),
+                    via, link_digest: digest.clone() }).await?;
+            }
+            // Still in the chapter, and nobody else could do it: better them than nobody.
+            None => tracing::info!(commitment = %c.commitment_id, "no one else can back this job up; its backup stays"),
+        }
+    }
+    Ok(())
 }
 
 /// The operator's change to who leads: the Chapter-lead holding, in the Sovereign's name (§9).

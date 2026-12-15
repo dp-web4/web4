@@ -1441,6 +1441,10 @@ fn event_summary(event: &HubEvent) -> String {
             "🤝 commitment <code>{}</code> acknowledged by <code>{}</code> <span class=\"muted\">(via {:?})</span>",
             html_escape(commitment_id), html_escape(party_id), via,
         ),
+        HubEvent::CommitmentBackupChanged { commitment_id, to, by, .. } => format!(
+            "↪ commitment <code>{}</code>: {} is the backup now <span class=\"muted\">(by <code>{}</code>)</span>",
+            html_escape(commitment_id), party_label(to), html_escape(by),
+        ),
         HubEvent::CommitmentMoved { commitment_id, by, via, move_kind, to, .. } => format!(
             "↪ commitment <code>{}</code> {:?} by <code>{}</code>{} <span class=\"muted\">(via {:?})</span>",
             html_escape(commitment_id), move_kind, html_escape(by),

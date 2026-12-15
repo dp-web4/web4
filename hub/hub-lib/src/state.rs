@@ -1644,6 +1644,7 @@ impl HubState {
             HubEvent::CommitmentOpened { .. }
             | HubEvent::CommitmentAcknowledged { .. }
             | HubEvent::CommitmentMoved { .. }
+            | HubEvent::CommitmentBackupChanged { .. }
             | HubEvent::CommitmentEscalated { .. }
             | HubEvent::CommitmentResolved { .. }
             | HubEvent::NudgeDelivered { .. } => {

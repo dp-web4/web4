@@ -51,7 +51,7 @@ The Web4 package family currently consists of:
   leaving. New email goes to whoever holds Intake. The roster no longer sets who leads the inbox
   committee; the operator's committee route still does, recorded as the Sovereign's. `CommitteeSet.set_by`
   now names the person who made the change. New events: `chapter_role_held`, `role_offered`,
-  `role_offer_confirmed`, `role_offer_answered`, `chapter_role_notice_given`. **A hub that has written
+  `role_offer_confirmed`, `role_offer_answered`, `chapter_role_notice_given`, `commitment_backup_changed`. **A hub that has written
   these can't go back to an older binary**, which doesn't know them.
 - **`hub init` fills Relations at genesis.** `FOUNDER_ROLES_AT_GENESIS` is now Sovereign + Citizen +
   Membership + Relations, all with the Sovereign LCT. `unfilled_base_roles()` reports Relations for a

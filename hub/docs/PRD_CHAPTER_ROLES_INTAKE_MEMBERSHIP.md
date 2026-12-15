@@ -655,8 +655,12 @@ reuses it for Relations, so S1 should key the standing-lead rule to the role kin
   offer no longer fits and is refused.
 - **Agents and terms are in the shape, and refused** until S5 brings the code that ends them.
 - **A waiting Chapter-lead offer is refused at confirmation if its proposer no longer leads.**
-- **Emails move with Intake; a leaver who was only an email's backup stays named as backup on it.** No
-  existing verb changes a backup without also changing the owner.
+- **Nobody who has gone stays a backup (NOVA's review at `b4e585fe`).** When someone stops holding Intake,
+  the open emails they backed up get a new backup; when someone leaves the chapter, every open job does.
+  The order is fixed: for an email, whoever answers the chapter's email next; for any other job, its
+  committee's leads, then the chapter leads, then anyone in the chapter; never the owner. It is its own
+  event, `CommitmentBackupChanged`, because a handoff can't change a backup without changing the owner. The
+  new backup is told, and a job already waiting on the backup gives them the whole window.
 
 ## 10. Questions for dp: Q1–Q5 ruled 2026-12-09, Q6–Q8 ruled 2026-12-15
 

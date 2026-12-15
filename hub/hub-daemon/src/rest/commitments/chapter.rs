@@ -400,6 +400,9 @@ pub(crate) fn job_story(state: &HubState, book: &ContactBook, c: &Commitment) ->
     for h in &c.handoffs {
         lines.push((h.index, c.opened_at, format!("{} handed it on.", by(&h.previous_owner.party_id))));
     }
+    for b in &c.backup_changes {
+        lines.push((b.index, c.opened_at, format!("{} stopped being the backup.", by(&b.previous.party_id))));
+    }
     for e in &c.escalations {
         let what = match (e.cause, e.step) {
             (commitments::EscalationCause::Stuck, _) => "Someone asked for help, so it moved up.".to_string(),
@@ -1845,7 +1848,8 @@ pub(crate) async fn add_committee(
 /// Someone leaves: off every committee, and their name and address erased. A committee they led
 /// alone falls to the chapter leads until someone takes it. They hand back every role they hold,
 /// and turn down any they were offered. Emails to the chapter they were answering go to whoever
-/// answers next; other jobs in their name stay, and go to their backups when they go quiet.
+/// answers next; other jobs in their name stay, and go to their backups when they go quiet. Every
+/// open job they were the backup on gets another.
 ///
 /// Every refusal is decided before anything is written: either the person comes off everything,
 /// or nothing changes and the page says why. A chapter lead leaves by their own act, never their
@@ -1900,7 +1904,8 @@ pub(crate) async fn leave(s: &RestState, me: &str, via: AckVia, digest: Option<S
     for e in plan.into_iter().chain(committees) {
         chapter_witness(s, e).await?;
     }
-    move_intake_jobs(s, me, me, via, digest).await?;
+    move_intake_jobs(s, me, me, via, digest.clone()).await?;
+    replace_backup(s, me, me, via, digest, true).await?;
     let mut book = load_book(s)?;
     let contact_id = state.invites.contact_of(me).map(str::to_string).unwrap_or_else(|| me.to_string());
     if book.contacts.remove(&contact_id).is_some() {

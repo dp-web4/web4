@@ -305,3 +305,98 @@ async fn leaving_hands_back_every_role_and_the_record_names_the_person() {
     accept_offer(&s, &o, &c.party_id, AckVia::Link, digest()).await.unwrap();
     assert_eq!(leads(&s), [c.party_id.clone()]);
 }
+
+/// NOVA's review of S1: someone who is *only the backup* on an open email, and goes. Their place
+/// is taken by a fixed successor, who is told, and nothing they still hold lets them act.
+#[tokio::test]
+async fn nobody_who_has_gone_stays_a_backup() {
+    let (_dir, s) = fresh_rest_state(None).await;
+    let (a, b, c, d) = (contact(&s, "Ann").await, contact(&s, "Bea").await, contact(&s, "Cy").await, contact(&s, "Di").await);
+    set(&s, None, "Core", &[&a, &c], &[&b], true).await.unwrap();
+    let events = set(&s, None, "Events", &[&d], &[&b], false).await.unwrap();
+    let id = |p: &PartyRef| p.party_id.clone();
+    { let _l = COMMITMENT_LOCK.lock().await;
+      let (o, _) = offer_role(&s, OfferAsk { slot: Slot::Backup, ..primary(&b) }, &a.party_id, AckVia::Link, digest()).await.unwrap();
+      accept_offer(&s, &o, &b.party_id, AckVia::Link, digest()).await.unwrap(); }
+    // One email untouched, one already waiting on the backup, and a job on another committee.
+    let (quiet, waiting) = (email(&s, "<1@x>").await, email(&s, "<2@x>").await);
+    let open = |title: &str, owner: &PartyRef| HubEvent::CommitmentOpened { commitment_id: title.into(), title: title.into(),
+        owner: owner.clone(), backup: b.clone(), leads_role: ch::committee_role(&events), ladder: vec![24, 24], due_at: None,
+        recorded_by: s.sovereign_lct_id, basis: Basis::NamedByOther, group: None, target_at: None };
+    let key = {
+        let _l = COMMITMENT_LOCK.lock().await;
+        checked_witness(&s, HubEvent::CommitmentEscalated { commitment_id: waiting.clone(), step: commitments::EscalationStep::Backup,
+            cause: commitments::EscalationCause::Stuck, silent_since: None, window_hours: None, swept_at: Utc::now() }).await.unwrap();
+        checked_witness(&s, open("venue", &a)).await.unwrap();
+        checked_witness(&s, open("run by its only lead", &d)).await.unwrap();
+        link_key_or_create(&s.paths.root).unwrap()
+    };
+    for job in [&quiet, &waiting] {
+        assert_eq!(held_by(&s, job), (id(&a), id(&b)));
+    }
+    let due = |s: &RestState| due_nudges(&state_of(s), &load_book(s).unwrap(), Utc::now(), None).into_iter()
+        .map(|n| (n["commitment_id"].as_str().unwrap().to_string(), n["party"]["party_id"].as_str().unwrap().to_string(),
+            n["about"].as_str().unwrap().to_string())).collect::<Vec<_>>();
+    assert!(due(&s).contains(&(waiting.clone(), id(&b), "escalated".into())));
+
+    // Bea stops backing the email up, but stays: her other jobs are still hers to back up.
+    { let _l = COMMITMENT_LOCK.lock().await;
+      hand_back(&s, ChapterRole::Intake, 0, &b.party_id, AckVia::Link, digest()).await.unwrap(); }
+    for job in [&quiet, &waiting] {
+        assert_eq!(held_by(&s, job), (id(&a), id(&c)), "the next chapter lead");
+    }
+    assert_eq!(held_by(&s, "venue"), (id(&a), id(&b)));
+    assert!(matches!(last_event(&s), HubEvent::CommitmentBackupChanged { by, via: AckVia::Link, link_digest: Some(_), .. } if by == id(&b)));
+    // The owner of each is as they were, and the one that waited on the backup waits on the new one.
+    assert_eq!(state_of(&s).commitments[&waiting].queue, commitments::QueuePos::Backup);
+    assert!(due(&s).contains(&(waiting.clone(), id(&c), "escalated".into())) && due(&s).contains(&(quiet.clone(), id(&c), "named_backup".into())));
+    assert!(!due(&s).iter().any(|(job, who, _)| (job == &quiet || job == &waiting) && *who == id(&b)));
+
+    // Bea leaves: everything else she backed up moves too.
+    let link = |job: &str| mint_link_at(&key, job, &b.party_id, 0, Utc::now() + chrono::Duration::days(1));
+    let old = [link(&quiet), link(&waiting), link("venue")];
+    { let _l = COMMITMENT_LOCK.lock().await; leave(&s, &b.party_id, AckVia::Link, digest()).await.unwrap(); }
+    assert_eq!(held_by(&s, "venue"), (id(&a), id(&d)), "its committee's lead");
+    assert_eq!(held_by(&s, "run by its only lead"), (id(&d), id(&a)), "its lead owns it, so a chapter lead");
+    let state = state_of(&s);
+    assert!(!state.commitments.values().any(|c| c.is_open() && (c.owner.party_id == b.party_id || c.backup.party_id == b.party_id)));
+    assert!(!due(&s).iter().any(|(_, who, _)| *who == id(&b)), "nothing more is sent to her");
+    let n = entries(&s);
+    for token in old {
+        let claim = verified_link(&s, &token).await.ok().expect("the link still reads");
+        for act in [LinkAct::Ack, LinkAct::Done, LinkAct::Take, LinkAct::Stuck, LinkAct::Update, LinkAct::Handoff] {
+            assert!(act_by_link(&s, &claim, act).await.is_err(), "{act:?}");
+        }
+    }
+    assert_eq!(entries(&s), n, "and nothing she still holds does anything");
+    // The sweep goes to the successor, never to her.
+    let later = Utc::now() + chrono::Duration::hours(25);
+    sweep_once(&s, later).await.unwrap();
+    assert!(!due(&s).iter().any(|(_, who, _)| *who == id(&b)));
+}
+
+/// A new backup who is told once, whatever moved the job last.
+#[tokio::test]
+async fn a_new_backup_is_told_after_a_handoff_too() {
+    let (_dir, s) = fresh_rest_state(None).await;
+    let (a, b, c) = (contact(&s, "Ann").await, contact(&s, "Bea").await, contact(&s, "Cy").await);
+    set(&s, None, "Core", &[&a, &c], &[&b], true).await.unwrap();
+    let job = email(&s, "<1@x>").await;
+    let _l = COMMITMENT_LOCK.lock().await;
+    // Ann gives it to Cy; its backup is whoever the hub put there, and then that person goes.
+    let first = state_of(&s).commitments[&job].clone();
+    let (owner, to) = if first.backup.party_id == c.party_id { (&a, &b) } else { (&a, &c) };
+    witness_move(&s, &first, MoveBody { by: owner.party_id.clone(), move_kind: MoveKind::Handoff, to: Some(to.clone()), note_ref: None },
+        AckVia::Link, digest()).await.unwrap();
+    let gone = state_of(&s).commitments[&job].backup.party_id.clone();
+    replace_backup(&s, &gone, &gone, AckVia::Link, digest(), true).await.unwrap();
+    let now = state_of(&s).commitments[&job].clone();
+    assert!(now.backup.party_id != gone && now.owner.party_id == to.party_id);
+    let told: Vec<_> = now.nudge_targets_to(&[]).into_iter().filter(|t| t.party.party_id == now.backup.party_id).collect();
+    assert_eq!(told.len(), 1);
+    let t = &told[0];
+    chapter_nudge_message(&state_of(&s), &now, t, &|p| p.party_id.clone()).expect("worded");
+    checked_witness(&s, HubEvent::NudgeDelivered { commitment_id: job.clone(), about_index: t.about_index, party_id: t.party.party_id.clone(),
+        channel: "email".into(), ok: true }).await.expect("the carrier can report it");
+    assert!(state_of(&s).commitments[&job].delivered(t.about_index, &t.party.party_id));
+}

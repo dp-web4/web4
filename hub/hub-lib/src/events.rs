@@ -1130,6 +1130,18 @@ pub enum HubEvent {
         link_digest: Option<String>,
     },
 
+    /// Commitments: someone else is the backup now, and the owner is the same. Written when a backup
+    /// leaves the chapter or stops doing the role that put them there, so a job never ends up with
+    /// someone who has gone (chapter roles PRD §3a).
+    CommitmentBackupChanged {
+        commitment_id: String,
+        to: crate::commitments::PartyRef,
+        by: String,
+        via: crate::commitments::AckVia,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link_digest: Option<String>,
+    },
+
     /// Commitments: the queue moved forward. A queue move, never a verdict (C1). Written by the
     /// `stuck` route in K1 and by the sweep in K2. `silent_since` and `window_hours` are set
     /// exactly when `cause` is `silence`.
@@ -1769,6 +1781,7 @@ impl HubEvent {
         "commitment_acknowledged",
         "commitment_escalated",
         "commitment_moved",
+        "commitment_backup_changed",
         "commitment_opened",
         "commitment_resolved",
         "contact_bound",
@@ -1915,6 +1928,7 @@ impl HubEvent {
             Self::CommitmentOpened { .. } => "commitment_opened",
             Self::CommitmentAcknowledged { .. } => "commitment_acknowledged",
             Self::CommitmentMoved { .. } => "commitment_moved",
+            Self::CommitmentBackupChanged { .. } => "commitment_backup_changed",
             Self::CommitmentEscalated { .. } => "commitment_escalated",
             Self::CommitmentResolved { .. } => "commitment_resolved",
             Self::NudgeDelivered { .. } => "nudge_delivered",
