@@ -1456,9 +1456,10 @@ pub enum HubEvent {
     ClientActReported {
         client_id: String,
         report: crate::client_reports::ClientReport,
-        /// The request body exactly as the client sent it. With the signature and the key that was
-        /// registered then, the entry shows on its own that the client signed these fields: a reader
-        /// rebuilds [`crate::client_reports::signing_bytes`] from this, and parses it to `report`.
+        /// The request body exactly as the client sent it. With the signature, the key that was
+        /// registered then and the hub's id (public, and not in the entry), a reader can check that
+        /// the client signed these fields without asking the client for anything: rebuild
+        /// [`crate::client_reports::signing_bytes`] from this, and parse it to `report`.
         signed_body: String,
         signature: String,
         public_key: String,

@@ -150,7 +150,7 @@ web4-hub client report v1
 
 There is no time in it. **Save the body and the headers before the first send, and retry with those same bytes,** however late. If you replace the key first, sign the same body again.
 
-The hub keeps the body exactly as you sent it, with the signature and your public key, so the record shows on its own what you signed.
+The hub keeps the body exactly as you sent it, with the signature and your public key. Anyone who can read the entry and knows the hub's id can check what you signed, without your copy.
 
 **Answers.** Check the status before you read the body: the 429 for too many requests a second is plain text, and a proxy in front of the hub may answer in its own format.
 
