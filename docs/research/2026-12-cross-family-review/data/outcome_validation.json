@@ -1,0 +1,85 @@
+{
+ "n": 117,
+ "is_block": {
+  "yes": 105,
+  "no": 12
+ },
+ "still_block": 113,
+ "n_used": 101,
+ "proxy_by_label": {
+  "acted>acted": 75,
+  "acted>changed_unlinked": 1,
+  "acted>rejected": 1,
+  "acted>unresolved": 2,
+  "changed_unlinked>acted": 4,
+  "merged_unchanged>acted": 2,
+  "merged_unchanged>merged_unchanged": 1,
+  "rejected>acted": 1,
+  "unresolved>acted": 1,
+  "unresolved>unresolved": 13
+ },
+ "outcome_agree": 0.8812,
+ "acted_n": 79,
+ "acted_label_acted": 75,
+ "acted_precision": 0.9494,
+ "label_acted_n": 83,
+ "acted_recall": 0.9036,
+ "truth_all": {
+  "accepted": 26,
+  "confirmed": 60,
+  "unknown": 7,
+  "procedural": 8
+ },
+ "truth_given_acted": {
+  "accepted": 22,
+  "confirmed": 53,
+  "procedural": 4
+ },
+ "truth_by_family": {
+  "claude": {
+   "confirmed": 27,
+   "accepted": 7,
+   "procedural": 1
+  },
+  "gpt": {
+   "accepted": 19,
+   "confirmed": 31,
+   "unknown": 7,
+   "procedural": 7
+  },
+  "kimi": {
+   "confirmed": 2
+  }
+ },
+ "truth_acted_by_family": {
+  "claude": {
+   "confirmed": 27,
+   "accepted": 6
+  },
+  "gpt": {
+   "accepted": 16,
+   "confirmed": 25,
+   "procedural": 4
+  },
+  "kimi": {
+   "confirmed": 1
+  }
+ },
+ "acted_precision_ci": [
+  0.8987,
+  0.9873
+ ],
+ "confirmed_given_acted": 0.6709,
+ "confirmed_given_acted_ci": [
+  0.5696,
+  0.7722
+ ],
+ "conf_or_accepted_given_acted": 0.9494,
+ "conf_or_accepted_given_acted_ci": [
+  0.8987,
+  0.9873
+ ],
+ "procedural_share": 0.0792,
+ "procedural_n": 8,
+ "refuted_n": 0
+}
