@@ -726,6 +726,16 @@ pub(crate) async fn event_page(
         html.push_str(&format!("<li>{}</li>", esc(line)));
     }
     html.push_str("</ol></section>");
+    if v.can_move {
+        let at = v.starts_at.with_timezone(&chapter_offset());
+        html.push_str(&format!("<details><summary>Change the date</summary>\
+            <form method=\"post\" action=\"/h/{}/e/{}/move\" class=\"stack\">\
+            <label>New date<input type=\"date\" name=\"date\" value=\"{}\" required></label>\
+            <label>Start time<input type=\"time\" name=\"time\" value=\"{}\"></label><button>Move it</button>\
+            <p class=\"muted\">Every open step on the checklist gets a new date too, and the people on it each get \
+            one email.</p></form></details>",
+            esc(&claim.token), esc(&v.event_id), at.format("%Y-%m-%d"), at.format("%H:%M")));
+    }
     if v.can_close {
         html.push_str(&format!("<form method=\"post\" action=\"/h/{}/e/{}/close\"><button>The event is over: \
             close it and send the recap</button></form>", esc(&claim.token), esc(&v.event_id)));
@@ -819,6 +829,85 @@ pub(crate) struct PlanBody {
     pub items: Option<Vec<String>>,
 }
 
+/// The date a checklist step aims for, and how long its owner has before silence sends it to the
+/// backup: two days from now at the least, and never a window longer than the hub allows.
+fn step_window(aim: DateTime<Utc>, now: DateTime<Utc>) -> (DateTime<Utc>, u32) {
+    let target = aim.max(now + chrono::Duration::hours(48));
+    (target, ((target - now).num_hours().max(48) as u32).min(commitments::MAX_WINDOW_HOURS))
+}
+
+/// Where an event is moved to.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EventMoveBody {
+    pub date: String,
+    /// Left out: the time of day it has now.
+    #[serde(default)]
+    pub time: String,
+}
+
+/// What moving an event did.
+#[derive(Debug)]
+pub(crate) struct Moved {
+    pub index: u64,
+    pub starts_at: DateTime<Utc>,
+    /// The chapter's list was sent the date it had, and nothing has told it the new one.
+    pub list_has_old_date: bool,
+}
+
+/// Move an event to another date, and its open checklist items with it: its owner, its backup, or
+/// a lead of its committee, as for closing it. The caller holds [`COMMITMENT_LOCK`].
+///
+/// A step the hub knows keeps its distance from the event (the venue, 21 days before). Any other
+/// keeps the distance it had.
+///
+/// surface: chapter_event_moved   act: change an event's date and its open items' dates
+/// S: low/reversible [construct: the same act with the old date; every date stays in `moves`]
+/// R: weak from a page link, as for closing [construct: read_home]
+/// W: pass [construct: can_close_event, re-read under COMMITMENT_LOCK; not_an_assistant_alone, because
+///    the people on its items are emailed]
+/// O: pass [construct: ch::check, which refuses a closed event or a stale `from`, before the append]
+/// A: pass [construct: one ChapterEventMoved carries by, via, both dates and every item's new date]
+/// V: n/a (reversible). Nothing is sent to the chapter's list: an announcement still going out stops
+///    [construct: broadcast_notices, moved_since], and a lead decides whether to send the new date
+/// verdict: PASS
+pub(crate) async fn move_event(
+    s: &RestState, event_id: &str, body: &EventMoveBody, me: &str, via: AckVia, digest: Option<String>,
+) -> Result<Moved, ApiError> {
+    not_an_assistant_alone(via, "move an event")?;
+    let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
+    let e = state.chapter.events.get(event_id).ok_or_else(|| ApiError::not_found("that event isn't here"))?;
+    if !can_close_event(&state, e, me) {
+        return Err(ApiError { status: StatusCode::FORBIDDEN,
+            message: "only the event's owner, its backup or a committee lead can move it".into() });
+    }
+    let time = if body.time.trim().is_empty() {
+        e.starts_at.with_timezone(&chapter_offset()).format("%H:%M").to_string()
+    } else {
+        body.time.clone()
+    };
+    let starts_at = parse_local(&body.date, &time)
+        .ok_or_else(|| ApiError::bad_request("the date or time didn't read; use the date picker"))?;
+    let now = Utc::now();
+    if starts_at < now {
+        return Err(ApiError::bad_request("that date has already passed"));
+    }
+    let items = items_of_event(&state, event_id).into_iter().filter(|c| c.is_open()).map(|c| {
+        let days = CHECKLIST.iter().find(|(_, label, ..)| c.title.ends_with(&format!(": {label}"))).map(|(_, _, days, _)| *days);
+        let aim = match (days, target_of(c)) {
+            (Some(days), _) => starts_at - chrono::Duration::days(days),
+            (None, Some(had)) => had + (starts_at - e.starts_at),
+            (None, None) => starts_at,
+        };
+        let (target_at, window_hours) = step_window(aim, now);
+        ch::ItemDate { commitment_id: c.commitment_id.clone(), target_at, window_hours }
+    }).collect();
+    let index = chapter_witness(s, HubEvent::ChapterEventMoved {
+        event_id: event_id.to_string(), from: e.starts_at, starts_at, items, by: me.to_string(), via, link_digest: digest,
+    }).await?;
+    Ok(Moved { index, starts_at, list_has_old_date: last_told_list(&state, event_id).is_some() })
+}
+
 /// Plan an event and open its checklist. `by` is the planner (a party, or the operator's id).
 /// The caller holds [`COMMITMENT_LOCK`].
 pub(crate) async fn plan_event(
@@ -853,8 +942,7 @@ pub(crate) async fn plan_event(
         if body.items.as_ref().is_some_and(|ids| !ids.iter().any(|i| i == id)) {
             continue;
         }
-        let target = (starts_at - chrono::Duration::days(days)).max(now + chrono::Duration::hours(48));
-        let hours = ((target - now).num_hours().max(48) as u32).min(commitments::MAX_WINDOW_HOURS);
+        let (target, hours) = step_window(starts_at - chrono::Duration::days(days), now);
         let commitment_id = Uuid::new_v4().to_string();
         // A step another committee owns goes to that committee's first two people, and its leads
         // are the last stop; the rest stay with the event's owner and backup.
@@ -1003,9 +1091,7 @@ pub(crate) async fn home_close_event(
     let Some(e) = state.chapter.events.get(&event_id) else {
         return form_page(StatusCode::NOT_FOUND, "Not found", &claim.token, "That event isn't here.");
     };
-    let may = e.owner.party_id == me || e.backup.party_id == me
-        || state.chapter.committees.get(&e.committee_id).is_some_and(|k| is_lead_of(&state, k, &me));
-    if !may {
+    if !can_close_event(&state, e, &me) {
         return form_page(StatusCode::FORBIDDEN, "Not yours", &claim.token,
             "Only the event's owner, its backup or a committee lead can close it.");
     }
@@ -1521,6 +1607,42 @@ pub(crate) fn due_notices(
                 marked done.");
             let subject = if owns.is_empty() { format!("{}: you're a backup", e.title) } else { format!("{}: what's yours", e.title) };
             push(format!("planned:{}:{}", e.event_id, p.party_id), &p, subject, body);
+        }
+        // The event has a new date: one email to each person with a part in it, for the latest move
+        // only. If the chapter's list was told the old date, the committee's leads hear that too.
+        if let Some(m) = e.moves.last().filter(|_| e.closed.is_none() && e.starts_at > now) {
+            let mover = state.invites.canonical_id(&m.by);
+            let stale = list_has_old_date(state, e);
+            let leads: Vec<PartyRef> = state.chapter.committees.get(&e.committee_id)
+                .map(|k| k.leads.iter().map(|p| canonical(state, p)).collect()).unwrap_or_default();
+            let open: Vec<&&Commitment> = event_items.iter().filter(|c| c.is_open()).collect();
+            let mut to: Vec<PartyRef> = Vec::new();
+            for p in [&owner, &backup].into_iter().chain(open.iter().flat_map(|c| [&c.owner, &c.backup]))
+                .chain(leads.iter().filter(|_| stale)) {
+                if p.party_id != mover && !to.iter().any(|q| q.party_id == p.party_id) {
+                    to.push(p.clone());
+                }
+            }
+            for p in to {
+                let short = |c: &Commitment| c.title.rsplit(": ").next().unwrap_or(&c.title).to_string();
+                let owns: Vec<String> = open.iter().filter(|c| c.owner.party_id == p.party_id)
+                    .map(|c| match target_of(c) { Some(d) => format!("{} (by {})", short(c), local_day(d)), None => short(c) }).collect();
+                let backs: Vec<String> = open.iter().filter(|c| c.backup.party_id == p.party_id).map(|c| short(c)).collect();
+                let mut body = format!("{} moved {} to {}.\n", acted_as(&first_name(&name_by_id(state, book, &mover)), m.via),
+                    e.title, local_time(e.starts_at));
+                if !owns.is_empty() {
+                    body.push_str(&format!("\nYours, with the new dates: {}.\n", owns.join(", ")));
+                }
+                if !backs.is_empty() {
+                    body.push_str(&format!("\nYou're the backup on: {}.\n", backs.join(", ")));
+                }
+                if stale && leads.iter().any(|l| l.party_id == p.party_id) {
+                    body.push_str("\nThe chapter's list was told the old date. Nobody on it hears the new one until a lead \
+                        sends it, from the event's page.\n");
+                }
+                body.push_str("\nThere's nothing to answer.");
+                push(format!("moved:{}:{}:{}", e.event_id, m.index, p.party_id), &p, format!("{}: new date", e.title), body);
+            }
         }
         if let Some(cl) = &e.closed {
             let mut lines = Vec::new();
@@ -2290,6 +2412,91 @@ mod tests {
         assert_eq!(notices.iter().filter(|n| n["notice_id"].as_str().unwrap().starts_with("recap:")).count(), 3);
         let recap = notices.iter().find(|n| n["notice_id"].as_str().unwrap().starts_with("recap:")).unwrap();
         assert!(recap["body"].as_str().unwrap().contains("Venue and sponsors confirmed: Given to Alex"));
+    }
+
+    /// The same event on a later date: its open steps follow it, silence about the old dates is
+    /// forgotten, and a call for help isn't.
+    #[tokio::test]
+    async fn a_moved_event_takes_its_open_steps_with_it() {
+        let (_dir, s) = fresh_rest_state(None).await;
+        let (ev, al, sam) = (contact(&s, "Eve Events").await, contact(&s, "Alex Owner").await, contact(&s, "Sam Backup").await);
+        let events = committee(&s, "Technical Events", vec![ev.clone()], vec![al.clone(), sam.clone()], false).await;
+        let day = |n: i64| (Utc::now() + chrono::Duration::days(n)).with_timezone(&chapter_offset()).format("%Y-%m-%d").to_string();
+        let planned = {
+            let _serial = COMMITMENT_LOCK.lock().await;
+            plan_event(&s, PlanBody { title: "December social".into(), date: day(30), time: "17:30".into(),
+                committee_id: events.clone(), owner: al.party_id.clone(), backup: sam.party_id.clone(), items: None },
+                &ev.party_id, AckVia::Link, None, false).await.expect("plan")
+        };
+        let id = planned["event_id"].as_str().unwrap().to_string();
+        let step = |label: &str| items_of_event(&state_of(&s), &id).into_iter().find(|c| c.title.ends_with(label)).unwrap().clone();
+        let (venue, speakers, dayof) = ("Venue and sponsors confirmed", "Speakers confirmed", "Day-of roles and run of show");
+        act_as(&s, &step(speakers).commitment_id, &al.party_id, LinkAct::Done, AckVia::Link, Some("0".repeat(32))).await.expect("done");
+        act_as(&s, &step(dayof).commitment_id, &al.party_id, LinkAct::Stuck, AckVia::Link, Some("1".repeat(32))).await.expect("stuck");
+        // Thirteen days of silence: the venue's old date has passed, and it has climbed.
+        let later = Utc::now() + chrono::Duration::days(13);
+        sweep_once(&s, later).await.expect("sweep");
+        assert_ne!(step(venue).queue, commitments::QueuePos::Owner);
+        let before = state_of(&s);
+        let was = before.chapter.events[&id].starts_at;
+
+        let to = |date: String, time: &str| EventMoveBody { date, time: time.into() };
+        let _serial = COMMITMENT_LOCK.lock().await;
+        // Refused, with nothing written: someone with no say, an assistant, the past, no change.
+        let olu = add_person(&s, &ev.party_id, "Olu Other", "olu@example.org", &events, false, false).await.expect("add").party_id;
+        let entries = s.ledger.try_lock().expect("ledger").len();
+        for (who, via, body, status) in [
+            (&olu, AckVia::Link, to(day(60), ""), StatusCode::FORBIDDEN),
+            (&al.party_id, AckVia::AgentLink, to(day(60), ""), StatusCode::FORBIDDEN),
+            (&al.party_id, AckVia::Link, to(day(-2), ""), StatusCode::BAD_REQUEST),
+            (&al.party_id, AckVia::Link, to("soon".into(), ""), StatusCode::BAD_REQUEST),
+            (&al.party_id, AckVia::Link, to(day(30), "17:30"), StatusCode::CONFLICT),
+        ] {
+            assert_eq!(move_event(&s, &id, &body, who, via, None).await.unwrap_err().status, status, "{body:?}");
+        }
+        assert_eq!(s.ledger.try_lock().expect("ledger").len(), entries);
+
+        let m = move_event(&s, &id, &to(day(60), ""), &al.party_id, AckVia::Link, None).await.expect("the owner may");
+        drop(_serial);
+        assert!(!m.list_has_old_date, "it was never announced");
+        assert_eq!(s.ledger.try_lock().expect("ledger").len(), entries + 1, "one entry moves the event and its steps");
+        let state = state_of(&s);
+        let e = &state.chapter.events[&id];
+        assert_eq!(e.starts_at, was + chrono::Duration::days(30), "left out, the time of day stays");
+        assert_eq!((e.moves.len(), e.moves[0].from, e.moves[0].to), (1, was, e.starts_at));
+        // The venue aims 21 days before the new date and is its owner's again, for as long as it takes.
+        let v = step(venue);
+        assert_eq!(v.target_at, Some(e.starts_at - chrono::Duration::days(21)));
+        assert_eq!((v.queue, v.ladder[0]), (commitments::QueuePos::Owner, commitments::MAX_WINDOW_HOURS));
+        assert!(v.nudge_targets_to(&[]).is_empty(), "nobody is nudged about the old date");
+        // A finished step is history. One somebody asked for help with has its new date and still waits for the help.
+        assert_eq!(step(speakers).target_at, before.commitments[&step(speakers).commitment_id].target_at);
+        let d = step(dayof);
+        assert_eq!(d.target_at, Some(e.starts_at - chrono::Duration::days(2)));
+        assert_eq!(d.queue, commitments::QueuePos::of_step(d.escalations.last().unwrap().step));
+        assert_ne!(d.queue, commitments::QueuePos::Owner);
+        sweep_once(&s, later).await.expect("sweep");
+        assert_eq!(step(venue).queue, commitments::QueuePos::Owner, "silence is counted to the new date");
+
+        // Sam hears once, with the new date; Alex moved it and doesn't. The record says what happened.
+        let book = load_book(&s).unwrap();
+        let state = state_of(&s);
+        let notices = due_notices(&s, &state, &book, &NoticeFile::default(), None, None, Utc::now());
+        let moved: Vec<_> = notices.iter().filter(|n| n["notice_id"].as_str().unwrap().starts_with("moved:")).collect();
+        assert_eq!(moved.len(), 1, "{moved:?}");
+        assert_eq!(moved[0]["party_id"], sam.party_id.as_str());
+        let body = moved[0]["body"].as_str().unwrap();
+        assert!(body.contains(&format!("Alex moved December social to {}", local_time(e.starts_at))), "{body}");
+        assert!(body.contains(venue) && !body.contains(speakers) && !body.contains("list"), "{body}");
+        let view = event_view(&state, &book, &id, &Viewer::Person { party_id: sam.party_id.clone() }, Utc::now()).unwrap();
+        assert!(view.can_move && view.record.iter().any(|l| l.starts_with("Alex moved it from")), "{:?}", view.record);
+
+        // Once it is over it can't move, and nobody is written to about a date any more.
+        let _serial = COMMITMENT_LOCK.lock().await;
+        close_event(&s, &id, &ev.party_id, AckVia::Link, None).await.expect("close");
+        assert_eq!(move_event(&s, &id, &to(day(70), ""), &al.party_id, AckVia::Link, None).await.unwrap_err().status, StatusCode::CONFLICT);
+        assert!(due_notices(&s, &state_of(&s), &book, &NoticeFile::default(), None, None, Utc::now()).iter()
+            .all(|n| !n["notice_id"].as_str().unwrap().starts_with("moved:")));
     }
 
     #[tokio::test]

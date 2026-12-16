@@ -1531,6 +1531,11 @@ fn event_summary(event: &HubEvent) -> String {
             html_escape(title), html_escape(event_id), starts_at.format("%Y-%m-%d %H:%M UTC"),
             party_label(owner), party_label(backup), via,
         ),
+        HubEvent::ChapterEventMoved { event_id, from, starts_at, items, by, via, .. } => format!(
+            "📅 event <code>{}</code> moved from {} to {} by <code>{}</code>, with {} open item(s) <span class=\"muted\">(via {:?})</span>",
+            html_escape(event_id), from.format("%Y-%m-%d %H:%M UTC"), starts_at.format("%Y-%m-%d %H:%M UTC"),
+            html_escape(by), items.len(), via,
+        ),
         HubEvent::ChapterEventClosed { event_id, by, via, .. } => format!(
             "🏁 event <code>{}</code> closed by <code>{}</code> <span class=\"muted\">(via {:?})</span>",
             html_escape(event_id), html_escape(by), via,

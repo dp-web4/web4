@@ -42,9 +42,11 @@ Officers already live in email and Slack, and they shouldn't have to learn a new
 
 - **Committees** (`committee_set`): a name, a purpose, leads and members, as opaque party ids. One committee is marked `inbox`: it answers the chapter's address. Its first two people (leads first) are the owner and backup of each new request.
 - **A chapter commitment** carries `leads_role = committee:<id>`, so the last step of the ladder is that committee's leads. Those leads may be contacts.
-- **Events** (`chapter_event_planned`, `chapter_event_closed`): the checklist items are commitments with `group = event:<id>`.
+- **Events** (`chapter_event_planned`, `chapter_event_moved`, `chapter_event_closed`): the checklist items are commitments with `group = event:<id>`.
   - No item has a `due_at`. On a commitment, a due date means "missed" when it passes, and a late venue still needs a venue.
   - Instead, each item's owner window ends on its target date, then the backup gets 48 hours, then the leads.
+  - **Moving an event** is one entry. It gives the event its new date and every open item a new target date, and each item goes back to its owner, however far up the ladder the old date had taken it. An item somebody asked for help with stays with whoever has it.
+  - Nothing is sent to the chapter's list. An announcement still going out stops, one waiting for a second lead has to be asked for again, and the event's page offers a lead the correction.
 - **Requests** (`request_received`, `request_passed`): an email becomes a commitment with `group = request:<id>` for the inbox committee.
   - Passing it withdraws that commitment and opens one for the receiving committee's first two people, in one act. The record reads as what happened.
   - The sender, the address and the text live in `chapter-intake.json` (0600, erasable) beside the contact book. Only the subject reaches the ledger, as the job's title (C3).
@@ -61,7 +63,7 @@ Officers already live in email and Slack, and they shouldn't have to learn a new
 - **What's disclosed:** a chapter page shows any chapter person what §5b says every member may read: committees, leads, members, and who owns each open job. The text of inbound mail appears only on that job's own page, to the people named on it.
 - **Who may act:**
   - planning an event or adding a to-do needs a lead of that committee;
-  - closing an event needs its owner, its backup, or a lead;
+  - closing an event, or moving it to another date, needs its owner, its backup, or a lead;
   - passing a request needs someone named on it.
   - All of these are re-checked under `COMMITMENT_LOCK`.
 - **What a link is worth:** like K4, it's possession only, and the ledger records `via: link` plus the token's digest. A forwarded chapter page acts as its person. The page says so, and the operator can void every link by rotating the link key.
@@ -71,7 +73,6 @@ Officers already live in email and Slack, and they shouldn't have to learn a new
 - Slack as a nudge channel (an incoming webhook in the carrier).
 - An operator GUI for committees. Today it's a seed script against `/admin/api/chapter/committees`.
 - Time zones with daylight saving. `HUB_CHAPTER_UTC_OFFSET` is a fixed offset.
-- Editing an event's date after planning.
 
 ## 7. Onboarding without homework
 
