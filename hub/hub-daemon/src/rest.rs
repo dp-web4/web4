@@ -2636,6 +2636,8 @@ pub fn router(state: RestState) -> Router {
         .route("/app/v1/me/signout", post(commitments::app_signout))
         .route("/app/v1/prefs", get(commitments::app_prefs_get).post(commitments::app_prefs_set))
         .route("/app/v1/join", post(commitments::app_join))
+        // A registered client's own acts, signed with its key (commitments/chapter/reports.rs).
+        .route("/app/v1/reports", post(commitments::app_report))
         // Joining from the front door, and a person's own preferences (PRD_CHAPTER_LEADS_ASKS §4.4).
         .route("/join", get(commitments::join_page).post(commitments::join_post))
         .route("/join/confirm/:token", get(commitments::join_confirm_page).post(commitments::join_confirm))
@@ -8694,6 +8696,8 @@ pub fn admin_api_router(state: RestState) -> Router {
         .route("/admin/api/chapter/committees", post(commitments::admin_committee_set))
         .route("/admin/api/chapter/clients", get(commitments::admin_clients).post(commitments::admin_client_register))
         .route("/admin/api/chapter/clients/:client_id/revoke", post(commitments::admin_client_revoke))
+        .route("/admin/api/chapter/clients/:client_id/key", post(commitments::admin_client_key))
+        .route("/admin/api/chapter/clients/:client_id/reports", get(commitments::admin_client_reports))
         .route("/admin/api/chapter/events", post(commitments::admin_plan_event))
         .route("/admin/api/chapter/intake", post(commitments::admin_intake))
         .route("/admin/api/chapter/notices", get(commitments::admin_notices_due))

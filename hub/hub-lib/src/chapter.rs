@@ -287,6 +287,8 @@ pub struct Client {
     pub name: String,
     pub redirect_uris: Vec<String>,
     pub origins: Vec<String>,
+    /// The public key it signs its reports with, if the operator gave it one.
+    pub report_key: Option<String>,
     pub revoked: bool,
     pub at: DateTime<Utc>,
     pub index: u64,
@@ -522,6 +524,11 @@ pub struct Chapter {
     pub act_proposals: BTreeMap<String, ActProposal>,
     /// Every client ever registered, live or revoked, by id.
     pub clients: BTreeMap<String, Client>,
+    /// What clients say happened on their side. Shared, because every request clones the
+    /// projection and this is the one part of it that grows with a client's traffic. Left out of
+    /// the serialized state: it is the clients' claims, read from its own operator route.
+    #[serde(skip)]
+    pub reports: std::sync::Arc<crate::client_reports::Reports>,
     /// Each person's credential epoch. Absent is zero.
     pub epochs: BTreeMap<String, u64>,
     /// People who joined from the front page: they receive, and cannot act.
@@ -542,6 +549,11 @@ impl Chapter {
     /// A registered client that hasn't been revoked.
     pub fn live_client(&self, client_id: &str) -> Option<&Client> {
         self.clients.get(client_id).filter(|c| !c.revoked)
+    }
+
+    /// The report a client already sent under this id, if it did.
+    pub fn report(&self, client_id: &str, external_id: &str) -> Option<&crate::client_reports::ReportRecord> {
+        self.reports.get(client_id)?.get(external_id)
     }
 
     /// Whether pages on `origin` may call the contract from a browser: a live client names it.
@@ -843,6 +855,37 @@ pub fn check(chapter: &Chapter, event: &HubEvent) -> Result<(), Refusal> {
             Some(c) if c.revoked => Err(Refusal::Conflict("that client is already revoked".into())),
             Some(_) => Ok(()),
         },
+        HubEvent::ClientKeySet { client_id, public_key, .. } => {
+            let c = chapter.clients.get(client_id).ok_or_else(|| Refusal::Unknown(format!("no client {client_id}")))?;
+            if c.revoked {
+                return Err(Refusal::Conflict("that client is revoked".into()));
+            }
+            if let Some(k) = public_key {
+                crate::client_reports::parse_client_key(k)?;
+            }
+            if c.report_key == *public_key {
+                return Err(Refusal::Conflict("that is already so".into()));
+            }
+            Ok(())
+        }
+        HubEvent::ClientActReported { client_id, report, signed_body, public_key, .. } => {
+            let c = chapter.live_client(client_id).ok_or_else(|| Refusal::Unknown(format!("no client {client_id}")))?;
+            if c.report_key.as_deref() != Some(public_key.as_str()) {
+                return Err(Refusal::Invalid("that isn't the client's key".into()));
+            }
+            report.check()?;
+            // The fields everyone reads are the ones that were signed.
+            if serde_json::from_str::<crate::client_reports::ClientReport>(signed_body).ok().as_ref() != Some(report) {
+                return Err(Refusal::Invalid("the signed body isn't this report".into()));
+            }
+            if chapter.report(client_id, &report.external_id).is_some() {
+                return Err(Refusal::Conflict(format!("{} was already reported", report.external_id)));
+            }
+            match &report.hub_event_id {
+                Some(e) if !chapter.events.contains_key(e) => Err(Refusal::Invalid(format!("hub_event_id: no event {e} here"))),
+                _ => Ok(()),
+            }
+        }
         HubEvent::PartyCredentialsVoided { party_id, epoch, by, .. } => {
             if party_id.is_empty() || by.is_empty() {
                 return Err(Refusal::Invalid("signing out everywhere names the person and who asked".into()));
@@ -1182,13 +1225,23 @@ pub fn fold(chapter: &mut Chapter, event: &HubEvent, ts: DateTime<Utc>, index: u
         HubEvent::ClientRegistered { client_id, name, redirect_uris, origins, .. } => {
             chapter.clients.insert(client_id.clone(), Client {
                 client_id: client_id.clone(), name: name.trim().to_string(), redirect_uris: redirect_uris.clone(),
-                origins: origins.clone(), revoked: false, at: ts, index,
+                origins: origins.clone(), report_key: None, revoked: false, at: ts, index,
             });
         }
         HubEvent::ClientRevoked { client_id, .. } => {
             if let Some(c) = chapter.clients.get_mut(client_id) {
                 c.revoked = true;
             }
+        }
+        HubEvent::ClientKeySet { client_id, public_key, .. } => {
+            if let Some(c) = chapter.clients.get_mut(client_id) {
+                c.report_key = public_key.clone();
+            }
+        }
+        HubEvent::ClientActReported { client_id, report, .. } => {
+            std::sync::Arc::make_mut(&mut chapter.reports).entry(client_id.clone()).or_default()
+                .insert(report.external_id.clone(),
+                    crate::client_reports::ReportRecord { report: report.clone(), at: ts, index });
         }
         HubEvent::PartyCredentialsVoided { party_id, epoch, .. } => {
             chapter.epochs.insert(party_id.clone(), *epoch);
@@ -1764,6 +1817,43 @@ mod tests {
         fold(&mut c, &revoke, Utc::now(), 2);
         assert!(c.live_client("c1").is_none() && !c.origin_allowed("https://a.example"));
         assert!(check(&c, &revoke).is_err());
+    }
+
+    #[test]
+    fn a_client_reports_only_with_its_key_and_each_act_once() {
+        let mut c = Chapter::default();
+        let key = web4_core::crypto::KeyPair::generate().verifying_key().to_hex();
+        let set = |k: Option<&str>| HubEvent::ClientKeySet { client_id: "c1".into(), public_key: k.map(str::to_string), set_by: Uuid::nil() };
+        let said = |id: &str, key: &str, hub_event: Option<&str>| {
+            let body = serde_json::json!({ "external_id": id, "act": "event.publish", "actor_kind": "system",
+                "occurred_at": "2026-12-15T18:00:00Z", "ref": { "type": "event" }, "hub_event_id": hub_event,
+                "content_sha256": format!("sha256:{}", "a".repeat(64)) });
+            HubEvent::ClientActReported { client_id: "c1".into(), signed_body: body.to_string(),
+                report: serde_json::from_value(body).unwrap(), signature: String::new(), public_key: key.into() }
+        };
+        assert!(check(&c, &set(Some(&key))).is_err(), "no such client");
+        fold(&mut c, &HubEvent::ClientRegistered { client_id: "c1".into(), name: "Chapter site".into(),
+            redirect_uris: vec!["https://a.example/cb".into()], origins: vec![], registered_by: Uuid::nil() }, Utc::now(), 1);
+        assert!(check(&c, &said("a1", &key, None)).is_err(), "no key yet");
+        assert!(check(&c, &set(Some("nope"))).is_err() && check(&c, &set(None)).is_err());
+        fold(&mut c, &set(Some(&key)), Utc::now(), 2);
+        assert!(check(&c, &set(Some(&key))).is_err(), "the same key again is no change");
+        assert!(check(&c, &said("a1", &key, None)).is_ok());
+        assert!(check(&c, &said("a1", &"b".repeat(64), None)).is_err(), "another key");
+        assert!(check(&c, &said("a1", &key, Some("nowhere"))).is_err(), "an event the hub doesn't have");
+        let mut other_body = said("a1", &key, None);
+        let HubEvent::ClientActReported { signed_body, .. } = &mut other_body else { unreachable!() };
+        *signed_body = signed_body.replace("event.publish", "event.sign_off");
+        assert!(check(&c, &other_body).is_err(), "fields that aren't the ones signed");
+        let before = c.clone();
+        fold(&mut c, &said("a1", &key, None), Utc::now(), 3);
+        assert_eq!(c.report("c1", "a1").map(|r| r.index), Some(3));
+        assert!(before.report("c1", "a1").is_none(), "a projection read earlier doesn't change underneath its reader");
+        assert!(check(&c, &said("a1", &key, None)).is_err() && check(&c, &said("a2", &key, None)).is_ok());
+        fold(&mut c, &HubEvent::ClientRevoked { client_id: "c1".into(), revoked_by: Uuid::nil() }, Utc::now(), 4);
+        assert!(check(&c, &said("a2", &key, None)).is_err(), "a revoked client reports nothing");
+        assert!(check(&c, &set(None)).is_err());
+        assert!(c.report("c1", "a1").is_some(), "what it said before stays");
     }
 
     #[test]

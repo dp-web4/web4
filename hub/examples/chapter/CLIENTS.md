@@ -96,6 +96,82 @@ Send an `Idempotency-Key` header with a write you may retry. A repeat with the s
 - **A repeat that arrives while the first is still running** is refused (409). Wait a moment and send it again; it then gets the first one's answer.
 - Keys are kept for a day, per person.
 
+## Reporting what happened on your side
+
+A site does things the hub never sees: it publishes an event page, or queues a message. `POST /app/v1/reports` puts such an act on the chapter's record as **the client's claim**. The hub vouches for two things only: whose key signed it, and when it arrived. A report gives nobody a role, moves no job and confirms nothing.
+
+`report-client.mjs` is a working example in plain Node. Run it against a throwaway hub:
+
+```bash
+HUB=/path/to/hub ./demo-hub.sh
+node report-client.mjs --demo
+```
+
+**Set up, once:**
+
+1. The site makes an Ed25519 key pair (`node report-client.mjs --keygen`) and keeps the private key.
+2. The operator registers the client (above) and gives it the public key, as 64 hex digits:
+   ```bash
+   curl -s -X POST http://127.0.0.1:8782/admin/api/chapter/clients/<client_id>/key -H 'content-type: application/json' \
+     -d '{"public_key":"<64 hex digits>"}'
+   ```
+   A new key replaces the old one at once. `null` removes it, and revoking the client stops its reports too.
+3. The site's configuration holds the hub's id: `hub_lct_id` in `/.well-known/web4-hub.json`. Don't read it from there on each send, or the site will sign for whichever hub answers.
+
+**Each report** is a JSON body with these fields. Any other field is refused.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `external_id` | yes | Your own id for this act, used once per client. A random one is best; see below. |
+| `act` | yes | A short name you choose, such as `event.publish` |
+| `actor_kind` | yes | `person`, `agent`, `system` or `visitor` |
+| `actor` | for `person` and `agent` only | Who did it. For `agent`, the person whose AI it was. See below. |
+| `follows` | no | The `external_id` of an earlier act that led to this one. You may name one you never reported. |
+| `occurred_at` | yes | When you say it happened (RFC 3339) |
+| `ref` | yes | Your own record: `type`, with an optional `id` and `url` |
+| `content_sha256` | yes | `sha256:` and 64 hex digits: a salted digest of the content |
+| `hub_event_id` | no | The hub event it concerns. It has to exist. |
+
+**Nothing in a report can be erased, so nothing in it may identify a person.**
+
+- **`actor` must be a value you can make meaningless.** Use a random one, made for this purpose and kept in your own table. When someone deletes their account, destroy that row. Never send an account id: it is a stable handle on a person.
+- **`external_id`, `follows` and `ref` (`id` and `url`) can lead back to a person too.** Say `external_id` is the id of a row in your own history, and that row names who acted. Destroying the `actor` row then changes nothing: anyone who can read your history still finds the name. If one of these leads to a row on your side that names a person, you must be able to clear that name too. The time and the act can also match such a row, even when `external_id` is random. The record points at nobody only once both are gone, the `actor` row and the name in your history.
+- **Salt the digest** and keep the salt with the content. A digest of something short, like an address, can be guessed.
+- The hub refuses spaces, `@` and `%40` in ids and links. That catches a slip. It can't recognise a name.
+
+**Signing.** Send two headers with the body: `X-Client-Id`, and `X-Client-Signature` (the Ed25519 signature as 128 hex digits). What is signed is four lines, each ended by a newline:
+
+```
+web4-hub client report v1
+<the hub's id>
+<the client_id>
+<SHA-256 of the body exactly as sent, 64 lowercase hex digits>
+```
+
+There is no time in it. **Save the body and the headers before the first send, and retry with those same bytes,** however late. If you replace the key first, sign the same body again.
+
+The hub keeps the body exactly as you sent it, with the signature and your public key. Anyone who can read the entry and knows the hub's id can check what you signed, without your copy.
+
+**Answers.** Check the status before you read the body: the 429 for too many requests a second is plain text, and a proxy in front of the hub may answer in its own format.
+
+| Status | Meaning | What to do |
+|---|---|---|
+| 200 | `recorded`, with `record_index`. `repeat: true` means the hub already had it. | Done |
+| 400, 413 | Not a well-formed report | Fix it; the same bytes will never be taken |
+| 401 | The signature isn't accepted. The answer doesn't say which part was wrong. | Check the client id, the key, the hub's id and that the body is sent as signed |
+| 403 | The chapter's rules don't take that report | Ask the operator |
+| 409 | That `external_id` was already reported with different content | Use a new id for a new act |
+| 429 | Too many: over 2,000 new reports in a day, or too many requests a second | Keep it and send it later |
+| 503, other 5xx | The hub can't record just now | Send it again later |
+
+A repeat is judged by what the report says, so a retry signed again, or with its JSON laid out differently, is still a repeat.
+
+The operator reads a client's newest reports at `GET /admin/api/chapter/clients/<client_id>/reports`. Each shows what the client says apart from what the hub knows, and whether the act it follows was reported here.
+
+**Rehearsing on a copy of a hub:** the copy has the same id as the original, so a report signed for one is good at the other. Register a separate client and key on the copy.
+
+**Before the first deploy of this on an existing hub:** once a `client_key_set` or `client_act_reported` entry is on the record, an older hub binary can't open it. Going back means restoring the backup taken before, not swapping the binary.
+
 ## An agent as a client
 
 A person can hand their own AI assistant the chapter. The hub speaks the Model Context Protocol at `POST /mcp`.
