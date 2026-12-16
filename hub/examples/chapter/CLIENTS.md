@@ -96,6 +96,12 @@ Send an `Idempotency-Key` header with a write you may retry. A repeat with the s
 - **A repeat that arrives while the first is still running** is refused (409). Wait a moment and send it again; it then gets the first one's answer.
 - Keys are kept for a day, per person.
 
+**Moving an event.** `POST /app/v1/events/{event_id}/move` with `{"date": "2027-01-21", "time": "18:00"}`, in the chapter's own time. Leave `time` out to keep the time of day it has.
+
+- The event keeps its id, and every open checklist item gets a new date with it. The people on them are emailed.
+- `can_move` on the event says whether to draw the button.
+- If the answer has `list_has_old_date: true`, the chapter's list was told the old date and the hub won't correct that by itself. Tell the lead. They send the new date with `POST /app/v1/events/{event_id}/broadcast` and `{"kind": "correction"}`.
+
 ## An agent as a client
 
 A person can hand their own AI assistant the chapter. The hub speaks the Model Context Protocol at `POST /mcp`.
@@ -106,7 +112,7 @@ A person can hand their own AI assistant the chapter. The hub speaks the Model C
   ```
 - **The assistant acts as that person,** and the hub records each thing it does as done by an agent (`agent_link`), not by the person. That holds for anything used at `/mcp`: a hosted assistant that signed in through the sign-in tool is an agent there too.
 - **It is offered the tools of the roles its person holds:** a visitor's, a chapter person's, a lead's. Each tool is one route of this contract.
-- **What an assistant on a link can't do:** plan an event or add a milestone (each puts other people on jobs and emails them; its person does those). Also: send a message to other people on its own (it waits for a person), and confirm something that is waiting for a second lead.
+- **What an assistant on a link can't do:** plan an event, move one to another date, or add a milestone (each puts other people on jobs or changes their dates, and emails them; its person does those). Also: send a message to other people on its own (it waits for a person), and confirm something that is waiting for a second lead.
 - **To cut it off,** the person presses "Sign out everywhere" on their chapter page. The link also stops after 30 days.
 
 With no key at all, an agent gets the visitor's tools: read the public chapter, and ask to join.
@@ -118,5 +124,5 @@ With no key at all, an agent gets the visitor's tools: read the public chapter, 
 - **Ask `GET /app/v1/me` first.** It answers `signed_in: false` for a visitor, without an error.
 - **A 401 means the credential wasn't accepted,** not that the person is a visitor. Don't fall back to the public view silently.
 - **Keep protocol words off the screen.** The contract uses none, so a client has none to leak.
-- **`mine`, `can_close` and `can_edit` are for drawing a screen.** The hub decides again on every write. Hide a button if you like; never treat it as permission.
+- **`mine`, `can_close`, `can_move` and `can_edit` are for drawing a screen.** The hub decides again on every write. Hide a button if you like; never treat it as permission.
 - **Show `waiting` as waiting.** The act hasn't happened. Say who can confirm it.

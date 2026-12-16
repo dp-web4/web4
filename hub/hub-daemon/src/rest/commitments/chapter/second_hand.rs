@@ -96,7 +96,7 @@ pub(crate) fn builtin_floor(action: &str) -> Option<u8> {
 pub(crate) fn not_an_assistant_alone(via: AckVia, what: &str) -> Result<(), ApiError> {
     if via == AckVia::AgentLink {
         return Err(ApiError { status: StatusCode::FORBIDDEN, message: format!(
-            "an assistant can't {what} by itself: it puts other people on jobs and emails them. Its person does that from their own chapter page") });
+            "an assistant can't {what} by itself: it puts other people on jobs, or changes their dates, and emails them. Its person does that from their own chapter page") });
     }
     Ok(())
 }

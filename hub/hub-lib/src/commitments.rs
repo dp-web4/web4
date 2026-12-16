@@ -282,6 +282,13 @@ impl Commitment {
     pub fn is_open(&self) -> bool {
         self.resolved.is_none()
     }
+
+    /// Somebody asked for help and it isn't back with the owner since, even if silence then took
+    /// it further. A climb always starts at the backup, so this reads back to the last such step.
+    fn help_wanted(&self) -> bool {
+        let climb = self.escalations.iter().rposition(|e| e.step == EscalationStep::Backup).unwrap_or(0);
+        self.queue != QueuePos::Owner && self.escalations[climb..].iter().any(|e| e.cause == EscalationCause::Stuck)
+    }
 }
 
 fn commitment_id(event: &HubEvent) -> Option<&str> {
@@ -689,6 +696,27 @@ pub fn fold(commitments: &mut BTreeMap<String, Commitment>, event: &HubEvent, ts
             c.queue = QueuePos::of_step(*step);
             c.queue_since = ts;
             c.escalations.push(Escalation { step: *step, cause: *cause, window_hours: *window_hours, index });
+        }
+        // The event these items belong to has a new date (`crate::chapter`). Each open one aims for
+        // its new date, and its owner has until then: the queue returns to them, whoever the old
+        // date's silence had sent it to. An item somebody asked for help with stays where that put
+        // it, because a new date doesn't answer them.
+        HubEvent::ChapterEventMoved { event_id, items, .. } => {
+            let group = crate::chapter::event_group(event_id);
+            for i in items {
+                let Some(c) = open_mut(commitments, &i.commitment_id) else { continue };
+                if c.group.as_deref() != Some(group.as_str()) {
+                    continue;
+                }
+                c.target_at = Some(i.target_at);
+                if let Some(first) = c.ladder.first_mut() {
+                    *first = i.window_hours;
+                }
+                if !c.help_wanted() {
+                    c.queue = QueuePos::Owner;
+                    c.queue_since = ts;
+                }
+            }
         }
         HubEvent::NudgeDelivered { commitment_id, about_index, party_id, channel, ok } => {
             let Some(c) = commitments.get_mut(commitment_id) else { return };
