@@ -465,6 +465,7 @@ pub(crate) async fn replace_backup(
         }
         let first = if email { intake_line(&state, now) } else { lead_parties(&state, c) };
         let anyone = if all { chapter_people(&state) } else { Vec::new() };
+        // (`left_without_a_backup` relies on `anyone`: when leaving, only the owner is passed over.)
         let next = first.into_iter().chain(chapter_leads(&state, now)).chain(anyone)
             .find(|p| p.party_id != leaver && p.party_id != c.owner.party_id);
         match next {
@@ -472,11 +473,22 @@ pub(crate) async fn replace_backup(
                 checked_witness(s, HubEvent::CommitmentBackupChanged { commitment_id: c.commitment_id.clone(), to, by: by.to_string(),
                     via, link_digest: digest.clone() }).await?;
             }
+            // `leave` refuses before its first entry when this would happen.
+            None if all => tracing::error!(commitment = %c.commitment_id, "someone left and nobody could take over as this job's backup"),
             // Still in the chapter, and nobody else could do it: better them than nobody.
             None => tracing::info!(commitment = %c.commitment_id, "no one else can back this job up; its backup stays"),
         }
     }
     Ok(())
+}
+
+/// The open jobs that would still name `leaver` as their backup once they had gone, because the
+/// job's owner would be the only person left. `after` is the chapter without them. Only a chapter
+/// where no committee answers the email can get here: that committee always keeps two people.
+pub(crate) fn left_without_a_backup<'a>(after: &'a HubState, leaver: &str) -> Vec<&'a Commitment> {
+    let people = chapter_people(after);
+    after.commitments.values().filter(|c| c.is_open() && c.backup.party_id == leaver
+        && !people.iter().any(|p| p.party_id != leaver && p.party_id != c.owner.party_id)).collect()
 }
 
 /// The operator's change to who leads: the Chapter-lead holding, in the Sovereign's name (§9).

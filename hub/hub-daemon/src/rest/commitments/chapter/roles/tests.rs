@@ -375,6 +375,60 @@ async fn nobody_who_has_gone_stays_a_backup() {
     assert!(!due(&s).iter().any(|(_, who, _)| *who == id(&b)));
 }
 
+/// NOVA's second review of S1: with nobody left to take over as backup, leaving is refused before
+/// anything is written, and works once the job is finished or someone joins.
+#[tokio::test]
+async fn nobody_leaves_a_job_without_a_backup() {
+    // No committee answers the email yet, so nothing else keeps two people in the chapter.
+    for someone_joins in [false, true] {
+        let (_dir, s) = fresh_rest_state(None).await;
+        let (a, b, c) = (contact(&s, "Ann").await, contact(&s, "Bea").await, contact(&s, "Cy").await);
+        let events = set(&s, None, "Events", &[&a], &[&b], false).await.unwrap();
+        {
+            let _l = COMMITMENT_LOCK.lock().await;
+            checked_witness(&s, HubEvent::CommitmentOpened { commitment_id: "venue".into(), title: "Book the venue".into(),
+                owner: a.clone(), backup: b.clone(), leads_role: ch::committee_role(&events), ladder: vec![24, 24], due_at: None,
+                recorded_by: s.sovereign_lct_id, basis: Basis::NamedByOther, group: None, target_at: None }).await.unwrap();
+            let n = entries(&s);
+            let e = leave(&s, &b.party_id, AckVia::Link, digest()).await.unwrap_err();
+            assert_eq!(e.status, StatusCode::BAD_REQUEST);
+            assert!(e.message.contains("Book the venue") && e.message.contains("Nothing was changed"), "{}", e.message);
+            assert_eq!(entries(&s), n, "nothing was written");
+            assert!(knows(&state_of(&s), &b.party_id) && load_book(&s).unwrap().contacts.contains_key(&b.party_id));
+            if !someone_joins {
+                checked_witness(&s, HubEvent::CommitmentResolved { commitment_id: "venue".into(), outcome: commitments::Outcome::Done,
+                    by: a.party_id.clone(), resolved_at: Utc::now(), owner_acknowledged: false, link_digest: None }).await.unwrap();
+            }
+        }
+        if someone_joins {
+            set(&s, Some(&events), "Events", &[&a], &[&b, &c], false).await.unwrap();
+        }
+        let _l = COMMITMENT_LOCK.lock().await;
+        leave(&s, &b.party_id, AckVia::Link, digest()).await.expect("now she can go");
+        assert!(!knows(&state_of(&s), &b.party_id));
+        if someone_joins {
+            assert_eq!(held_by(&s, "venue"), (a.party_id.clone(), c.party_id.clone()));
+        }
+    }
+}
+
+/// The same for the chapter's email: the committee that answers it keeps two people, so the last
+/// two can't come apart, whichever of them the job is with.
+#[tokio::test]
+async fn the_last_two_who_answer_the_email_cannot_come_apart() {
+    let (_dir, s) = fresh_rest_state(None).await;
+    let (a, b) = (contact(&s, "Ann").await, contact(&s, "Bea").await);
+    set(&s, None, "Core", &[&a, &b], &[], true).await.unwrap();
+    let job = email(&s, "<1@x>").await;
+    let _l = COMMITMENT_LOCK.lock().await;
+    let (n, held) = (entries(&s), held_by(&s, &job));
+    for who in [&a, &b] {
+        let e = leave(&s, &who.party_id, AckVia::Link, digest()).await.unwrap_err();
+        assert!(e.message.contains("needs two people") && e.message.contains("Nothing was changed"), "{}", e.message);
+    }
+    assert_eq!((entries(&s), held_by(&s, &job)), (n, held));
+}
+
 /// A new backup who is told once, whatever moved the job last.
 #[tokio::test]
 async fn a_new_backup_is_told_after_a_handoff_too() {

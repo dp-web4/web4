@@ -1849,7 +1849,8 @@ pub(crate) async fn add_committee(
 /// alone falls to the chapter leads until someone takes it. They hand back every role they hold,
 /// and turn down any they were offered. Emails to the chapter they were answering go to whoever
 /// answers next; other jobs in their name stay, and go to their backups when they go quiet. Every
-/// open job they were the backup on gets another.
+/// open job they were the backup on gets another; if nobody is left to be one, they can't leave
+/// until the job is finished or someone joins.
 ///
 /// Every refusal is decided before anything is written: either the person comes off everything,
 /// or nothing changes and the page says why. A chapter lead leaves by their own act, never their
@@ -1901,6 +1902,19 @@ pub(crate) async fn leave(s: &RestState, me: &str, via: AckVia, digest: Option<S
         committees.push(committee_with(k, leads, members, by));
     }
     dry_run(&state.chapter, &committees).map_err(unchanged)?;
+    for e in &committees {
+        ch::fold(&mut state.chapter, e, now, u64::MAX);
+    }
+    // Nobody who has gone stays a backup, so with nobody to take over they can't go yet.
+    let stranded = left_without_a_backup(&state, me);
+    if let Some(first) = stranded.first() {
+        let (what, them) = match stranded.len() {
+            1 => (format!("\u{201c}{}\u{201d}", first.title), "it"),
+            n => (format!("\u{201c}{}\u{201d} and {} more", first.title, n - 1), "them"),
+        };
+        return Err(ApiError::bad_request(format!(
+            "if you leave now, nobody is left to back up {what}. Finish {them} first, or have someone else added to the chapter. Nothing was changed.")));
+    }
     for e in plan.into_iter().chain(committees) {
         chapter_witness(s, e).await?;
     }

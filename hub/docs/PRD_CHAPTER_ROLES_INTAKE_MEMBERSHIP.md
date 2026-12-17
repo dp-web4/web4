@@ -661,6 +661,11 @@ reuses it for Relations, so S1 should key the standing-lead rule to the role kin
   committee's leads, then the chapter leads, then anyone in the chapter; never the owner. It is its own
   event, `CommitmentBackupChanged`, because a handoff can't change a backup without changing the owner. The
   new backup is told, and a job already waiting on the backup gives them the whole window.
+- **Nobody leaves a job without a backup (NOVA's review at `ba6de365`).** If the job's owner would be the
+  only person left, leaving is refused before anything is written, and the message names the job. They can go
+  once it is finished or someone joins. This matters only where no committee answers the chapter's email: that
+  committee already has to keep two people. Someone who only stops holding Intake is still in the chapter, so
+  with nobody else to take over they stay the backup.
 
 ## 10. Questions for dp: Q1–Q5 ruled 2026-12-09, Q6–Q8 ruled 2026-12-15
 
