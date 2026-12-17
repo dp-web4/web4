@@ -667,6 +667,26 @@ reuses it for Relations, so S1 should key the standing-lead rule to the role kin
   committee already has to keep two people. Someone who only stops holding Intake is still in the chapter, so
   with nobody else to take over they stay the backup.
 
+**As built in S2 (2026-12-15).** Where the code had to choose:
+
+- **The chapter's own mailing list (`own_lists`).** §4 filters on `List-Id` and `Precedence: list`. If the
+  chapter's address is itself a Google Group, every email carries both, strangers' first questions
+  included. The operator names the group, and its headers then say nothing.
+- **An address speaks before its domain.** With `example.org` blocked, "Not spam" on one person there has
+  to let their next email through, so an exact address on either list is read before the domain.
+- **Parent domains are found by walking up the name,** not from the public suffix list, which the hub
+  doesn't carry. The walk stops at two labels and asks at most five names.
+- **No record found after a DMARC fail reads as `unknown`, not `none`:** our provider had a policy to fail.
+- **`auth_fail` needs an outright `fail` from both checks.** `softfail` is not a fail, and `dmarc=none`
+  counts as absent.
+- **The trusted header is only as good as the provider.** A provider that neither stamps every message nor
+  strips a forged copy of its own id would let a forged verdict through. Gmail does both.
+- **The rate counts by the hub's clock,** since `Date:` is the sender's to write.
+- **Digests on the record are keyed** with the hub's link key. A plain hash of an email address can be guessed.
+- **While nobody holds Intake, the chapter leads see the Filtered page,** as they cover its email.
+- **`ignore_from` is imported when the carrier first meets a hub that filters.** The carrier asks the hub
+  first, so a new carrier with an old hub still skips auto-replies itself.
+
 ## 10. Questions for dp: Q1–Q5 ruled 2026-12-09, Q6–Q8 ruled 2026-12-15
 
 dp agreed to the recommendations on Q1, Q2, Q4 and Q5 as written here, and overruled the one on Q3.

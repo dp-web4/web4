@@ -2666,6 +2666,10 @@ pub fn router(state: RestState) -> Router {
         .route("/h/:token/roles/offer", post(commitments::home_role_offer))
         .route("/h/:token/roles/handback", post(commitments::home_role_handback))
         .route("/h/:token/offers/:offer_id/:what", post(commitments::home_offer_act))
+        // Email that was set aside, and who is always or never accepted (§4).
+        .route("/h/:token/filtered", get(commitments::home_filtered))
+        .route("/h/:token/filtered/lists", post(commitments::home_filter_list))
+        .route("/h/:token/filtered/:id/:what", post(commitments::home_filtered_act))
         .route("/h/:token/leave", get(commitments::leave_page).post(commitments::leave_act))
         // Committee plans, milestones and needs (PRD_CHAPTER_LEADS_ASKS §4.2), and the core team's view.
         .route("/h/:token/team", get(commitments::team_page))
@@ -8704,6 +8708,8 @@ pub fn admin_api_router(state: RestState) -> Router {
         .route("/admin/api/chapter/clients/:client_id/reports", get(commitments::admin_client_reports))
         .route("/admin/api/chapter/events", post(commitments::admin_plan_event))
         .route("/admin/api/chapter/intake", post(commitments::admin_intake))
+        .route("/admin/api/chapter/intake/filter", get(commitments::admin_filter_status))
+        .route("/admin/api/chapter/intake/filter/import", post(commitments::admin_filter_import))
         .route("/admin/api/chapter/notices", get(commitments::admin_notices_due))
         .route("/admin/api/chapter/notices/sent", post(commitments::admin_notice_sent))
         .route("/admin/api/chapter/home-link/:party_id", get(commitments::admin_home_link))

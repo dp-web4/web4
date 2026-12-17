@@ -3573,6 +3573,8 @@ mod tests {
             "/h/:token/e/:event_id/broadcast",
             "/h/:token/e/:event_id/list",
             "/h/:token/e/:event_id/recap",
+            // Filtered email: the list form, driven through change_list by rest/commitments/chapter/filtered.rs.
+            "/h/:token/filtered/lists",
             // Committee plans and needs (PRD_CHAPTER_LEADS_ASKS §4.2): lead forms, driven end-to-end
             // through set_plan / add_milestone / post_need / close_need by rest/commitments/chapter/plans.rs.
             "/h/:token/k/:committee_id/milestone",
