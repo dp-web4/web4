@@ -1,0 +1,133 @@
+branch_prefix,model_in_trailer,pr_month,commits
+cbp,Claude Fable 5,2026-08,94
+cbp,Claude Fable 5,2026-09,13
+cbp,Claude Fable 5.1,2026-09,72
+cbp,Claude Fable 5.1,2026-10,41
+cbp,Claude Fable 5.2,2026-12,13
+cbp,Claude Opus 4.7,2026-06,2
+cbp,Claude Opus 4.8,2026-06,1
+cbp,Claude Opus 4.8,2026-08,55
+cbp,Claude Opus 4.8,2026-09,2
+cbp,Claude Opus 5,2026-07,55
+cbp,Claude Opus 5,2026-08,352
+cbp,Claude Opus 5,2026-09,249
+cbp,Claude Opus 5.5,2026-08,2
+cbp,Claude Opus 5.5,2026-09,178
+cbp,Claude Opus 5.5,2026-10,230
+cbp,Claude Opus 5.5,2026-11,52
+cbp,Claude Opus 5.5,2026-12,34
+cbp,Codex,2026-08,1
+cbp,Codex,2026-09,1
+cbp,Codex,2026-10,1
+cbp,Kimi,2026-08,5
+cbp,kimi-code,2026-08,3
+cbp,legion-claude,2026-10,1
+cbp-pm,Claude Fable 5.2,2026-12,10
+cbp-pm,Claude Opus 5.5,2026-11,20
+cbp-pm,Claude Opus 5.5,2026-12,32
+claude,Claude Fable 5,2026-08,21
+claude,Claude Fable 5,2026-09,13
+claude,Claude Fable 5.1,2026-09,29
+claude,Claude Fable 5.2,2026-11,5
+claude,Claude Opus 5,2026-08,44
+claude,Claude Opus 5,2026-09,69
+claude,Claude Opus 5.5,2026-10,109
+claude,Claude Opus 5.5,2026-11,94
+claude,Claude Opus 5.5,2026-12,16
+claude,Codex,2026-08,8
+claude,Codex,2026-10,3
+codex,Claude,2026-08,1
+codex,Claude Fable 5.2,2026-11,1
+codex,Claude Opus 5,2026-07,10
+codex,Claude Opus 5,2026-08,1
+codex,Claude Opus 5.5,2026-11,5
+codex,Codex,2026-08,25
+codex,Codex,2026-09,4
+codex,Codex,2026-10,14
+codex,Codex,2026-11,8
+gpt,Claude Fable 5,2026-08,1
+gpt,Claude Fable 5.1,2026-09,4
+gpt,Claude Opus 5,2026-09,1
+gpt,Claude Opus 5.5,2026-09,3
+gpt,Claude Opus 5.5,2026-10,1
+hub,Claude Fable 5,2026-07,1
+hub,Claude Fable 5,2026-08,12
+hub,Claude Fable 5.1,2026-09,14
+hub,Claude Fable 5.2,2026-11,21
+hub,Claude Fable 5.2,2026-12,110
+hub,Claude Opus 4.8,2026-06,36
+hub,Claude Opus 4.8,2026-07,7
+hub,Claude Opus 5,2026-07,8
+hub,Claude Opus 5,2026-08,62
+hub,Claude Opus 5,2026-09,49
+hub,Claude Opus 5.5,2026-09,9
+hub,Claude Opus 5.5,2026-10,159
+hub,Claude Opus 5.5,2026-11,7
+hub,Claude Opus 5.5,2026-12,41
+kimi,Claude Fable 5,2026-08,19
+kimi,Claude Fable 5.2,2026-11,822
+kimi,Claude Opus 4.8,2026-08,1
+kimi,Claude Opus 5,2026-08,26
+kimi,Claude Opus 5,2026-09,1
+kimi,Claude Opus 5.5,2026-09,2
+kimi,Claude Opus 5.5,2026-11,113
+kimi,Codex,2026-08,6
+kimi,Kimi,2026-08,24
+kimi,Kimi Code,2026-08,1
+legion,Claude,2026-11,4
+legion,Claude,2026-12,5
+legion,Claude Fable 5,2026-08,3
+legion,Claude Fable 5.1,2026-09,171
+legion,Claude Fable 5.1,2026-11,6
+legion,Claude Fable 5.2,2026-12,3
+legion,Claude Opus 5,2026-07,4
+legion,Claude Opus 5,2026-08,14
+legion,Claude Opus 5,2026-09,178
+legion,Claude Opus 5.5,2026-09,72
+legion,Claude Opus 5.5,2026-10,101
+legion,Claude Opus 5.5,2026-11,37
+legion,Claude Opus 5.5,2026-12,40
+legion,Codex,2026-09,1
+legion,Kimi,2026-08,1
+mcnugget,Claude Fable 5.1,2026-09,26
+mcnugget,Claude Opus 4.8,2026-09,2
+mcnugget,Claude Opus 5,2026-07,9
+mcnugget,Claude Opus 5,2026-08,1
+mcnugget,Claude Opus 5,2026-09,14
+mcnugget,Claude Opus 5.5,2026-09,29
+mcnugget,Claude Opus 5.5,2026-10,43
+mcnugget,Claude Opus 5.5,2026-11,72
+nomad,Claude Fable 5,2026-08,6
+nomad,Claude Fable 5,2026-09,3
+nomad,Claude Fable 5.1,2026-09,1
+nomad,Claude Fable 5.2,2026-12,1
+nomad,Claude Opus 4.6,2026-09,2
+nomad,Claude Opus 4.8,2026-07,2
+nomad,Claude Opus 5,2026-09,6
+nomad,Claude Opus 5.5,2026-09,10
+nomad,Claude Opus 5.5,2026-10,5
+nomad,Claude Opus 5.5,2026-11,16
+nomad,Claude Opus 5.5,2026-12,7
+nova,Claude Fable 5.2,2026-11,1
+pub,Claude Opus 5,2026-09,3
+pub,Claude Opus 5.5,2026-09,1
+pub,Claude Opus 5.5,2026-10,4
+pub,Claude Opus 5.5,2026-11,8
+pub,Nova,2026-11,1
+sprout,Claude Fable 5.1,2026-09,25
+sprout,Claude Fable 5.2,2026-11,31
+sprout,Claude Fable 5.2,2026-12,7
+sprout,Claude Opus 5,2026-09,35
+sprout,Claude Opus 5.5,2026-09,26
+sprout,Claude Opus 5.5,2026-10,174
+sprout,Claude Opus 5.5,2026-11,101
+sprout,Claude Opus 5.5,2026-12,22
+sprout,Codex,2026-10,2
+thor,Claude Fable 5.1,2026-09,6
+thor,Claude Fable 5.2,2026-12,8
+thor,Claude Opus 4.6,2026-04,1
+thor,Claude Opus 5,2026-07,2
+thor,Claude Opus 5.5,2026-09,12
+thor,Claude Opus 5.5,2026-10,10
+thor,Claude Opus 5.5,2026-12,21
+thor,Nova,2026-12,1

@@ -93,12 +93,12 @@ impl Drop for Claim {
     }
 }
 
-fn json_answer(status: StatusCode, body: &serde_json::Value) -> axum::response::Response {
+pub(crate) fn json_answer(status: StatusCode, body: &serde_json::Value) -> axum::response::Response {
     use axum::response::IntoResponse;
     (status, [(axum::http::header::CACHE_CONTROL, "no-store")], Json(body.clone())).into_response()
 }
 
-fn refusal(e: ApiError) -> (StatusCode, serde_json::Value) {
+pub(crate) fn refusal(e: ApiError) -> (StatusCode, serde_json::Value) {
     let (status, message) = e.into_parts();
     (status, serde_json::json!({ "result": "refused", "error": message }))
 }
@@ -120,7 +120,7 @@ fn outcome_json(outcome: &ActOutcome, mut extra: serde_json::Value) -> serde_jso
     extra
 }
 
-fn recorded(index: u64, extra: serde_json::Value) -> serde_json::Value {
+pub(crate) fn recorded(index: u64, extra: serde_json::Value) -> serde_json::Value {
     outcome_json(&ActOutcome::Recorded { index }, extra)
 }
 
@@ -501,7 +501,7 @@ pub(crate) async fn app_prefs_set(
 
 /// The contract's writes, as OpenAPI names them: path, operation id, what it does, and the
 /// schema of its body (empty: no body).
-pub(crate) const APP_WRITES: [(&str, &str, &str, &str); 15] = [
+pub(crate) const APP_WRITES: [(&str, &str, &str, &str); 16] = [
     ("/app/v1/jobs/{job_id}/{act}", "JobAnswer", "Say where a job stands: ack, update, done, stuck, handoff or take.", ""),
     ("/app/v1/events", "PlanEvent", "Plan an event. A lead of its committee.", "PlanEventBody"),
     ("/app/v1/events/{event_id}/close", "CloseEvent", "Close an event. Its owner, its backup, or a committee lead.", ""),
@@ -519,6 +519,9 @@ pub(crate) const APP_WRITES: [(&str, &str, &str, &str); 15] = [
     ("/app/v1/prefs", "SetPrefs", "Change how, and about what, the chapter reaches the caller.", "Prefs"),
     ("/app/v1/join", "Join", "Ask to hear from the chapter. No session needed. Nothing is kept until the address confirms; \
         the answer is the same whether or not the address is known or waiting.", "JoinBody"),
+    (REPORTS_PATH, "Report", "Say that something happened on your side. For a registered client's server, signed with its key; \
+        no person's session. The hub keeps it as the client's claim, and it changes nothing else. The same report sent again \
+        answers with the first record_index and records nothing new.", "ReportBody"),
 ];
 
 /// The schemas of the write bodies and of the answer, for the contract's description.
@@ -534,6 +537,8 @@ pub(crate) fn write_schemas() -> serde_json::Value {
             "can_step_up": { "type": "boolean", "description": "With waiting: the person could do it alone on stronger evidence." },
             "error": { "type": "string", "description": "Why, in plain words. With refused." },
             "job_id": s(), "event_id": s(), "need_id": s(), "period": s(),
+            "external_id": { "type": "string", "description": "On reports: the report this answers." },
+            "repeat": { "type": "boolean", "description": "On reports, with recorded: the hub already had it, and record_index is the first one's." },
         } },
         "PlanEventBody": { "type": "object", "required": ["title", "date", "committee_id", "owner", "backup"], "properties": {
             "title": s(), "date": { "type": "string", "format": "date", "description": "In the chapter's own time." },
@@ -578,6 +583,7 @@ pub(crate) fn write_schemas() -> serde_json::Value {
             "announcements": { "type": "boolean" }, "recaps": { "type": "boolean" },
             "committees": { "type": "array", "items": s() },
         } },
+        "ReportBody": report_schema(),
     })
 }
 

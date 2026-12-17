@@ -1515,6 +1515,17 @@ fn event_summary(event: &HubEvent) -> String {
         HubEvent::ClientRevoked { client_id, .. } => format!(
             "🔌 client <code>{}</code> revoked", html_escape(client_id),
         ),
+        HubEvent::ClientKeySet { client_id, public_key, .. } => format!(
+            "🔑 client <code>{}</code>: report key {}", html_escape(client_id),
+            public_key.as_ref().map_or("removed".to_string(), |k| format!("set to <code>{}</code>", html_escape(k))),
+        ),
+        // A claim, and shown as one: the hub saw the client's signature, not the act.
+        HubEvent::ClientActReported { client_id, report, .. } => format!(
+            "🗒 client <code>{}</code> says: <code>{}</code> on {} <code>{}</code>, by {} <code>{}</code>, at {} (its id <code>{}</code>)",
+            html_escape(client_id), html_escape(&report.act), html_escape(&report.reference.ref_type),
+            html_escape(report.reference.id.as_deref().unwrap_or("-")), report.actor_kind.words(),
+            html_escape(report.actor.as_deref().unwrap_or("-")), report.occurred_at.to_rfc3339(), html_escape(&report.external_id),
+        ),
         HubEvent::PartyCredentialsVoided { party_id, epoch, .. } => format!(
             "🚪 <code>{}</code> signed out everywhere (epoch {})", html_escape(party_id), epoch,
         ),

@@ -1,0 +1,158 @@
+{
+ "pair": {
+  "n": 210,
+  "seat": {
+   "agree": 208,
+   "share": 0.9905,
+   "kappa": 0.989,
+   "kappa_ci": [
+    0.971,
+    1.0
+   ]
+  },
+  "family": {
+   "agree": 210,
+   "share": 1.0,
+   "kappa": 1.0,
+   "kappa_ci": [
+    1.0,
+    1.0
+   ]
+  },
+  "verdict": {
+   "agree": 150,
+   "share": 0.7143,
+   "kappa": 0.554,
+   "kappa_ci": [
+    0.468,
+    0.634
+   ]
+  },
+  "block_vs_not": {
+   "share": 0.8762,
+   "kappa": 0.72,
+   "kappa_ci": [
+    0.612,
+    0.814
+   ],
+   "precision": 0.705,
+   "recall": 0.948
+  },
+  "head": {
+   "n_with_stated_head": 193,
+   "agree": 188,
+   "share": 0.9741
+  },
+  "verdict_when_both_see_one": {
+   "n": 189,
+   "share": 0.7937,
+   "kappa": 0.654
+  },
+  "confusion_rule_label": {
+   "approve>approve": 84,
+   "approve>block": 1,
+   "approve>conditional": 21,
+   "approve>none": 7,
+   "block>approve": 6,
+   "block>block": 55,
+   "block>conditional": 5,
+   "block>none": 12,
+   "conditional>approve": 4,
+   "conditional>block": 2,
+   "conditional>conditional": 11,
+   "conditional>none": 2
+  },
+  "verdict_by_family": {
+   "claude": {
+    "n": 148,
+    "share": 0.723
+   },
+   "gpt": {
+    "n": 58,
+    "share": 0.7069
+   },
+   "kimi": {
+    "n": 4,
+    "share": 0.5
+   }
+  }
+ },
+ "both": {
+  "n": 210,
+  "seat": {
+   "agree": 208,
+   "share": 0.9905,
+   "kappa": 0.989,
+   "kappa_ci": [
+    0.971,
+    1.0
+   ]
+  },
+  "family": {
+   "agree": 210,
+   "share": 1.0,
+   "kappa": 1.0,
+   "kappa_ci": [
+    1.0,
+    1.0
+   ]
+  },
+  "verdict": {
+   "agree": 150,
+   "share": 0.7143,
+   "kappa": 0.554,
+   "kappa_ci": [
+    0.468,
+    0.634
+   ]
+  },
+  "block_vs_not": {
+   "share": 0.8762,
+   "kappa": 0.72,
+   "kappa_ci": [
+    0.612,
+    0.814
+   ],
+   "precision": 0.705,
+   "recall": 0.948
+  },
+  "head": {
+   "n_with_stated_head": 193,
+   "agree": 188,
+   "share": 0.9741
+  },
+  "verdict_when_both_see_one": {
+   "n": 189,
+   "share": 0.7937,
+   "kappa": 0.654
+  },
+  "confusion_rule_label": {
+   "approve>approve": 84,
+   "approve>block": 1,
+   "approve>conditional": 21,
+   "approve>none": 7,
+   "block>approve": 6,
+   "block>block": 55,
+   "block>conditional": 5,
+   "block>none": 12,
+   "conditional>approve": 4,
+   "conditional>block": 2,
+   "conditional>conditional": 11,
+   "conditional>none": 2
+  },
+  "verdict_by_family": {
+   "claude": {
+    "n": 148,
+    "share": 0.723
+   },
+   "gpt": {
+    "n": 58,
+    "share": 0.7069
+   },
+   "kimi": {
+    "n": 4,
+    "share": 0.5
+   }
+  }
+ }
+}

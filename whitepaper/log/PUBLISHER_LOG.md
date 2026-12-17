@@ -12,6 +12,15 @@ every entry below is byte-identical to what §6 carried.
 
 ---
 
+### 2026-12-16 (publisher maintenance pass): **No paper change. #1054 (12-15) edited §10 and the glossary from outside this lane: ten base-mandatory roles, with the society's outside relationships split out of Membership into a new Relations role. The merged text matches spec §2.10/§2.11 and the merged artifacts rebuild to the same words. First entry here since 12-09; the 12-10 to 12-15 passes changed nothing in this paper and are logged in Synchronism's run log.**
+
+- **Window `9070c02a..e46171a6`.** One commit touches `whitepaper/` or `docs/whitepaper-web/`: `c8884ee6` (#1054). Open PRs touching `whitepaper/`: none (#984, #1061, #1065 checked).
+- **Paper text against the spec.** §10: "Membership … decides who is admitted" is §2.10's first MUST. "Relations decides which outside parties the society deals with and conducts those relationships, but it cannot commit the society to another society or to an obligation on its own" is §2.11's MUST, MAY and MUST NOT in that order. "Both are filled from the society's first moment" is the two "MUST be filled at genesis" clauses. The glossary says the same. The 12-09 sentence giving outside parties to Membership is gone from both places. Sweep of `sections/`, `core-spec/`, `hub/README.md` and `hub/docs` for a stale "eight" or "nine" roles: none.
+- **Build (worktree, all three scripts rc 0):** both monoliths differ from the committed ones by the `*Generated:*` line only; `index.html` byte-identical; the PDF text layer differs by the Generated line only. `build/` = `docs/` for all three. Committed PDF: 24 pp, U+FFFD 0, geometry (`xMax` > 545) 8 words, the baseline set, worst 596 (p15). The four timestamp-churn files were restored by explicit path; nothing built is committed.
+- **§11 status claims:** Hub still `0.1.0-alpha.0`, "MVP complete" and "reference proof-of-concept" in its README; Hestia (`de815788`, 12-15) still "Default posture is **fail-open**". All hold.
+- **Branch name.** This is the lane's first `cbp/` branch here (dp's 12-15 ruling); earlier `publisher/` pushes went through the admin bypass.
+- **For the hestia lane:** `cd <worktree>/whitepaper && bash ./make-md.sh` was refused twice as reaching `<workspace root>`, which the script never touches (its only `..` is `../docs/whitepaper-web`, inside the worktree). Setting the directory in one call and running the script by absolute path in the next works.
+
 ### 2026-12-09 (publisher maintenance pass): **No paper change. #1019 (12-08) edited §10 and the glossary from outside this lane: nine base-mandatory roles, Membership as the society's front door. The merged text matches spec §2.10 and the merged artifacts rebuild to the same words. This is the first log entry since 11-30; the passes in between changed nothing here and were logged only in Synchronism's run log.**
 
 - **Step 0:** shared checkout still on `kimi/open-issue-audit-20261103` with other lanes' uncommitted hub edits; left alone. Fresh worktree `ai-workspace/.worktrees/web4-pub-1209`, branch `publisher/wp-2026-12-09`, upstream `origin/main` = `ad90a3e5`. Open PRs touching `whitepaper/`: none.

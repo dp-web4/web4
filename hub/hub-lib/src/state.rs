@@ -1680,6 +1680,8 @@ impl HubState {
             | HubEvent::ChapterRoleNoticeGiven { .. }
             | HubEvent::ClientRegistered { .. }
             | HubEvent::ClientRevoked { .. }
+            | HubEvent::ClientKeySet { .. }
+            | HubEvent::ClientActReported { .. }
             | HubEvent::PartyCredentialsVoided { .. }
             | HubEvent::ChapterCitizenJoined { .. }
             | HubEvent::ChapterCitizenLeft { .. }

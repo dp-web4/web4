@@ -1,0 +1,16 @@
+{
+ "blocks_unresolved": 130,
+ "items": 11219,
+ "items_bot": 617,
+ "items_empty_or_inline_reply": 5,
+ "items_external": 2,
+ "items_on_external_prs": 48,
+ "items_shared": 10600,
+ "prs": 3731,
+ "prs_closed": 365,
+ "prs_external_author": 18,
+ "prs_merged": 3293,
+ "prs_open": 73,
+ "prs_withheld": 177,
+ "repos": 24
+}

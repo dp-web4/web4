@@ -1,0 +1,220 @@
+{
+ "all": {
+  "n": 99,
+  "seat": {
+   "agree": 93,
+   "share": 0.9394,
+   "kappa": 0.919,
+   "kappa_ci": [
+    0.849,
+    0.974
+   ]
+  },
+  "family": {
+   "agree": 94,
+   "share": 0.9495,
+   "kappa": 0.919,
+   "kappa_ci": [
+    0.839,
+    0.984
+   ]
+  },
+  "verdict": {
+   "agree": 73,
+   "share": 0.7374,
+   "kappa": 0.618,
+   "kappa_ci": [
+    0.495,
+    0.736
+   ]
+  },
+  "block_vs_not": {
+   "share": 0.899,
+   "kappa": 0.717,
+   "kappa_ci": [
+    0.539,
+    0.865
+   ],
+   "precision": 0.818,
+   "recall": 0.75
+  },
+  "head": {
+   "n_with_stated_head": 48,
+   "agree": 46,
+   "share": 0.9583
+  },
+  "verdict_when_both_see_one": {
+   "n": 54,
+   "share": 0.8519,
+   "kappa": 0.723
+  },
+  "confusion_rule_label": {
+   "approve>approve": 28,
+   "approve>block": 1,
+   "approve>conditional": 2,
+   "approve>none": 5,
+   "block>approve": 1,
+   "block>block": 18,
+   "block>conditional": 1,
+   "block>none": 2,
+   "conditional>approve": 1,
+   "conditional>block": 2,
+   "conditional>none": 3,
+   "none>approve": 4,
+   "none>block": 3,
+   "none>conditional": 1,
+   "none>none": 27
+  }
+ },
+ "pair": {
+  "n": 100,
+  "seat": {
+   "agree": 98,
+   "share": 0.98,
+   "kappa": 0.975,
+   "kappa_ci": [
+    0.937,
+    1.0
+   ]
+  },
+  "family": {
+   "agree": 100,
+   "share": 1.0,
+   "kappa": 1.0,
+   "kappa_ci": [
+    1.0,
+    1.0
+   ]
+  },
+  "verdict": {
+   "agree": 82,
+   "share": 0.82,
+   "kappa": 0.696,
+   "kappa_ci": [
+    0.573,
+    0.815
+   ]
+  },
+  "block_vs_not": {
+   "share": 0.9,
+   "kappa": 0.792,
+   "kappa_ci": [
+    0.658,
+    0.899
+   ],
+   "precision": 0.875,
+   "recall": 0.875
+  },
+  "head": {
+   "n_with_stated_head": 85,
+   "agree": 85,
+   "share": 1.0
+  },
+  "verdict_when_both_see_one": {
+   "n": 97,
+   "share": 0.8454,
+   "kappa": 0.733
+  },
+  "confusion_rule_label": {
+   "approve>approve": 43,
+   "approve>block": 2,
+   "approve>conditional": 6,
+   "approve>none": 1,
+   "block>approve": 2,
+   "block>block": 35,
+   "block>conditional": 1,
+   "block>none": 2,
+   "conditional>approve": 1,
+   "conditional>block": 3,
+   "conditional>conditional": 4
+  },
+  "verdict_by_family": {
+   "claude": {
+    "n": 67,
+    "share": 0.8209
+   },
+   "gpt": {
+    "n": 33,
+    "share": 0.8182
+   }
+  }
+ },
+ "both": {
+  "n": 199,
+  "seat": {
+   "agree": 191,
+   "share": 0.9598,
+   "kappa": 0.953,
+   "kappa_ci": [
+    0.917,
+    0.982
+   ]
+  },
+  "family": {
+   "agree": 194,
+   "share": 0.9749,
+   "kappa": 0.959,
+   "kappa_ci": [
+    0.92,
+    0.991
+   ]
+  },
+  "verdict": {
+   "agree": 155,
+   "share": 0.7789,
+   "kappa": 0.675,
+   "kappa_ci": [
+    0.591,
+    0.756
+   ]
+  },
+  "block_vs_not": {
+   "share": 0.8995,
+   "kappa": 0.768,
+   "kappa_ci": [
+    0.663,
+    0.858
+   ],
+   "precision": 0.855,
+   "recall": 0.828
+  },
+  "head": {
+   "n_with_stated_head": 133,
+   "agree": 131,
+   "share": 0.985
+  },
+  "verdict_when_both_see_one": {
+   "n": 151,
+   "share": 0.8477,
+   "kappa": 0.73
+  },
+  "confusion_rule_label": {
+   "approve>approve": 71,
+   "approve>block": 3,
+   "approve>conditional": 8,
+   "approve>none": 6,
+   "block>approve": 3,
+   "block>block": 53,
+   "block>conditional": 2,
+   "block>none": 4,
+   "conditional>approve": 2,
+   "conditional>block": 5,
+   "conditional>conditional": 4,
+   "conditional>none": 3,
+   "none>approve": 4,
+   "none>block": 3,
+   "none>conditional": 1,
+   "none>none": 27
+  },
+  "verdict_by_family": {
+   "claude": {
+    "n": 104,
+    "share": 0.7885
+   },
+   "gpt": {
+    "n": 50,
+    "share": 0.74
+   }
+  }
+ }
+}
