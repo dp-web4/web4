@@ -1457,6 +1457,29 @@ pub enum HubEvent {
         client_id: String,
         revoked_by: Uuid,
     },
+    /// The operator set, replaced or removed the public key a client signs its reports with
+    /// ([`crate::client_reports`]). With no key a client can't report.
+    ClientKeySet {
+        client_id: String,
+        /// An Ed25519 public key, 64 hex digits. `None` removes it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        public_key: Option<String>,
+        set_by: Uuid,
+    },
+    /// A registered client says something happened on its side. Everything in `report` is the
+    /// client's claim; the hub vouches only for whose key signed it and when it arrived. It gives
+    /// nobody a role, moves no job and confirms nothing.
+    ClientActReported {
+        client_id: String,
+        report: crate::client_reports::ClientReport,
+        /// The request body exactly as the client sent it. With the signature, the key that was
+        /// registered then and the hub's id (public, and not in the entry), a reader can check that
+        /// the client signed these fields without asking the client for anything: rebuild
+        /// [`crate::client_reports::signing_bytes`] from this, and parse it to `report`.
+        signed_body: String,
+        signature: String,
+        public_key: String,
+    },
     /// A person ended every session issued for them ("sign out everywhere"). Sessions carry the
     /// person's epoch; a session from an earlier epoch is refused. `epoch` is the new one, always
     /// the last plus one.
@@ -1743,6 +1766,8 @@ impl HubEvent {
         "chapter_act_discarded",
         "client_registered",
         "client_revoked",
+        "client_key_set",
+        "client_act_reported",
         "party_credentials_voided",
         "chapter_citizen_joined",
         "chapter_citizen_left",
@@ -1875,6 +1900,8 @@ impl HubEvent {
             Self::ChapterActDiscarded { .. } => "chapter_act_discarded",
             Self::ClientRegistered { .. } => "client_registered",
             Self::ClientRevoked { .. } => "client_revoked",
+            Self::ClientKeySet { .. } => "client_key_set",
+            Self::ClientActReported { .. } => "client_act_reported",
             Self::PartyCredentialsVoided { .. } => "party_credentials_voided",
             Self::ChapterCitizenJoined { .. } => "chapter_citizen_joined",
             Self::ChapterCitizenLeft { .. } => "chapter_citizen_left",

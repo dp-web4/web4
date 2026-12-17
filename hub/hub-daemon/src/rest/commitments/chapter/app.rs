@@ -1052,6 +1052,9 @@ fn openapi() -> serde_json::Value {
         }
         op["parameters"].as_array_mut().expect("parameters").push(json!({ "name": "Idempotency-Key", "in": "header",
             "required": false, "schema": s(), "description": "A repeat with the same key returns the first answer and records nothing new." }));
+        if path == REPORTS_PATH {
+            describe_report_route(&mut op, &answer);
+        }
         let entry = paths.entry(path.to_string()).or_insert_with(|| json!({}));
         entry["post"] = op;
     }
@@ -1114,7 +1117,13 @@ fn openapi() -> serde_json::Value {
         "components": {
             "securitySchemes": { "bearer": { "type": "http", "scheme": "bearer",
                 "description": "A session from the hub's sign-in tool (/.well-known/oauth-authorization-server), \
-                    or a person's chapter link token. Leave it out to read as a visitor." } },
+                    or a person's chapter link token. Leave it out to read as a visitor." },
+                "clientId": { "type": "apiKey", "in": "header", "name": CLIENT_ID_HEADER,
+                    "description": "Reports only: the client_id the operator registered." },
+                "clientSignature": { "type": "apiKey", "in": "header", "name": CLIENT_SIGNATURE_HEADER,
+                    "description": "Reports only: the client's Ed25519 signature, 128 hex digits, over four lines each ended by a \
+                        newline: 'web4-hub client report v1', the hub's id, the client_id, and the SHA-256 of the request body \
+                        exactly as sent (64 lowercase hex digits)." } },
             "schemas": {
                 "Refusal": obj(&["error"], json!({ "error": { "type": "string", "description": "Why, in plain words." } })),
                 "Person": person, "CommitteeRef": committee_ref, "EventCounts": counts, "JobState": state,

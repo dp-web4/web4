@@ -303,6 +303,7 @@ This is what any front end builds against. The hub's own pages move onto it too,
   - A person's chapter link token is also accepted as the bearer, and is weighed as what it is: a link (§3.2). That is how the contract works before the sign-in tool exists, and how a link-only person's client keeps working after.
 - **CORS** is answered only for a registered client's origins, and never with credentials allowed.
 - **Clients are registered on the operator plane:** a name, redirect addresses and origins. `client_registered` and `client_revoked` are recorded acts. Revoking a client ends its sessions.
+- **A client can report its own acts** (`POST /app/v1/reports`), signed with a key the operator registers for it (`client_key_set`). The record keeps each one (`client_act_reported`) as the client's claim: it gives nobody a role, moves no job and confirms nothing. See `../examples/chapter/CLIENTS.md`.
 - **A typed client** (TypeScript) is generated from the OpenAPI description and published with the hub.
 - **Versioning:** additive changes stay in `v1`. Anything that removes or changes a field is `v2`, served beside `v1`.
 

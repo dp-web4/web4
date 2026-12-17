@@ -42,6 +42,8 @@ mod front_door;
 pub(crate) use front_door::*;
 mod mcp_door;
 pub(crate) use mcp_door::*;
+mod reports;
+pub(crate) use reports::*;
 
 const HOME_LABEL: &[u8] = b"web4-hub chapter home v1\n";
 /// A chapter link minted after its person signed out everywhere: it also names their epoch.
@@ -851,7 +853,7 @@ pub(crate) struct EventMoveBody {
 pub(crate) struct Moved {
     pub index: u64,
     pub starts_at: DateTime<Utc>,
-    /// The chapter's list was sent the date it had, and nothing has told it the new one.
+    /// The last date the chapter's list was sent isn't this one.
     pub list_has_old_date: bool,
 }
 
@@ -869,7 +871,7 @@ pub(crate) struct Moved {
 /// O: pass [construct: ch::check, which refuses a closed event or a stale `from`, before the append]
 /// A: pass [construct: one ChapterEventMoved carries by, via, both dates and every item's new date]
 /// V: n/a (reversible). Nothing is sent to the chapter's list: an announcement still going out stops
-///    [construct: broadcast_notices, moved_since], and a lead decides whether to send the new date
+///    [construct: broadcast_notices, date_stands], and a lead decides whether to send the new date
 /// verdict: PASS
 pub(crate) async fn move_event(
     s: &RestState, event_id: &str, body: &EventMoveBody, me: &str, via: AckVia, digest: Option<String>,
@@ -905,7 +907,7 @@ pub(crate) async fn move_event(
     let index = chapter_witness(s, HubEvent::ChapterEventMoved {
         event_id: event_id.to_string(), from: e.starts_at, starts_at, items, by: me.to_string(), via, link_digest: digest,
     }).await?;
-    Ok(Moved { index, starts_at, list_has_old_date: last_told_list(&state, event_id).is_some() })
+    Ok(Moved { index, starts_at, list_has_old_date: last_told_list(&state, event_id).is_some_and(|i| e.date_at(i) != starts_at) })
 }
 
 /// Plan an event and open its checklist. `by` is the planner (a party, or the operator's id).
