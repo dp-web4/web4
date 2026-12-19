@@ -611,6 +611,7 @@ pub fn rebind(chapter: &mut Chapter, party_id: &str, member: &str) {
         }
     };
     for h in chapter.roles.values_mut() {
+        let merging = h.holders.holds(party_id) && h.holders.holds(member);
         h.holders.each_mut(swap);
         // Two ids that turn out to be one person hold one place.
         match &mut h.holders {
@@ -621,8 +622,14 @@ pub fn rebind(chapter: &mut Chapter, party_id: &str, member: &str) {
             }
             _ => {}
         }
-        if let Some(n) = h.notices.remove(party_id) {
-            h.notices.entry(member.to_string()).or_insert(n);
+        // One id moving to another keeps its notice. Two ids merging into one place are under
+        // notice only if both gave it: the id with no notice was standing, and the merge must not
+        // take that away. Nothing re-checks `keeps_a_standing_holder` on this path.
+        let old = h.notices.remove(party_id);
+        let kept = h.notices.remove(member);
+        let notice = if merging { kept.filter(|_| old.is_some()) } else { kept.or(old) };
+        if let Some(n) = notice {
+            h.notices.insert(member.to_string(), n);
         }
     }
     for o in chapter.role_offers.values_mut() {
@@ -930,6 +937,32 @@ mod tests {
         // Two ids, one person: one seat.
         crate::chapter::rebind(&mut ch.c, "b", "A");
         assert_eq!(ch.leads(), ["A"]);
+        // `b` was the standing lead, so the merged person is too: A's notice does not survive.
+        assert!(ch.holding(ChapterLead).notices.is_empty());
+        assert_eq!(ch.holding(ChapterLead).standing().len(), 1);
+    }
+
+    /// The reverse merge: the id under notice is the one that moves onto the standing id.
+    #[test]
+    fn merging_onto_a_standing_lead_does_not_put_them_under_notice() {
+        let mut ch = Ch::with_roles(&["a", "A"], &["c"]);
+        ch.ok(ch.notice(ChapterLead, "a", AckVia::Link));
+        crate::chapter::rebind(&mut ch.c, "a", "A");
+        assert_eq!(ch.leads(), ["A"]);
+        assert!(ch.holding(ChapterLead).notices.is_empty());
+        assert_eq!(ch.holding(ChapterLead).standing().len(), 1);
+    }
+
+    /// Both ids gave notice: the merged person is still leaving, and the third lead still stands.
+    #[test]
+    fn merging_two_ids_that_both_gave_notice_keeps_the_notice() {
+        let mut ch = Ch::with_roles(&["a", "A", "d"], &["c"]);
+        ch.ok(ch.notice(ChapterLead, "a", AckVia::Link));
+        ch.ok(ch.notice(ChapterLead, "A", AckVia::Link));
+        crate::chapter::rebind(&mut ch.c, "a", "A");
+        assert_eq!(ch.leads(), ["A", "d"]);
+        assert!(ch.holding(ChapterLead).notices.contains_key("A"));
+        assert_eq!(ch.holding(ChapterLead).standing().len(), 1);
     }
 
     #[test]
