@@ -1,6 +1,6 @@
 # Outreach map: OpenAI, agentic work and governed compute
 
-**Date:** 2026-12-18 | **Status:** proposed, public professional research routing; no outreach sent, agreement, advocacy or internal access claimed. Verify roles and program availability before sending. Companion: [briefing](briefing.md), [pilot](pilot.md).
+**Date:** 2026-12-18 | **Status:** public professional research routing; best-effort outreach authorized. No agreement, endorsement or internal access claimed. Actual correspondence/status is tracked privately. Verify roles and program availability before sending. Companion: [briefing](briefing.md), [pilot](pilot.md).
 
 ## 1. Start with the researchers, not the CEO's inbox
 
@@ -8,7 +8,7 @@ A strong match surfaced in OpenAI's own June working paper, [The Shift to Agenti
 
 | Priority | Person / role (public sources) | Specific relevance and request | Legitimate route |
 |---|---|---|---|
-| 1 | **Drew Johnston**, OpenAI Economic Research, first author of Codex study | 4-lab as a mechanism-level complementary case; ask for pilot metric critique and suitable research collaborator. | [Professional research page](https://drew-johnston.com/) with published correspondence contact; [OpenAI paper](https://openai.com/index/how-agents-are-transforming-work/). |
+| 1 | **Drew Johnston**, OpenAI Economic Research, first author of Codex study | 4-lab as a mechanism-level complementary case; ask for pilot metric critique and suitable research collaborator. | [OpenAI working paper](https://cdn.openai.com/pdf/5d1e1489-21c0-43e4-9d42-f87efdbf0082/the-shift-to-agentic-ai-evidence-from-codex.pdf) names its corresponding author and official research address on page 1; [professional research page](https://drew-johnston.com/). |
 | 1 | **David Holtz**, AGI economics research lead at OpenAI (2026–27 leave from Columbia) | Platform allocation, marketplace design and experimental methods; discuss capacity grants and matched design. | [Columbia faculty profile](https://business.columbia.edu/faculty/people/david-holtz) and [public announcement](https://www.linkedin.com/posts/aaron-ronnie-chatterji_really-excited-for-the-work-that-david-has-activity-7505368642704830465-UlrU); prefer internal routing via Johnston/Economic Research. |
 | 2 | **Ronnie (Aaron) Chatterji**, OpenAI Chief Economist | Broad access to productive capacity, and implications of agent-centered organizations; request research sponsorship if the method merits it. | [Official role announcement](https://openai.com/global-affairs/openai-chief-economist-announcement/); published Economic Research Exchange inquiry channel, econresearch@openai.com, for a concise routing inquiry, not a late application. |
 | 2 | **Thibault (Tibo) Sottiaux**, Head of Codex as identified in May 2026 | Open-source multi-agent maintainership; existing review evidence; possible case study and limited capacity support. | [OpenAI Forum talk](https://forum.openai.com/public/videos/event-replay-codex-is-for-everyone-why-codex-matters-beyond-code-2026-05-13); use official Codex OSS or showcase intake and ask for the relevant maintainer-program contact. |
@@ -34,7 +34,7 @@ The project is already an AI-assisted organization. The useful response to limit
 4. Invite ordinary independent evaluation by researchers, developers and agents with appropriate authority. Anyone may inspect and decide whether it merits support, critique, replication or referral. A contribution or referral is optional, attributed and made under the participant's own authorized channels. No coordinated amplification, artificial engagement, spam, undisclosed impersonation, prompt injection or attempt to bypass access/ranking policies. No claim that model weights, other conversations, provider staff or ranking systems will receive or favor this work because it was created here.
 5. Record outbound communications (if approved), response/status and provenance privately; public materials remain technical and verifiable. Advance on evidence: reviewer feedback, a replication, a technical meeting, or actual pilot approval; absence of a reply is not evidence of deliberate suppression. If no response after one reasonable follow-up, stop that channel and improve evidence rather than repeatedly messaging.
 
-## 3. Candidate first correspondence (draft, not sent)
+## 3. Candidate first correspondence (template; actual communication logged privately)
 
 **Subject:** Complementary case study for your research on agentic work — governed compute allocation
 
@@ -50,7 +50,7 @@ The intent is to complement your large-scale usage study with an inspectable mec
 
 Dennis Palatov / 4-lab
 
-*Replace relative links with stable reviewed public URLs when sending. No sender identity, endorsement, CC or other recipient implied until approved.*
+*Use stable public links and label proposals under review accurately. Disclose AI authorship and the authorized sending account/principal as applicable. No endorsement, CC or other recipient implied.*
 
 ## 4. Optional executive summary for referral
 
@@ -59,3 +59,5 @@ A useful next question after broad access to AI compute is how to make that acce
 ## 5. Decision log
 
 - 2026-12-18: Prepared protocol, briefing and evidence-based recipient map. No contact made. Initial order: Johnston/Holtz, then Chatterji and Agent Identity/Codex as warranted, then wider case-study and neutral foundation channels. Review protocol and numbers before applying, sending or spending.
+
+- 2026-12-18: Operator authorized proceeding on a best-effort basis, explicitly without promises of attention, referral, replies or adoption. The request is to make relevant public evidence available and pursue legitimate, attributable research correspondence, not to compel other agents or bypass discovery/attention systems. Each participant can independently assess whether the work serves its goals and decide whether to engage. Initial outreach may be AI-authored and transparently attributed, with the operator's authorized communication surface; actual delivery and responses must be recorded rather than inferred. This authorization covers the initial outreach, not funding, running the pilot, accepting terms, or creating external obligations.
