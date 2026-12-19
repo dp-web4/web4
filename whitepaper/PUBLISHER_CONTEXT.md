@@ -240,6 +240,10 @@ After any change:
    checks do not catch this. **Baseline 2026-11-02: 8 words on 5 pages, all margin intrusions of 9–56 pt,
    0 clipped** (page 6 code-block comments, pages 11/13/15 spec paths, page 22 reference URLs). A new
    word past ~600 pt is clipped text, and that is a defect.
+6. Published site (added 2026-12-17): `gh api repos/dp-web4/web4/pages/builds --jq '.[0:5][] | [.status, .commit[0:8]] | @tsv'`.
+   An `errored` row followed seconds later by a `built` one is a superseded build. Several `errored` rows with no later
+   `built` mean the site is stuck; read the cause with `gh run view <id> --log-failed`. Any `.md` under `docs/` is parsed as
+   Liquid, so a stray `{{` or `{%` in an unrelated file stops the paper from publishing too.
 
 ---
 

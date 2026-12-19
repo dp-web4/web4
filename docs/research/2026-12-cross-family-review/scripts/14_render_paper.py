@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""paper_template.md + result files -> paper.md. Every {{...}} is an expression over the result files.
+"""paper_template.md.tmpl + result files -> paper.md. Every {{...}} is an expression over the result files.
 Also lists digits that appear in the template outside placeholders, so hand-written numbers can be checked."""
 import csv, json, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -59,7 +59,7 @@ env = dict(R=R, E=E, RS=RS, OV=OV, V1=V1, V2=V2, V3=V3, C=R.counts, P=R.primary,
            repos=R.counts.repos, AF=AF, SL=SL, S3=SL.three_class, S2B=SL.block_or_not, SD=SL.second_minus_first_severity, SP=SL.substituted.pairs_result, FB=AF.block_rates, AD=AD, AL=AL, cut=cut, t4=t4,
            fetch=max(p["created"] for p in csv.DictReader(open(os.path.join(DATA, "prs.csv"))) if len(p["created"]) > 7)[:10],
            claude_versions=", ".join(vers[:-1]) + " and " + vers[-1])
-T = open(os.path.join(ROOT, "paper_template.md")).read()
+T = open(os.path.join(ROOT, "paper_template.md.tmpl")).read()
 out = re.sub(r"\{\{(.+?)\}\}", lambda m: str(eval(m.group(1), env)), T)
 assert "{{" not in out
 open(os.path.join(ROOT, "paper.md"), "w").write(out)
