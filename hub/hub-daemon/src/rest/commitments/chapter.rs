@@ -42,6 +42,8 @@ mod front_door;
 pub(crate) use front_door::*;
 mod mcp_door;
 pub(crate) use mcp_door::*;
+mod roles;
+pub(crate) use roles::*;
 mod reports;
 pub(crate) use reports::*;
 
@@ -176,6 +178,12 @@ fn chapter_people(state: &HubState) -> Vec<PartyRef> {
             }
         }
     }
+    // Someone who holds a chapter role is in the chapter, on a committee or not.
+    for p in role_holders(state) {
+        if !out.iter().any(|q| q.party_id == p.party_id) {
+            out.push(p);
+        }
+    }
     out
 }
 
@@ -184,6 +192,11 @@ fn knows(state: &HubState, party_id: &str) -> bool {
 }
 
 fn is_lead_of(state: &HubState, k: &Committee, party_id: &str) -> bool {
+    // The committee that answers the chapter's email is led by the chapter leads, read at this
+    // moment: a seat whose notice has run out carries nothing, swept or not.
+    if k.inbox {
+        return is_chapter_lead(state, party_id);
+    }
     k.leads.iter().any(|p| canonical(state, p).party_id == party_id)
 }
 
@@ -261,6 +274,10 @@ pub(crate) struct NoticeFile {
     /// is not inviting them; nobody hears from a tool before a co-lead has decided they should.
     #[serde(default)]
     pub invited: BTreeSet<String>,
+    /// Who the operator made a chapter lead, and the entry that did it. They took no offer, so
+    /// they are told.
+    #[serde(default)]
+    pub seated: BTreeMap<String, u64>,
 }
 
 fn notices_path(root: &std::path::Path) -> std::path::PathBuf {
@@ -384,6 +401,9 @@ pub(crate) fn job_story(state: &HubState, book: &ContactBook, c: &Commitment) ->
     }));
     for h in &c.handoffs {
         lines.push((h.index, c.opened_at, format!("{} handed it on.", by(&h.previous_owner.party_id))));
+    }
+    for b in &c.backup_changes {
+        lines.push((b.index, c.opened_at, format!("{} stopped being the backup.", by(&b.previous.party_id))));
     }
     for e in &c.escalations {
         let what = match (e.cause, e.step) {
@@ -528,7 +548,11 @@ pub(crate) async fn home_page(State(s): State<RestState>, Path(token): Path<Stri
     let waiting_on_me: Vec<&Commitment> = open.iter().copied().filter(|c| needs(&state, c, &me, now)).collect();
     let needed = |c: &&Commitment| waiting_on_me.iter().any(|w| w.commitment_id == c.commitment_id);
     html.push_str("<section><h2>Needs you</h2>");
-    if waiting_on_me.is_empty() {
+    let offers = offers_for(&state, &book, &claim.token, &me, now);
+    html.push_str(&offers);
+    if waiting_on_me.is_empty() && !offers.is_empty() {
+        // The offer is what needs them; "nothing right now" under it would be wrong.
+    } else if waiting_on_me.is_empty() {
         html.push_str("<p class=\"ok\">Nothing right now.</p>");
     } else {
         html.push_str("<ul>");
@@ -631,6 +655,8 @@ pub(crate) async fn home_page(State(s): State<RestState>, Path(token): Path<Stri
         }
     }
     html.push_str("</section>");
+
+    html.push_str(&roles_section(&state, &book, &claim.token, &me, now));
 
     // The roster: chapter leads run it; a committee lead adds to their own committee.
     let invited = load_notices(&s.paths.root).map(|f| f.invited).unwrap_or_default();
@@ -1129,7 +1155,7 @@ pub(crate) fn request_panel(s: &RestState, state: &HubState, c: &Commitment, tok
     let mut html = String::from("<section class=\"request\">");
     if c.is_open() {
         let mut others: Vec<&Committee> = state.chapter.live_committees()
-            .filter(|k| k.committee_id != r.committee_id && k.intake_pair().is_some()).collect();
+            .filter(|k| k.committee_id != r.committee_id && request_pair(state, k).is_some()).collect();
         others.sort_by_key(|k| k.name.to_lowercase());
         if !others.is_empty() {
             html.push_str("<details><summary>Belongs with another committee?</summary><div class=\"chips\">");
@@ -1170,9 +1196,8 @@ pub(crate) async fn pass_request(
         .ok_or_else(|| ApiError::bad_request("this isn't an inbound request"))?.clone();
     let to = state.chapter.committees.get(to_committee_id).filter(|k| !k.retired)
         .ok_or_else(|| ApiError::bad_request("no such committee"))?;
-    let (owner, backup) = to.intake_pair()
+    let (owner, backup) = request_pair(&state, to)
         .ok_or_else(|| ApiError::bad_request(format!("{} needs two people before it can take requests", to.name)))?;
-    let (owner, backup) = (canonical(&state, &owner), canonical(&state, &backup));
     let new_id = Uuid::new_v4().to_string();
     let passed = HubEvent::RequestPassed {
         request_id: r.request_id.clone(), from_commitment_id: c.commitment_id.clone(),
@@ -1253,30 +1278,59 @@ pub(crate) struct CommitteeBody {
 /// S: low/reversible [construct: the next set replaces it; retired ends it]
 /// R: pass [construct: require_loopback]   W: pass [construct: operator plane; every party checked]
 /// O: pass [construct: COMMITMENT_LOCK; chapter::check before witness_event]
-/// A: pass [construct: CommitteeSet carries set_by]
+/// A: pass [construct: CommitteeSet carries set_by; a change to who leads the chapter is its own
+///    ChapterRoleHeld, by sovereign]
 /// V: n/a (reversible)
 /// verdict: PASS
+///
+/// The first committee flagged `inbox` sets up the chapter's roles from its people. After that,
+/// changing that committee's leads here changes who holds the Chapter-lead role, at once and in
+/// the Sovereign's name (chapter roles PRD §9). Whoever that newly seats is told.
 pub(crate) async fn admin_committee_set(
     State(s): State<RestState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Json(body): Json<CommitteeBody>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     require_loopback(&peer)?;
     let _serial = COMMITMENT_LOCK.lock().await;
-    let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
+    let now = Utc::now();
+    let state = prepare(&s, now).await?;
+    let before = chapter_leads(&state, now);
     let book = load_book(&s)?;
     for p in body.leads.iter().chain(body.members.iter()) {
         check_party(&state, &book, p, "committee")?;
     }
+    let who = |list: &[PartyRef]| -> Vec<PartyRef> { list.iter().map(|p| canonical(&state, p)).collect() };
+    let (leads, members) = (who(&body.leads), who(&body.members));
     let committee_id = body.committee_id.unwrap_or_else(ch::new_id);
-    let index = chapter_witness(&s, HubEvent::CommitteeSet {
+    let is_inbox = body.inbox && !body.retired;
+    let mut writes = Vec::new();
+    if is_inbox && state.chapter.inbox().is_some_and(|k| k.committee_id == committee_id) {
+        writes.extend(sovereign_seats(&state, &leads));
+    }
+    writes.push(HubEvent::CommitteeSet {
         committee_id: committee_id.clone(),
         name: body.name.trim().to_string(),
         purpose: body.purpose.trim().to_string(),
-        leads: body.leads,
-        members: body.members,
+        leads,
+        members,
         inbox: body.inbox,
         retired: body.retired,
         set_by: s.sovereign_lct_id,
-    }).await?;
+    });
+    dry_run(&state.chapter, &writes)?;
+    let mut index = 0;
+    for e in writes {
+        index = chapter_witness(&s, e).await?;
+    }
+    if is_inbox {
+        let state = prepare(&s, now).await?;
+        let seated: Vec<String> = chapter_leads(&state, now).into_iter().map(|p| p.party_id)
+            .filter(|id| !before.iter().any(|b| b.party_id == *id)).collect();
+        if !seated.is_empty() {
+            let mut file = load_notices(&s.paths.root)?;
+            file.seated.extend(seated.into_iter().map(|id| (id, index)));
+            save_notices(&s.paths.root, &file)?;
+        }
+    }
     Ok(Json(serde_json::json!({ "set": true, "committee_id": committee_id, "entry_index": index })))
 }
 
@@ -1333,8 +1387,8 @@ pub(crate) struct IntakeBody {
 }
 
 /// `POST /admin/api/chapter/intake` — one inbound email, from the intake carrier. It becomes a
-/// job for the committee that answers the chapter's address: its first two people are owner and
-/// backup, and its leads are the last step. The same message twice opens one job.
+/// job for whoever holds the Intake role, with its backup or a chapter lead behind them, and the
+/// chapter leads are the last step. The same message twice opens one job.
 ///
 /// surface: admin_chapter_intake   act: turn an inbound email into a job
 /// S: low/reversible [construct: a commitment; the owner can close it or pass it on]
@@ -1378,8 +1432,8 @@ pub(crate) async fn intake(s: &RestState, body: IntakeBody) -> Result<serde_json
     let not_ready = |m: &str| ApiError { status: StatusCode::SERVICE_UNAVAILABLE, message: m.to_string() };
     let inbox = state.chapter.inbox()
         .ok_or_else(|| not_ready("no committee answers the chapter's address yet"))?;
-    let (owner, backup) = inbox.intake_pair()
-        .ok_or_else(|| not_ready("the inbox committee needs two people"))?;
+    let (owner, backup) = request_pair(&state, inbox)
+        .ok_or_else(|| not_ready("answering the chapter's email needs two people"))?;
     let subject = clip(body.subject.lines().next().unwrap_or(""), MAX_SUBJECT_CHARS);
     let subject = if subject.is_empty() { "(no subject)".to_string() } else { subject };
     let resumed = stored.is_some();
@@ -1410,8 +1464,8 @@ pub(crate) async fn intake(s: &RestState, body: IntakeBody) -> Result<serde_json
         checked_witness(s, HubEvent::CommitmentOpened {
             commitment_id: commitment_id.clone(),
             title,
-            owner: canonical(&state, &owner),
-            backup: canonical(&state, &backup),
+            owner,
+            backup,
             leads_role: ch::committee_role(&inbox.committee_id),
             ladder: request_ladder(),
             due_at: None,
@@ -1551,6 +1605,19 @@ pub(crate) fn due_notices(
             push(id, &p, subject, body);
         }
     }
+    // A place in a chapter role, offered; and a lead's place the operator gave directly.
+    for (id, p, subject, body) in role_offer_notices(state, book, chapter, now) {
+        push(id, &p, subject, body);
+    }
+    for (party_id, index) in &file.seated {
+        let id = state.invites.canonical_id(party_id);
+        if let Some(p) = chapter_leads(state, now).into_iter().find(|p| p.party_id == id) {
+            push(format!("seated:{party_id}:{index}"), &p, format!("{chapter}: you're now a chapter lead"), format!(
+                "Hi {},\n\nYou've been set up as a lead of {chapter}. Chapter leads run the roster, plan events, and are the last \
+                 step when something goes quiet.\n\nIf that isn't right, tell whoever set it up, or hand it back from your \
+                 chapter page.", first_name(&name_of(state, book, &p))));
+        }
+    }
     // Someone offered to help with a need: the committee's leads hear once each.
     for (id, lead, subject, body) in offer_notices(state, book) {
         push(id, &lead, subject, body);
@@ -1635,15 +1702,22 @@ pub(crate) async fn admin_notice_sent(
 // lead adds people to their own committee; anyone can leave. No operator in the loop.
 // ---------------------------------------------------------------------------------------------
 
-/// A chapter lead leads the committee that answers the chapter's email.
+/// Whether someone holds the Chapter-lead role now (`roles.rs`).
 pub(crate) fn is_chapter_lead(state: &HubState, party_id: &str) -> bool {
-    state.chapter.inbox().is_some_and(|k| is_lead_of(state, k, party_id))
+    chapter_leads(state, Utc::now()).iter().any(|p| p.party_id == party_id)
 }
 
-/// Replace a committee whole, keeping its name, purpose and inbox mark. The caller holds
-/// [`COMMITMENT_LOCK`].
-async fn reset_committee(s: &RestState, k: &Committee, leads: Vec<PartyRef>, members: Vec<PartyRef>) -> Result<u64, ApiError> {
-    chapter_witness(s, HubEvent::CommitteeSet {
+/// Who the record says changed a committee: the person, or the Sovereign for the operator.
+fn set_by(s: &RestState, me: &str, operator: bool) -> Result<Uuid, ApiError> {
+    if operator {
+        return Ok(s.sovereign_lct_id);
+    }
+    Uuid::parse_str(me).map_err(|_| ApiError::internal(anyhow::anyhow!("party id {me} is not a UUID")))
+}
+
+/// A committee with new people, keeping its name, purpose and inbox mark.
+fn committee_with(k: &Committee, leads: Vec<PartyRef>, members: Vec<PartyRef>, set_by: Uuid) -> HubEvent {
+    HubEvent::CommitteeSet {
         committee_id: k.committee_id.clone(),
         name: k.name.clone(),
         purpose: k.purpose.clone(),
@@ -1651,9 +1725,12 @@ async fn reset_committee(s: &RestState, k: &Committee, leads: Vec<PartyRef>, mem
         members,
         inbox: k.inbox,
         retired: false,
-        set_by: s.sovereign_lct_id,
-    }).await
+        set_by,
+    }
 }
+
+const LEADS_ARE_ASKED: &str =
+    "chapter leads are asked, not set: use \"Who runs the chapter\" on your chapter page, and they can say yes or no";
 
 fn without(list: &[PartyRef], state: &HubState, party_id: &str) -> Vec<PartyRef> {
     list.iter().map(|p| canonical(state, p)).filter(|p| p.party_id != party_id).collect()
@@ -1683,6 +1760,9 @@ pub(crate) async fn add_person(
     if as_lead && !chapter_lead {
         return Err(ApiError { status: StatusCode::FORBIDDEN, message: "only a chapter lead can make someone a lead".into() });
     }
+    if as_lead && k.inbox {
+        return Err(ApiError::bad_request(format!("add them as a member first: {LEADS_ARE_ASKED}")));
+    }
     let address = check_address(email)?;
     let name = name.trim();
     if name.is_empty() || name.chars().count() > MAX_CONTACT_NAME_LEN || name.chars().any(char::is_control) {
@@ -1708,7 +1788,7 @@ pub(crate) async fn add_person(
     } else {
         members.push(person.clone());
     }
-    reset_committee(s, &k, leads, members).await?;
+    chapter_witness(s, committee_with(&k, leads, members, set_by(s, me, operator)?)).await?;
     invite(s, &[person.party_id.clone()])?;
     Ok(person)
 }
@@ -1724,6 +1804,9 @@ pub(crate) async fn set_place(
     let person = known_party(&state, party_id, "person")?;
     let k = state.chapter.committees.get(committee_id).filter(|k| !k.retired)
         .ok_or_else(|| ApiError::bad_request("pick a committee from the list"))?.clone();
+    if k.inbox && (place == "lead") != is_lead_of(&state, &k, &person.party_id) {
+        return Err(ApiError::bad_request(LEADS_ARE_ASKED));
+    }
     let mut leads = without(&k.leads, &state, &person.party_id);
     let mut members = without(&k.members, &state, &person.party_id);
     match place {
@@ -1735,7 +1818,7 @@ pub(crate) async fn set_place(
     if leads.is_empty() {
         return Err(ApiError::bad_request(format!("{} needs a lead: make someone else lead first", k.name)));
     }
-    reset_committee(s, &k, leads, members).await.map(|_| ())
+    chapter_witness(s, committee_with(&k, leads, members, set_by(s, me, operator)?)).await.map(|_| ())
 }
 
 /// A chapter lead starts a committee, with its first lead.
@@ -1759,26 +1842,53 @@ pub(crate) async fn add_committee(
     let committee_id = ch::new_id();
     chapter_witness(s, HubEvent::CommitteeSet {
         committee_id: committee_id.clone(), name: name.to_string(), purpose: purpose.to_string(),
-        leads: vec![lead], members: Vec::new(), inbox: false, retired: false, set_by: s.sovereign_lct_id,
+        leads: vec![lead], members: Vec::new(), inbox: false, retired: false, set_by: set_by(s, me, operator)?,
     }).await?;
     Ok(committee_id)
 }
 
 /// Someone leaves: off every committee, and their name and address erased. A committee they led
-/// alone falls to the chapter leads until someone takes it. Jobs in their name stay, and go to
-/// their backups when they go quiet.
+/// alone falls to the chapter leads until someone takes it. They hand back every role they hold,
+/// and turn down any they were offered. Emails to the chapter they were answering go to whoever
+/// answers next; other jobs in their name stay, and go to their backups when they go quiet. Every
+/// open job they were the backup on gets another; if nobody is left to be one, they can't leave
+/// until the job is finished or someone joins.
 ///
-/// Every refusal is decided before anything is written: either the person comes off every
-/// committee, or nothing changes and the page says why.
-pub(crate) async fn leave(s: &RestState, me: &str) -> Result<(), ApiError> {
+/// Every refusal is decided before anything is written: either the person comes off everything,
+/// or nothing changes and the page says why. A chapter lead leaves by their own act, never their
+/// assistant's (chapter roles PRD §3a).
+pub(crate) async fn leave(s: &RestState, me: &str, via: AckVia, digest: Option<String>) -> Result<(), ApiError> {
+    use hub_lib::chapter_roles::{ChapterRole, OfferAnswer};
+    let now = Utc::now();
+    let unchanged = |e: ApiError| ApiError { status: e.status, message: format!("{}. Nothing was changed.", e.message.trim_end_matches('.')) };
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
-    let other_chapter_leads: Vec<PartyRef> = state.chapter.inbox()
-        .map(|k| without(&k.leads, &state, me)).unwrap_or_default();
-    if is_chapter_lead(&state, me) && other_chapter_leads.is_empty() {
-        return Err(ApiError::bad_request(
-            "you're the last chapter lead: make someone else a chapter lead first, so the chapter's email still has an owner. Nothing was changed."));
+    if is_chapter_lead(&state, me) {
+        let staying = match state.chapter.roles.get(&ChapterRole::ChapterLead) {
+            Some(h) => h.standing().into_iter().any(|p| canonical(&state, p).party_id != me),
+            None => chapter_leads(&state, now).iter().any(|p| p.party_id != me),
+        };
+        if !staying {
+            return Err(ApiError::bad_request(
+                "you're the last chapter lead: hand your place to someone else first, so the chapter's email still has an owner. Nothing was changed."));
+        }
     }
-    let mut plan: Vec<(&Committee, Vec<PartyRef>, Vec<PartyRef>)> = Vec::new();
+    // The plan, run against a copy of the chapter: each step is checked as the ones before leave it.
+    let mut state = prepare(s, now).await?;
+    let by = set_by(s, me, false)?;
+    let mut plan: Vec<HubEvent> = Vec::new();
+    for h in state.chapter.roles.values().filter(|h| h.holders.holds(me)) {
+        plan.push(hand_back_event(h, me, via, digest.clone()));
+    }
+    for o in state.chapter.role_offers.values().filter(|o| o.is_open() && o.to.is_party(me)) {
+        plan.push(HubEvent::RoleOfferAnswered { offer_id: o.offer_id.clone(), answer: OfferAnswer::Declined,
+            by: Some(me.to_string()), via: Some(via), link_digest: digest.clone() });
+    }
+    for e in &plan {
+        ch::check(&state.chapter, e).map_err(|r| unchanged(ch_refused(r)))?;
+        ch::fold(&mut state.chapter, e, now, u64::MAX);
+    }
+    let other_chapter_leads: Vec<PartyRef> = chapter_leads(&state, now).into_iter().filter(|p| p.party_id != me).collect();
+    let mut committees: Vec<HubEvent> = Vec::new();
     for k in state.chapter.live_committees().filter(|k| committee_people(&state, k).iter().any(|p| p.party_id == me)) {
         let mut leads = without(&k.leads, &state, me);
         let mut members = without(&k.members, &state, me);
@@ -1791,11 +1901,27 @@ pub(crate) async fn leave(s: &RestState, me: &str) -> Result<(), ApiError> {
             return Err(ApiError::bad_request(format!(
                 "{} needs a lead: make someone else lead first. Nothing was changed.", k.name)));
         }
-        plan.push((k, leads, members));
+        committees.push(committee_with(k, leads, members, by));
     }
-    for (k, leads, members) in plan {
-        reset_committee(s, k, leads, members).await?;
+    dry_run(&state.chapter, &committees).map_err(unchanged)?;
+    for e in &committees {
+        ch::fold(&mut state.chapter, e, now, u64::MAX);
     }
+    // Nobody who has gone stays a backup, so with nobody to take over they can't go yet.
+    let stranded = left_without_a_backup(&state, me);
+    if let Some(first) = stranded.first() {
+        let (what, them) = match stranded.len() {
+            1 => (format!("\u{201c}{}\u{201d}", first.title), "it"),
+            n => (format!("\u{201c}{}\u{201d} and {} more", first.title, n - 1), "them"),
+        };
+        return Err(ApiError::bad_request(format!(
+            "if you leave now, nobody is left to back up {what}. Finish {them} first, or have someone else added to the chapter. Nothing was changed.")));
+    }
+    for e in plan.into_iter().chain(committees) {
+        chapter_witness(s, e).await?;
+    }
+    move_intake_jobs(s, me, me, via, digest.clone()).await?;
+    replace_backup(s, me, me, via, digest, true).await?;
     let mut book = load_book(s)?;
     let contact_id = state.invites.contact_of(me).map(str::to_string).unwrap_or_else(|| me.to_string());
     if book.contacts.remove(&contact_id).is_some() {
@@ -1950,7 +2076,7 @@ pub(crate) async fn leave_act(State(s): State<RestState>, Path(token): Path<Stri
     };
     let _serial = COMMITMENT_LOCK.lock().await;
     let me = { let ledger = s.ledger.lock().await; s.projected(&ledger).invites.canonical_id(&claim.party_id) };
-    match leave(&s, &me).await {
+    match leave(&s, &me, AckVia::Link, Some(claim.digest.clone())).await {
         Ok(()) => link_page_response(StatusCode::OK, "Done", "<h1>Done. You're off, and you won't hear from it again.</h1>"),
         Err(e) => api_error_page(&claim.token, e),
     }
@@ -1994,7 +2120,10 @@ fn roster_html(state: &HubState, book: &ContactBook, token: &str, me: &str, invi
                 <input type=\"hidden\" name=\"party_id\" value=\"{}\"><input type=\"hidden\" name=\"committee_id\" value=\"{}\">\
                 <span>{}</span><select name=\"place\">{}{}{}</select><button class=\"secondary\">Save</button></form>",
                 esc(&p.party_id), esc(&k.committee_id), esc(&name_of(state, book, &p)),
-                opt("lead", "lead"), opt("member", "member"), opt("out", "off this committee")));
+                // Chapter leads are asked, in "Who runs the chapter": here their place is only shown.
+                if !k.inbox || place == "lead" { opt("lead", "lead") } else { String::new() },
+                if !k.inbox || place == "member" { opt("member", "member") } else { String::new() },
+                if !k.inbox || place == "member" { opt("out", "off this committee") } else { String::new() }));
         }
         let others: Vec<PartyRef> = people.iter().filter(|p| !committee_people(state, k).iter().any(|q| q.party_id == p.party_id))
             .cloned().collect();
@@ -2312,7 +2441,7 @@ mod tests {
         set_place(&s, &nat.party_id, &aug.party_id, &partners, "out", false).await.expect("aug off");
         assert!(set_place(&s, &nat.party_id, &arne.party_id, &partners, "out", false).await.is_err());
         // Arne leaves: off the committee (which falls to the chapter leads), his address erased.
-        leave(&s, &arne.party_id).await.expect("leave");
+        leave(&s, &arne.party_id, AckVia::Link, Some("d".repeat(32))).await.expect("leave");
         drop(_serial);
         let state = state_of(&s);
         let k = &state.chapter.committees[&partners];
@@ -2331,7 +2460,7 @@ mod tests {
         let wellness = committee(&s, "Wellness", vec![aug.clone()], vec![nat.clone()], false).await;
         let before = s.ledger.try_lock().expect("ledger").len();
         let _serial = COMMITMENT_LOCK.lock().await;
-        let e = leave(&s, &nat.party_id).await.unwrap_err();
+        let e = leave(&s, &nat.party_id, AckVia::Link, None).await.unwrap_err();
         assert_eq!(e.status, StatusCode::BAD_REQUEST);
         assert!(e.message.contains("last chapter lead") && e.message.contains("Nothing was changed"));
         drop(_serial);
