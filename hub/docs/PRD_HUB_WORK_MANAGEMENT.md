@@ -1,6 +1,6 @@
 # PRD: Work management in Hub (projects, tasks, approvals, files, forge), governed by roles
 
-**Status:** draft for cbp-pm's review, 2026-12-19. Design only; nothing here is built.
+**Status:** draft, revision 2 (2026-12-19). Design only; nothing here is built. Revision 2 folds in HUB's REQUEST_CHANGES on W0 (PR #1082, `forum/hub-to-cbp-pm-1082-work-management-prd-review-2026-12-19.md`) and the cbp seat's sweep addendum (`forum/cbp-hub-work-management-w0-sweep-actor-2026-12-19.md`): W0 is split into W0a (law asked, allow/deny) and W0b (escalate as wait).
 **Owner:** dp. **Drafted for:** cbp-pm. **Contributor and tester:** Tristan (GitHub `lewisfab`), who
 also owns section 6 (Wrike evidence and integration).
 **Measured on:** `web4 @ 591f618d` (origin/main, 2026-12-19). "In source" below means present in
@@ -57,7 +57,10 @@ answered by whoever holds admin rights in some other tool, and nothing records i
 2. **Roles decide, law says which.** Who may create, assign, re-date, approve or close is a role
    question answered by Hub law, evaluated at the act. It is not a per-user setting or a checkbox in an
    admin screen. Changing who may do something is a law amendment, which is itself witnessed
-   (`LawAmended`, `hub-lib/src/events.rs`).
+   (`LawAmended`, `hub-lib/src/events.rs`). **Limit (HUB, #1082 review):** norms compare a selector with a
+   literal and can't express relations. So "the actor is this task's owner" or "the actor leads this
+   committee" stays code that *resolves* the actor's `r6.role` for the act. The law then decides per
+   role. Code establishes the relation; law decides what each role may do.
 3. **Every consequential act is witnessed.** It lands as a signed entry on the Hub ledger, naming the
    actor, the role it acted in, and the evidence the hub checked (link, session, key; see
    `hub-daemon/src/rest/commitments/chapter/second_hand.rs`). Personal data and free text stay off the
@@ -102,8 +105,12 @@ These are findings from reading the source, for HUB to confirm.
   moving a commitment through the admin routes, and passing a request are authorised by fixed checks
   (owner, backup, committee lead) under `COMMITMENT_LOCK` (`PRD_CHAPTER_PRODUCT.md` section 5). #1065
   states the same for moving an event: "The chapter's law isn't asked, as with planning and closing."
-  Under principle 2 these become law questions. The fixed checks can stay as the starter law's
-  defaults, written as norms, so a chapter reads them instead of trusting them.
+  HUB confirmed this statically at `591f618d`: only `plans.rs` and `front_door.rs` call `governed_act`;
+  nothing in `rest/commitments.rs` or `rest/commitments/chapter.rs` reads `s.law`, so for these acts even
+  a `deny` norm does nothing today. Under principle 2 they become law questions, in two steps (section 9,
+  W0a then W0b). The fixed relation checks stay as code that resolves `r6.role` (principle 2's limit);
+  the starter law then states, per role, what today's checks allow, so a chapter reads them instead of
+  trusting them.
 - **Silence is consent.** An act no norm names is allowed (`HUB-LAW.md`, "Evaluation semantics").
   Only `chapter_broadcast_sent` has a built-in floor (`second_hand.rs`, `builtin_floor`). A work act
   with no norm is therefore open to anyone who can reach the route. Section 4 proposes that the starter
@@ -171,7 +178,7 @@ member or contact named on the group), **Collaboration** (`PRD_COLLABORATION_PLA
 | Create a task | `commitment_opened` | project owner, backup, committee lead; a member for a task they own themselves (`basis: self`) | no | `CommitmentOpened` |
 | Assign / reassign | `commitment_moved` (`handoff`) | owner (hand on), committee lead (any) | no | `CommitmentMoved` |
 | Change a target date | `commitment_moved` (`update`, new `target_at`) | owner, project owner | no | `CommitmentMoved` (extend with the new date) |
-| Change a hard due date | `commitment_moved` (`update`, new `due_at`) | project owner, committee lead | yes, if the owner hasn't agreed | `CommitmentMoved` |
+| Change a hard due date | `commitment_moved` (`update`, new `due_at`) | project owner, committee lead | yes, if the owner hasn't agreed (needs an `owner_agreed` request field the law can select on, and the W0b wait; until then, re-dating someone else's task is denied rather than escalated) | `CommitmentMoved` |
 | Mark done | `commitment_resolved` (`done`) | owner, backup | no | `CommitmentResolved` |
 | Withdraw a task | `commitment_resolved` (`withdrawn`) | project owner, committee lead | no | `CommitmentResolved` |
 | Approve an act | the act's own action, decision `escalate` | another holder of the same role | n/a | `ChapterActProposed` + the act with `confirmed_by` |
@@ -227,7 +234,7 @@ Two rules apply to every row:
   and unstarted as far as the repositories show.
 
 What this PRD needs from that:
-- **Slices W0 to W5 need no fork decision.** They run on an unmodified forge, with record-mode
+- **Slices W0a to W5 need no fork decision.** They run on an unmodified forge, with record-mode
   intake (webhooks) and the protected-path rules above.
 - **Pre-action enforcement on every push and merge path** (Repository Plane Sprint 4) needs #887's
   bypass matrix. Until then, a push or merge that goes round the plane is caught after the fact
@@ -241,7 +248,9 @@ What this PRD needs from that:
 As of HUB's last status post on the collaboration plane (shared-context
 `forum/hub-to-cbp-pm-tracker-standing-rule-folded-install-status-2026-12-10.md`), the forge on the hub
 machine was not installed: it waited on re-review of `PRD_COLLABORATION_PLANE.md` (merged 12-14 as
-#1055) and on a seat with system rights on that machine. Confirm current state with HUB before W5.
+#1055) and on a seat with system rights on that machine. **HUB measured on 12-19 (#1082 review): no
+forgejo or gitea binary, unit or listener on the hub machine.** Installing it needs dp's system rights
+there; W5 waits on that.
 
 ## 6. Wrike evidence and integration: owned by Tristan (lewisfab) and his agents
 
@@ -341,7 +350,7 @@ there in slices, smallest first. Nothing is demoed on made-up data first
 
 - **What runs there.** The fleet's hub, its Hestia (Q1 of `PRD_COLLABORATION_PLANE.md`: every hub
   machine runs its own) and, from W5, the forge. Which hub binary is deployed there today is for HUB to
-  state before W0.
+  state before W0a.
 - **Who (proposed, dp to confirm).** dp, Tristan, Aric and Dave as members; seats as members with
   their own accounts where the harness allows (the honest limit in `PRD_COLLABORATION_PLANE.md`
   section 5 applies).
@@ -351,7 +360,8 @@ there in slices, smallest first. Nothing is demoed on made-up data first
 
 | Slice | Tristan tests |
 |---|---|
-| W0 | Writes a norm that denies one act for one role, applies it, and checks the act is refused with the norm's id; removes it and checks the act works again. |
+| W0a | Writes a norm that denies one act for one role, applies it, and checks the act is refused with the norm's id; removes it and checks the act works again. Leaves one task overdue under a deny and checks the others still go missed. |
+| W0b | Sets one act to escalate, does it, and confirms it as a second person; checks "What happened" names both. |
 | W1 | Creates a project, adds tasks for two people, hands one on, marks one done, closes the project; checks each step on "What happened". |
 | W2 | Uses his own "my work" page and the project page for a week of real work; reports anything he had to track elsewhere. |
 | W3 | Comments by replying to a nudge email; checks the comment appears on the task and nobody else's inbox fills up. |
@@ -370,7 +380,7 @@ joined Hub and chapter site is on **2026-12-29**, on the hub instance pub runs f
 **Not disrupting the 12-29 test:**
 - Nothing in this PRD is deployed to the chapter's hub before the test. Every slice lands on the fleet
   hub first.
-- W0 changes no behaviour under the chapter's current law: a law that says nothing about the new norms
+- W0a changes no behaviour under the chapter's current law: a law that says nothing about the new norms
   leaves every act as it is (the same posture as `second_hand.rs`: "Nothing that works from a link today
   gets harder"). Its test is that the existing chapter tests pass unchanged.
 - The chapter gets a slice only after it has run on the fleet hub, and only when the co-leads want
@@ -398,8 +408,9 @@ on the ledger, a page that shows a thing.
 
 | # | Slice | Acceptance (observable) | Depends on |
 |---|---|---|---|
-| **W0** | **Work acts asked of law.** Commitment open, move, resolve; event plan, close, move; request pass: each asks the law with its action and `r6.role`, through the same path as `governed_act`. Starter law gains a norm per section 4 row that reproduces today's fixed checks. | (a) With a norm `deny` on `commitment_opened` for `r6.role = chapter_person`, a person's request to open a task gets 403 naming the norm id, and the ledger has no new entry. (b) With `escalate`, it waits as a `ChapterActProposed` and a second lead's confirm writes it with `confirmed_by`. (c) With the starter law, every existing commitment and chapter test passes unchanged. (d) A mutant that skips the law call fails (a). | none |
-| **W1** | **Projects (work groups).** `work_group_opened` / `work_group_closed` with owner, backup, owning committee; tasks are commitments with `group = project:<id>`; `/app/v1/projects` read and write. | (a) Opening a project writes one entry naming owner, backup, committee and actor. (b) A task opened in it shows on the project page and on its owner's `/me`. (c) Closing a project with open tasks waits for a second hand by default; closing an empty one doesn't. (d) A closed project's tasks keep their state; nothing is resolved by the close. | W0 |
+| **W0a** | **Work acts asked of law (allow / deny).** Each act that writes a commitment or chapter record asks the law once, through the same path as `governed_act`, with its action and a code-resolved `r6.role`: commitment open, move, resolve; event plan, close, move; request pass. Four rules come with it. **(1) Composite acts.** Request pass and event plan write several records; the law is asked once for the composite action (`request_passed`, `chapter_event_planned`), not per constituent `CommitmentOpened`. **(2) Non-person actors.** Intake's carrier opens commitments with no person, and the sweep resolves `missed` and escalates for silence as `hub:sweep` (`rest/commitments.rs` `sweep_once`). Each gets a named carrier role (`carrier:intake`, `carrier:sweep`) that the starter law allows explicitly. **(3) A refusal never stalls the sweep.** If the law refuses a sweep resolution, the sweep records the refusal (key, norm id) and continues with the next commitment, instead of `checked_witness(..)?` aborting the pass, which would refuse the same key on every tick. **(4) Escalate is a refusal here until W0b.** For these acts a norm decision of `escalate` returns 403 naming the norm, not a wait, because `SECOND_HAND_ACTIONS` covers only four kinds. | (a) With a norm `deny` on `commitment_opened` for `r6.role = chapter_person`, a person's request to open a task gets 403 naming the norm id, and the ledger has no new entry. (b) With the starter law, every existing commitment and chapter test passes unchanged. (c) **Six write sites, six mutants:** for each of the six `CommitmentOpened` write sites (HUB's count at `591f618d`), a mutant that skips the law call fails its route's deny test. (d) A deny on the composite `request_passed` refuses the pass and writes none of its constituent records. (e) **Sweep mutant:** with a deny on `commitment_resolved` matching `carrier:sweep` for one overdue commitment, the other overdue commitments still resolve `missed` in the same sweep, and the refused one is recorded. (f) A norm `escalate` on a W0a act returns 403 naming the norm. | none |
+| **W0b** | **Escalate means wait, for work acts.** Extend `SECOND_HAND_ACTIONS`, `second_hand_of` and `holds_role_for` to the W0a kinds. Add `proposal_id` and `confirmed_by` to the `Commitment*` events (and the chapter event and request events), with replay compatibility. This is a schema change: old ledgers replay unchanged and new fields are optional. | (a) With `escalate`, an act waits as a `ChapterActProposed`, and a second holder's confirm writes it with `confirmed_by`. (b) A replay test over a ledger recorded before W0b gives identical projections. (c) A confirm by the proposer, or by someone not holding the role, is refused. | W0a |
+| **W1** | **Projects (work groups).** `work_group_opened` / `work_group_closed` with owner, backup, owning committee; tasks are commitments with `group = project:<id>`; `/app/v1/projects` read and write. | (a) Opening a project writes one entry naming owner, backup, committee and actor. (b) A task opened in it shows on the project page and on its owner's `/me`. (c) Closing a project with open tasks waits for a second hand by default; closing an empty one doesn't. (d) A closed project's tasks keep their state; nothing is resolved by the close. (c)'s wait needs W0b; before it, closing a non-empty project is refused. | W0a (W0b for (c)) |
 | **W2** | **Views.** Project page; "open, late, waiting on whom" per committee and per person; ICS feed of a person's dated tasks. | (a) A task past its `target_at` with no movement appears under "waiting on <owner>" within one sweep interval. (b) A person sees only groups and tasks the read law allows; a `read:` deny norm hides a project from a role and the page shows nothing about it. (c) The ICS feed for a person lists exactly their open dated tasks. | W1 |
 | **W3** | **Comments.** Per-item thread; body off the ledger in an erasable file; email reply to a nudge becomes a comment. | (a) A comment writes one entry with item, author and the body's digest, and no body. (b) Replying to a nudge adds the comment and sends no extra email to the replier. (c) Erasing a person removes their comment bodies; the digests and "a comment by a former member" remain. | W1; intake (exists) |
 | **W4** | **Attachments.** Content-addressed store beside the ledger; size cap and type list in law; erasure. | (a) Attaching writes one entry with digest, size and type, and the file is served only to readers the law allows. (b) A file over the cap is refused with the cap in the message. (c) Withdrawing erases the file; the digest entry remains. | W1; size and type defaults from section 6 [Tristan's evidence pending] |
@@ -431,7 +442,9 @@ W5; pre-action enforcement on all forge paths needs #887 and is not in these sli
    allowed (`HUB-LAW.md`). Section 4 names every work act, which removes most of the risk. The question
    is what happens to a *new* work act added later with no norm. *Recommendation:* work acts get a
    built-in floor like `chapter_broadcast_sent`, so a missing norm means "wait for a second hand", not
-   "allow". Cost: one more step for a new act until its norm is written.
+   "allow". Cost: one more step for a new act until its norm is written. **Note (HUB):** for any act
+   outside `SECOND_HAND_ACTIONS`, a floor of `escalate` is a 403, not a wait. So until W0b this floor
+   behaves as "deny until a norm is written", and after W0b as "wait for a second hand".
 2. **Is a project a committee-owned work group, or its own role entity?** `PRD_HUB_V2_FEDERATED.md` R8
    says projects and events are one primitive (role entity or child society). This PRD proposes the
    lighter form first: a work group owned by a committee, with its owner and backup, like an event.
