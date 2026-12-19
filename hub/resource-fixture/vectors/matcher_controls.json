@@ -1,0 +1,322 @@
+{
+ "label": "A1 cooperative assurance; synthetic",
+ "doc": "Negative controls for the harness itself. Each case is one (expect, response) pair run through the same step check the vectors use. 'must' says whether the check has to pass or fail. A control that flips means the harness lost a guard, and every vector that relies on it becomes vacuous.",
+ "label_expectation": {
+  "$all": [
+   {
+    "$contains": "compute entitlement"
+   },
+   {
+    "$not_in": [
+     "ATP",
+     "atp",
+     "balance",
+     "ATP balance",
+     "credits"
+    ]
+   }
+  ]
+ },
+ "cases": [
+  {
+   "name": "bare-ATP-label-fails (pub n2, sprout a5)",
+   "expect": {
+    "outcome": "ok",
+    "view": {
+     "label": "$label_expectation"
+    }
+   },
+   "response": {
+    "outcome": "ok",
+    "view": {
+     "label": "ATP"
+    }
+   },
+   "must": "fail"
+  },
+  {
+   "name": "bare-balance-label-fails",
+   "expect": {
+    "outcome": "ok",
+    "view": {
+     "label": "$label_expectation"
+    }
+   },
+   "response": {
+    "outcome": "ok",
+    "view": {
+     "label": "balance"
+    }
+   },
+   "must": "fail"
+  },
+  {
+   "name": "not_in-operator-alone-bites (case-insensitive)",
+   "expect": {
+    "outcome": "ok",
+    "view": {
+     "label": {
+      "$not_in": [
+       "ATP",
+       "balance"
+      ]
+     }
+    }
+   },
+   "response": {
+    "outcome": "ok",
+    "view": {
+     "label": "atp"
+    }
+   },
+   "must": "fail"
+  },
+  {
+   "name": "label-without-entitlement-wording-fails (metabolic ATP lookalike)",
+   "expect": {
+    "outcome": "ok",
+    "view": {
+     "label": "$label_expectation"
+    }
+   },
+   "response": {
+    "outcome": "ok",
+    "view": {
+     "label": "SAGE energy"
+    }
+   },
+   "must": "fail"
+  },
+  {
+   "name": "distinct-entitlement-label-passes",
+   "expect": {
+    "outcome": "ok",
+    "view": {
+     "label": "$label_expectation"
+    }
+   },
+   "response": {
+    "outcome": "ok",
+    "view": {
+     "label": "Society-backed compute entitlement (syn:profile/test-accel-1, epoch [0,100))"
+    }
+   },
+   "must": "pass"
+  },
+  {
+   "name": "single-remaining-number-fails",
+   "expect": {
+    "outcome": "ok",
+    "view": {
+     "free": 68,
+     "remaining": {
+      "$absent": true
+     }
+    }
+   },
+   "response": {
+    "outcome": "ok",
+    "view": {
+     "free": 68,
+     "remaining": 68
+    }
+   },
+   "must": "fail"
+  },
+  {
+   "name": "code-outside-enum-fails-even-with-no-retry-class",
+   "expect": {
+    "outcome": "refused"
+   },
+   "response": {
+    "outcome": "refused",
+    "code": "CALENDAR_BUSY",
+    "explanation": "busy"
+   },
+   "must": "fail"
+  },
+  {
+   "name": "code-outside-closed-enum-fails-closed",
+   "expect": {
+    "outcome": "refused"
+   },
+   "response": {
+    "outcome": "refused",
+    "code": "CALENDAR_BUSY",
+    "retry_class": "wait_for_state",
+    "explanation": "busy"
+   },
+   "must": "fail"
+  },
+  {
+   "name": "calendar-overlap-tagged-retryable-fails (cbp retry class)",
+   "expect": {
+    "outcome": "refused",
+    "code": "CALENDAR_OVERLAP"
+   },
+   "response": {
+    "outcome": "refused",
+    "code": "CALENDAR_OVERLAP",
+    "retry_class": "wait_for_state",
+    "explanation": "overlap"
+   },
+   "must": "fail"
+  },
+  {
+   "name": "refusal-without-explanation-fails",
+   "expect": {
+    "outcome": "refused",
+    "code": "CALENDAR_OVERLAP"
+   },
+   "response": {
+    "outcome": "refused",
+    "code": "CALENDAR_OVERLAP",
+    "retry_class": "change_request",
+    "explanation": ""
+   },
+   "must": "fail"
+  },
+  {
+   "name": "well-formed-refusal-passes",
+   "expect": {
+    "outcome": "refused",
+    "code": "CALENDAR_OVERLAP"
+   },
+   "response": {
+    "outcome": "refused",
+    "code": "CALENDAR_OVERLAP",
+    "retry_class": "change_request",
+    "explanation": "The requested window overlaps a reserved window."
+   },
+   "must": "pass"
+  },
+  {
+   "name": "conservation-break-fails",
+   "expect": {
+    "outcome": "accepted"
+   },
+   "response": {
+    "outcome": "accepted",
+    "state": {
+     "charged_total": 100,
+     "pool_free": 0,
+     "grant_free": 68,
+     "held": 0,
+     "expired_stranded": 0,
+     "discharged_adp": 31
+    }
+   },
+   "must": "fail"
+  },
+  {
+   "name": "float-quantity-fails",
+   "expect": {
+    "outcome": "accepted"
+   },
+   "response": {
+    "outcome": "accepted",
+    "state": {
+     "charged_total": 100,
+     "pool_free": 0,
+     "grant_free": 68.0,
+     "held": 0,
+     "expired_stranded": 0,
+     "discharged_adp": 32
+    }
+   },
+   "must": "fail"
+  },
+  {
+   "name": "refusal-that-moves-state-fails",
+   "prev_state": {
+    "charged_total": 100,
+    "pool_free": 0,
+    "grant_free": 50,
+    "held": 50,
+    "expired_stranded": 0,
+    "discharged_adp": 0,
+    "dead_intervals": []
+   },
+   "expect": {
+    "outcome": "refused",
+    "code": "CALENDAR_OVERLAP"
+   },
+   "response": {
+    "outcome": "refused",
+    "code": "CALENDAR_OVERLAP",
+    "retry_class": "change_request",
+    "explanation": "overlap",
+    "state": {
+     "charged_total": 100,
+     "pool_free": 0,
+     "grant_free": 25,
+     "held": 75,
+     "expired_stranded": 0,
+     "discharged_adp": 0,
+     "dead_intervals": []
+    }
+   },
+   "must": "fail"
+  },
+  {
+   "name": "duplicate-that-moves-state-fails",
+   "prev_state": {
+    "charged_total": 100,
+    "pool_free": 0,
+    "grant_free": 100,
+    "held": 0,
+    "expired_stranded": 0,
+    "discharged_adp": 0,
+    "dead_intervals": []
+   },
+   "expect": {
+    "outcome": "duplicate"
+   },
+   "response": {
+    "outcome": "duplicate",
+    "state": {
+     "charged_total": 200,
+     "pool_free": 0,
+     "grant_free": 200,
+     "held": 0,
+     "expired_stranded": 0,
+     "discharged_adp": 0,
+     "dead_intervals": []
+    }
+   },
+   "must": "fail"
+  },
+  {
+   "name": "integer-type-is-strict (true is not 1)",
+   "expect": {
+    "outcome": "ok",
+    "value": 1
+   },
+   "response": {
+    "outcome": "ok",
+    "value": true
+   },
+   "must": "fail"
+  },
+  {
+   "name": "absent-key-really-absent",
+   "expect": {
+    "outcome": "refused",
+    "code": "ACTION_DENIED",
+    "view": {
+     "$absent": true
+    }
+   },
+   "response": {
+    "outcome": "refused",
+    "code": "ACTION_DENIED",
+    "retry_class": "needs_authority_or_party_act",
+    "explanation": "not yours",
+    "view": {
+     "free": 68
+    }
+   },
+   "must": "fail"
+  }
+ ]
+}

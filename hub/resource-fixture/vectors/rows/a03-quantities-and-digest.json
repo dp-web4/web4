@@ -1,0 +1,70 @@
+[
+  {
+    "id": "A20-canonical-decimal-quantities",
+    "rows": ["§5 L106", "§3 L49 quantity grammar"],
+    "fixture": null,
+    "doc": "Quantities are canonical unsigned decimal strings, bounded at u64 in this fixture. Parsed into checked integers; exact above 2^53.",
+    "steps": [
+      {"op": {"kind": "decode_quantity", "json": "\"0\"", "positive": false}, "expect": {"outcome": "ok", "value": "0"}},
+      {"op": {"kind": "decode_quantity", "json": "\"0\"", "positive": true}, "expect": {"outcome": "refused", "code": "INVALID_QUANTITY_OR_REQUEST"}},
+      {"op": {"kind": "decode_quantity", "json": "\"9007199254740993\""}, "doc": "2^53 + 1 must round-trip exactly.", "expect": {"outcome": "ok", "value": "9007199254740993"}},
+      {"op": {"kind": "decode_quantity", "json": "\"18446744073709551615\""}, "doc": "u64::MAX, the declared bound.", "expect": {"outcome": "ok", "value": "18446744073709551615"}},
+      {"op": {"kind": "decode_quantity", "json": "\"18446744073709551616\""}, "doc": "Bound + 1.", "expect": {"outcome": "refused", "code": "INVALID_QUANTITY_OR_REQUEST"}},
+      {"op": {"kind": "decode_quantity", "json": "\"00\""}, "expect": {"outcome": "refused", "code": "INVALID_QUANTITY_OR_REQUEST"}},
+      {"op": {"kind": "decode_quantity", "json": "\"007\""}, "expect": {"outcome": "refused", "code": "INVALID_QUANTITY_OR_REQUEST"}},
+      {"op": {"kind": "decode_quantity", "json": "\"-1\""}, "expect": {"outcome": "refused", "code": "INVALID_QUANTITY_OR_REQUEST"}},
+      {"op": {"kind": "decode_quantity", "json": "\"+1\""}, "expect": {"outcome": "refused", "code": "INVALID_QUANTITY_OR_REQUEST"}},
+      {"op": {"kind": "decode_quantity", "json": "\"1e3\""}, "expect": {"outcome": "refused", "code": "INVALID_QUANTITY_OR_REQUEST"}},
+      {"op": {"kind": "decode_quantity", "json": "\"1.0\""}, "expect": {"outcome": "refused", "code": "INVALID_QUANTITY_OR_REQUEST"}},
+      {"op": {"kind": "decode_quantity", "json": "\" 1\""}, "expect": {"outcome": "refused", "code": "INVALID_QUANTITY_OR_REQUEST"}},
+      {"op": {"kind": "decode_quantity", "json": "\"\""}, "expect": {"outcome": "refused", "code": "INVALID_QUANTITY_OR_REQUEST"}},
+      {"op": {"kind": "decode_quantity", "json": "\"\\u0031\""}, "doc": "Escaped digit: an ambiguous encoding of \"1\".", "expect": {"outcome": "refused", "code": "INVALID_QUANTITY_OR_REQUEST"}},
+      {"op": {"kind": "decode_quantity", "json": "50"}, "doc": "Numeric JSON substitution.", "expect": {"outcome": "refused", "code": "INVALID_QUANTITY_OR_REQUEST"}},
+      {"op": {"kind": "decode_quantity", "json": "5e1"}, "expect": {"outcome": "refused", "code": "INVALID_QUANTITY_OR_REQUEST"}},
+      {"op": {"kind": "checked_add", "a": "18446744073709551615", "b": "1"}, "doc": "Overflow on a sum refuses; it never wraps or saturates.", "expect": {"outcome": "refused", "code": "INVALID_QUANTITY_OR_REQUEST"}},
+      {"op": {"kind": "checked_add", "a": "9007199254740992", "b": "1"}, "expect": {"outcome": "ok", "value": "9007199254740993"}}
+    ]
+  },
+  {
+    "id": "A21-petition-digest-binding",
+    "rows": ["§5 L106", "§3 L49-L52"],
+    "fixture": null,
+    "doc": "Equivalent canonical petitions give the same digest; changing any bound field changes it. Malformed petitions refuse.",
+    "steps": [
+      {"op": {"kind": "petition_digest", "raw": "{\"version\":\"0\",\"society\":\"syn:society/1\",\"pool\":\"syn:pool/1\",\"epoch\":\"syn:epoch/0-100\",\"profile\":\"syn:profile/test-accel-1\",\"law\":\"syn:law/1\",\"grant\":\"G\",\"beneficiary\":\"syn:lct/beneficiary-1\",\"executor\":\"syn:lct/executor-a\",\"role\":\"syn:role/executor\",\"delegation\":\"syn:deleg/1\",\"opt_in\":\"syn:optin/G-1\",\"nonce\":\"1\",\"request_id\":\"req-A\",\"action\":\"syn:act/infer\",\"target\":\"syn:target/1\",\"params_digest\":\"syn:digest/p1\",\"max_amount\":\"50\",\"slots\":\"1\",\"window_start\":\"0\",\"window_end\":\"50\",\"audience\":\"syn:lct/hub\",\"expiry\":\"100\"}"},
+       "expect": {"outcome": "ok", "digest": {"$present": true}}},
+      {"op": {"kind": "petition_digest", "raw": "{\"expiry\":\"100\",\"audience\":\"syn:lct/hub\",\"window_end\":\"50\",\"window_start\":\"0\",\"slots\":\"1\",\"max_amount\":\"50\",\"params_digest\":\"syn:digest/p1\",\"target\":\"syn:target/1\",\"action\":\"syn:act/infer\",\"request_id\":\"req-A\",\"nonce\":\"1\",\"opt_in\":\"syn:optin/G-1\",\"delegation\":\"syn:deleg/1\",\"role\":\"syn:role/executor\",\"executor\":\"syn:lct/executor-a\",\"beneficiary\":\"syn:lct/beneficiary-1\",\"grant\":\"G\",\"law\":\"syn:law/1\",\"profile\":\"syn:profile/test-accel-1\",\"epoch\":\"syn:epoch/0-100\",\"pool\":\"syn:pool/1\",\"society\":\"syn:society/1\",\"version\":\"0\"}"},
+       "doc": "Same petition, keys in reverse order.",
+       "expect": {"outcome": "ok", "digest": {"$eq_step": 0}}},
+      {"op": {"kind": "petition_digest", "base_step": 0, "set": {"law": "syn:law/2"}}, "expect": {"outcome": "ok", "digest": {"$ne_step": 0}}},
+      {"op": {"kind": "petition_digest", "base_step": 0, "set": {"role": "syn:role/other"}}, "expect": {"outcome": "ok", "digest": {"$ne_step": 0}}},
+      {"op": {"kind": "petition_digest", "base_step": 0, "set": {"beneficiary": "syn:lct/beneficiary-2"}}, "expect": {"outcome": "ok", "digest": {"$ne_step": 0}}},
+      {"op": {"kind": "petition_digest", "base_step": 0, "set": {"params_digest": "syn:digest/p2"}}, "expect": {"outcome": "ok", "digest": {"$ne_step": 0}}},
+      {"op": {"kind": "petition_digest", "base_step": 0, "set": {"max_amount": "51"}}, "expect": {"outcome": "ok", "digest": {"$ne_step": 0}}},
+      {"op": {"kind": "petition_digest", "base_step": 0, "set": {"target": "syn:target/2"}}, "expect": {"outcome": "ok", "digest": {"$ne_step": 0}}},
+      {"op": {"kind": "petition_digest", "base_step": 0, "set": {"audience": "syn:lct/other-hub"}}, "expect": {"outcome": "ok", "digest": {"$ne_step": 0}}},
+      {"op": {"kind": "petition_digest", "base_step": 0, "set": {"expiry": "99"}}, "expect": {"outcome": "ok", "digest": {"$ne_step": 0}}},
+      {"op": {"kind": "petition_digest", "base_step": 0, "set": {"window_end": "49"}}, "expect": {"outcome": "ok", "digest": {"$ne_step": 0}}},
+      {"op": {"kind": "petition_digest", "base_step": 0, "set": {"max_amount": 50}}, "doc": "Numeric JSON in place of a decimal string.", "expect": {"outcome": "refused", "code": "INVALID_QUANTITY_OR_REQUEST"}},
+      {"op": {"kind": "petition_digest", "base_step": 0, "set": {"version": "1"}}, "doc": "Unknown version.", "expect": {"outcome": "refused", "code": "INVALID_QUANTITY_OR_REQUEST"}},
+      {"op": {"kind": "petition_digest", "base_step": 0, "set": {"surprise": "x"}}, "doc": "Unknown field in a fixed schema.", "expect": {"outcome": "refused", "code": "INVALID_QUANTITY_OR_REQUEST"}},
+      {"op": {"kind": "petition_digest", "raw": "{\"version\":\"0\",\"max_amount\":\"50\",\"max_amount\":\"5000\"}"}, "doc": "Duplicate key, rejected before canonicalization.", "expect": {"outcome": "refused", "code": "INVALID_QUANTITY_OR_REQUEST"}}
+    ]
+  },
+  {
+    "id": "A22-stored-digest-not-reconstructed",
+    "rows": ["§5 L106", "§3 L56"],
+    "fixture": "sample",
+    "doc": "The verified petition digest is persisted in the event, never re-derived from reserialized event JSON.",
+    "steps": [
+      {"op": {"kind": "charge"}, "expect": {"outcome": "accepted", "event": "CapacityCharged"}},
+      {"op": {"kind": "reserve", "request_id": "req-A", "executor": "A", "amount": 50, "window": [0, 50]},
+       "expect": {"outcome": "accepted", "event": "ResourceReserved", "petition_digest": {"$present": true}}},
+      {"op": {"kind": "replay", "lane": "synthetic", "tamper": "reserialize_event_json", "event": 1},
+       "doc": "Event JSON re-serialized with different whitespace/field order; the stored digest still matches step 1.",
+       "expect": {"outcome": "replayed", "unverified_events": [], "events": {"1": {"petition_digest": {"$eq_step": [1, "petition_digest"]}}}}},
+      {"op": {"kind": "replay", "lane": "synthetic", "tamper": "replace_stored_petition_digest", "event": 1},
+       "expect": {"outcome": "replayed", "unverified_events": [1], "permits_stopped": true}}
+    ]
+  }
+]
