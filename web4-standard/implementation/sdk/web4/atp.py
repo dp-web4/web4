@@ -309,9 +309,7 @@ def transfer(
     sender_available = sender.available - total_deduction + overflow
     receiver_available = receiver.available + actual_credit
     _require_nonnegative_finite(sender_available, "Resulting sender available ATP")
-    _require_nonnegative_finite(
-        receiver_available + receiver.locked, "Resulting receiver total ATP"
-    )
+    _require_nonnegative_finite(receiver_available + receiver.locked, "Resulting receiver total ATP")
     sender.available = sender_available
     receiver.available = receiver_available
 
