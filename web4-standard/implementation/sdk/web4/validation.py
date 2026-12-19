@@ -37,7 +37,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, cast
 
 __all__ = [
     "ValidationResult",
@@ -71,6 +71,14 @@ _SCHEMA_FILES: Dict[str, str] = {
 
 # ── Bundled registry loading ────────────────────────────────────
 
+
+def _require_schema_object(value: object, source: str) -> Dict[str, Any]:
+    """Narrow a decoded JSON value to the object shape our schema API promises."""
+    if not isinstance(value, dict) or not all(isinstance(key, str) for key in value):
+        raise ValueError(f"Expected a JSON object with string keys in {source}")
+    return cast(Dict[str, Any], value)
+
+
 # Lazy-loaded: all 12 schemas in a single JSON file, keyed by filename.
 _bundled_registry: Optional[Dict[str, Dict[str, Any]]] = None
 
@@ -81,6 +89,7 @@ def _load_bundled_registry() -> Optional[Dict[str, Dict[str, Any]]]:
     Uses ``importlib.resources`` so it works from installed wheels
     (not just editable installs). Returns *None* if the registry
     file is not available (e.g. running from a minimal checkout).
+    Raises ValueError for a malformed registry; do not cache a partial registry.
     """
     global _bundled_registry
     if _bundled_registry is not None:
@@ -91,8 +100,13 @@ def _load_bundled_registry() -> Optional[Dict[str, Dict[str, Any]]]:
 
         ref = resources.files("web4").joinpath("schema_registry.json")
         data = ref.read_text(encoding="utf-8")
-        _bundled_registry = json.loads(data)
-        return _bundled_registry
+        decoded = _require_schema_object(json.loads(data), "schema_registry.json")
+        registry = {
+            filename: _require_schema_object(schema, f"schema_registry.json:{filename}")
+            for filename, schema in decoded.items()
+        }
+        _bundled_registry = registry
+        return registry
     except (FileNotFoundError, ModuleNotFoundError, TypeError):
         return None
 
@@ -232,7 +246,7 @@ def _load_schema(name: str, schema_dir: Optional[Path] = None) -> Dict[str, Any]
         raise SchemaNotFound(f"Schema file not found: {path}")
 
     with open(path) as f:
-        schema = json.load(f)
+        schema = _require_schema_object(json.load(f), str(path))
 
     _schema_cache[name] = schema
     return schema
@@ -264,6 +278,7 @@ def get_schema(name: str, *, schema_dir: Optional[Path] = None) -> Dict[str, Any
 
     Raises:
         SchemaNotFound: If the schema name is unknown or file is missing.
+        ValueError: If decoded schema data is not a JSON object as required by this API.
     """
     return _load_schema(name, schema_dir)
 
