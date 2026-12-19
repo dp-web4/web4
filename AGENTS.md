@@ -69,6 +69,7 @@ See `docs/reference/HUB_IMPLEMENTATION_AUTHORITY.md`.
 | See the running society runtime | `hub/` |
 | See local agent governance | `https://github.com/dp-web4/hestia` |
 | Integration guide | `docs/how/AGENT_INTEGRATION.md` |
+| Evaluate a proposed governed-compute allocation experiment | `docs/research/2026-12-governed-compute/briefing.md` → `pilot.md` (proposal, not results) |
 | Google ADK integration/contribution strategy | `docs/strategy/adk-web4-integration-contribution-plan-2026-09-26.md` |
 | Security posture | `SECURITY.md` + Hestia's bypass catalog |
 
