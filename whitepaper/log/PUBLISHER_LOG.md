@@ -12,6 +12,14 @@ every entry below is byte-identical to what §6 carried.
 
 ---
 
+### 2026-12-17 (publisher maintenance pass): **No paper change. The GitHub Pages site has not built since 2026-12-15: a template in the #1062 study breaks Jekyll. Readers still get the current paper, but no later change could have been published. Fixed by renaming the template.**
+
+- **Window `11ffea8f..714e7251`.** 0 changes under `whitepaper/`, `docs/whitepaper-web/` or `web4-standard/`; the one commit is a `hub/docs/ROLES.md` wording fix (#1067). The artifacts verified on 12-16 stand, so no rebuild is owed.
+- **Pages.** The last good build is `c8884ee6` (#1054, 12-15 18:41Z), which carries the current paper: the served PDF is 148,059 bytes, the size on `main`. The next build, `a4ca61d4` (#1062, 21:57Z), failed, and so has every one after it. The cause is in the run log: `docs/research/2026-12-cross-family-review/paper_template.md` holds `{{"{:.3f}".format(…)}}`, and Jekyll reads `{{ }}` in any `.md` as Liquid. The study's own page has returned 404 since it merged.
+- **Fix.** The template is now `paper_template.md.tmpl`, which Jekyll copies without reading. Its two references (the study's README and `scripts/14_render_paper.py`) follow. The render script run afterwards gives a byte-identical `paper.md`. All pages under `docs/` were parsed with Liquid 4.0.4, the version Pages uses: 426 pages and 1 failure before, 425 and 0 after. A full Jekyll build was not run locally; the build after merge is the test.
+- **Missed on 12-16.** That pass reported the artifacts as verified without checking that the site had built. `PUBLISHER_CONTEXT.md` §5 gains a step for it.
+- **§11 status claims:** Hub `0.1.0-alpha.0`, "MVP complete"; Hestia "Default posture is **fail-open**". All hold.
+
 ### 2026-12-16 (publisher maintenance pass): **No paper change. #1054 (12-15) edited §10 and the glossary from outside this lane: ten base-mandatory roles, with the society's outside relationships split out of Membership into a new Relations role. The merged text matches spec §2.10/§2.11 and the merged artifacts rebuild to the same words. First entry here since 12-09; the 12-10 to 12-15 passes changed nothing in this paper and are logged in Synchronism's run log.**
 
 - **Window `9070c02a..e46171a6`.** One commit touches `whitepaper/` or `docs/whitepaper-web/`: `c8884ee6` (#1054). Open PRs touching `whitepaper/`: none (#984, #1061, #1065 checked).

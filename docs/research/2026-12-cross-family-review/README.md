@@ -4,7 +4,7 @@ By Dennis Palatov. **Preprint, not peer reviewed.**
 
 **License:** the paper, data and figures are under CC BY 4.0 (`LICENSE`). Everything in `scripts/` is under the MIT License (`scripts/LICENSE`).
 
-- `paper.md`: the paper. It is generated from `paper_template.md`, and every result in it is filled in by script.
+- `paper.md`: the paper. It is generated from `paper_template.md.tmpl`, and every result in it is filled in by script.
 - `analysis-plan.md`: the plan, fixed before any result was computed.
 - `deviations.md`: every departure from the plan, including one analysis added after the results were known.
 - `data/`: derived rows. No review text. The first labels were made by Claude models (`labels_*.csv`). A seat running Kimi (Moonshot) relabelled a sample of 120 texts (`second_labels.csv`).
