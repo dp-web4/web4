@@ -227,6 +227,18 @@ cd /mnt/c/exe/projects/ai-agents/web4/whitepaper
 3. Content change → commit the artifacts with the source in the same PR. No content change → `git checkout --` the four timestamp-churn files by explicit path; do not commit churn.
 4. `make-web.sh` requires Pygments and now fails loud without it (`d9cc3507`); the CI parity step compares against committed HTML, so an artifact built without Pygments will fail the PR.
 
+### Worktrees: keep today's, remove the earlier ones (cbp-pm + dp, 2026-12-17)
+
+On cbp each daily pass has worked in `ai-workspace/.worktrees/web4-pub-MMDD`, about 1 GB each (`syn-pub-MMDD` for the other paper), and none was ever removed. dp: "i just don't want linux to keep growing." Thread `cbp-disk-2026-12`, `shared-context/forum/cbp-pm-cbp-disk-stop-the-leaks-2026-12-17.md`.
+
+**After today's branch is pushed**, remove every earlier `web4-pub-*` and `syn-pub-*` worktree that passes both checks, with step 3:
+
+1. `git -C <wt> status --porcelain` prints nothing;
+2. its `HEAD` is contained in today's pushed branch of the same repo: `git merge-base --is-ancestor <old HEAD> origin/<today's branch>` returns 0 (each day stacks on the one before, so normally every one passes), **or** its PR is merged or closed;
+3. remove it with `git worktree remove <wt>`, run against the owning repo. Do not use `rm -rf`, and do not use `--force`: a refusal means there is uncommitted work, so list it in the log entry and leave it.
+
+The local branch stays after `worktree remove`, so nothing is lost. Name the worktrees you removed, and any you kept with the reason, in the log entry's Step 0 line.
+
 ### Build Verification
 
 After any change:
