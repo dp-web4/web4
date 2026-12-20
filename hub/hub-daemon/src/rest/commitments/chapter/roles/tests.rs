@@ -275,12 +275,12 @@ async fn leaving_hands_back_every_role_and_the_record_names_the_person() {
     let job = email(&s, "<1@x>").await;
     let _l = COMMITMENT_LOCK.lock().await;
     let me = Uuid::parse_str(&b.party_id).unwrap();
-    set_place(&s, &b.party_id, &c.party_id, &events, "member", false).await.unwrap();
+    set_place(&s, &b.party_id, &c.party_id, &events, "member", false, AckVia::Link, digest()).await.unwrap();
     assert!(matches!(last_event(&s), HubEvent::CommitteeSet { set_by, .. } if set_by == me));
 
     // The roster no longer sets who leads the chapter.
     for (who, place) in [(&c, "lead"), (&a, "member"), (&a, "out")] {
-        assert_eq!(set_place(&s, &b.party_id, &who.party_id, &core, place, false).await.unwrap_err().status, StatusCode::BAD_REQUEST);
+        assert_eq!(set_place(&s, &b.party_id, &who.party_id, &core, place, false, AckVia::Link, digest()).await.unwrap_err().status, StatusCode::BAD_REQUEST);
     }
     assert!(add_person(&s, &b.party_id, "Di", "di@example.org", &core, true, false).await.is_err());
     assert!(!load_book(&s).unwrap().contacts.values().any(|p| p.name == "Di"), "refused before anything was kept");
@@ -453,4 +453,64 @@ async fn a_new_backup_is_told_after_a_handoff_too() {
     checked_witness(&s, HubEvent::NudgeDelivered { commitment_id: job.clone(), about_index: t.about_index, party_id: t.party.party_id.clone(),
         channel: "email".into(), ok: true }).await.expect("the carrier can report it");
     assert!(state_of(&s).commitments[&job].delivered(t.about_index, &t.party.party_id));
+}
+
+/// NOVA's hold at 772544b7 (HUB's finding at d1e1b5bd): a chapter lead taking someone off their
+/// last committee is the other way out of the chapter, so the jobs they back up move as on leaving.
+/// Off one committee while still on another, nothing moves.
+#[tokio::test]
+async fn off_the_last_committee_their_backups_move() {
+    let (_dir, s) = fresh_rest_state(None).await;
+    let (a, b, c, d) = (contact(&s, "Ann").await, contact(&s, "Bea").await, contact(&s, "Cy").await, contact(&s, "Di").await);
+    set(&s, None, "Core", &[&a, &c], &[], true).await.unwrap();
+    let events = set(&s, None, "Events", &[&d], &[&b], false).await.unwrap();
+    let garden = set(&s, None, "Garden", &[&d], &[&b], false).await.unwrap();
+    let id = |p: &PartyRef| p.party_id.clone();
+    let _l = COMMITMENT_LOCK.lock().await;
+    checked_witness(&s, HubEvent::CommitmentOpened { commitment_id: "venue".into(), title: "Book the venue".into(),
+        owner: d.clone(), backup: b.clone(), leads_role: ch::committee_role(&events), ladder: vec![24, 24], due_at: None,
+        recorded_by: s.sovereign_lct_id, basis: Basis::NamedByOther, group: None, target_at: None }).await.unwrap();
+
+    // Off Garden, still on Events: still in the chapter, still the backup.
+    set_place(&s, &a.party_id, &b.party_id, &garden, "out", false, AckVia::Link, digest()).await.unwrap();
+    assert!(knows(&state_of(&s), &b.party_id));
+    assert_eq!(held_by(&s, "venue"), (id(&d), id(&b)));
+
+    // Off Events too: out of the chapter, and the job gets another backup in the same act. Its
+    // committee's only lead owns it, so the first chapter lead; the record names the lead who moved her.
+    set_place(&s, &a.party_id, &b.party_id, &events, "out", false, AckVia::Link, digest()).await.unwrap();
+    assert!(!knows(&state_of(&s), &b.party_id));
+    assert_eq!(held_by(&s, "venue"), (id(&d), id(&a)));
+    assert!(matches!(last_event(&s), HubEvent::CommitmentBackupChanged { by, via: AckVia::Link, link_digest: Some(_), .. } if by == id(&a)));
+    let state = state_of(&s);
+    assert!(!state.commitments.values().any(|c| c.is_open() && c.backup.party_id == b.party_id));
+}
+
+/// ...and with nobody left to take over, taking them off is refused before anything is written,
+/// and works once someone joins.
+#[tokio::test]
+async fn off_the_last_committee_is_refused_with_nobody_to_back_up() {
+    let (_dir, s) = fresh_rest_state(None).await;
+    let (a, b, c) = (contact(&s, "Ann").await, contact(&s, "Bea").await, contact(&s, "Cy").await);
+    // No committee answers the email, so nothing else keeps two people in the chapter.
+    let events = set(&s, None, "Events", &[&a], &[&b], false).await.unwrap();
+    let _l = COMMITMENT_LOCK.lock().await;
+    checked_witness(&s, HubEvent::CommitmentOpened { commitment_id: "venue".into(), title: "Book the venue".into(),
+        owner: a.clone(), backup: b.clone(), leads_role: ch::committee_role(&events), ladder: vec![24, 24], due_at: None,
+        recorded_by: s.sovereign_lct_id, basis: Basis::NamedByOther, group: None, target_at: None }).await.unwrap();
+    let n = entries(&s);
+    let e = set_place(&s, &a.party_id, &b.party_id, &events, "out", true, AckVia::Operator, None).await.unwrap_err();
+    assert_eq!(e.status, StatusCode::BAD_REQUEST);
+    assert!(e.message.contains("Book the venue") && e.message.contains("Nothing was changed"), "{}", e.message);
+    assert_eq!(entries(&s), n, "nothing was written");
+    assert!(state_of(&s).chapter.committees[&events].includes(&b.party_id));
+    drop(_l);
+
+    set(&s, Some(&events), "Events", &[&a], &[&b, &c], false).await.unwrap();
+    let _l = COMMITMENT_LOCK.lock().await;
+    set_place(&s, &a.party_id, &b.party_id, &events, "out", true, AckVia::Operator, None).await.expect("now she can come off");
+    assert!(!knows(&state_of(&s), &b.party_id));
+    assert_eq!(held_by(&s, "venue"), (a.party_id.clone(), c.party_id.clone()));
+    assert!(matches!(last_event(&s), HubEvent::CommitmentBackupChanged { by, via: AckVia::Operator, link_digest: None, .. }
+        if by == s.sovereign_lct_id.to_string()));
 }

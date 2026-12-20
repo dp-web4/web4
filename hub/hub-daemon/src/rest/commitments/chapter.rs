@@ -1794,8 +1794,15 @@ pub(crate) async fn add_person(
 }
 
 /// A chapter lead sets someone's place on one committee: lead, member, or not on it.
+///
+/// Taking someone off their last committee, when they hold no role either, takes them out of the
+/// chapter, which is the other way of leaving: every open job they were the backup on gets another
+/// backup in the same act, and with nobody left to take one over the move is refused before
+/// anything is written, as [`leave`] does. Someone who stays on another committee keeps their jobs.
+/// `via` and `digest` say how the lead acted, for the record of a backup that changes.
 pub(crate) async fn set_place(
     s: &RestState, me: &str, party_id: &str, committee_id: &str, place: &str, operator: bool,
+    via: AckVia, digest: Option<String>,
 ) -> Result<(), ApiError> {
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
     if !operator && !is_chapter_lead(&state, me) {
@@ -1807,8 +1814,9 @@ pub(crate) async fn set_place(
     if k.inbox && (place == "lead") != is_lead_of(&state, &k, &person.party_id) {
         return Err(ApiError::bad_request(LEADS_ARE_ASKED));
     }
-    let mut leads = without(&k.leads, &state, &person.party_id);
-    let mut members = without(&k.members, &state, &person.party_id);
+    let person_id = person.party_id.clone();
+    let mut leads = without(&k.leads, &state, &person_id);
+    let mut members = without(&k.members, &state, &person_id);
     match place {
         "lead" => leads.push(person),
         "member" => members.push(person),
@@ -1818,7 +1826,34 @@ pub(crate) async fn set_place(
     if leads.is_empty() {
         return Err(ApiError::bad_request(format!("{} needs a lead: make someone else lead first", k.name)));
     }
-    chapter_witness(s, committee_with(&k, leads, members, set_by(s, me, operator)?)).await.map(|_| ())
+    let set = committee_with(&k, leads, members, set_by(s, me, operator)?);
+    // The chapter as this would leave it: are they still in it?
+    let mut after = state;
+    ch::check(&after.chapter, &set).map_err(ch_refused)?;
+    ch::fold(&mut after.chapter, &set, Utc::now(), u64::MAX);
+    let gone = !chapter_people(&after).iter().any(|p| p.party_id == person_id);
+    if gone {
+        let stranded = left_without_a_backup(&after, &person_id);
+        if let Some(first) = stranded.first() {
+            let what = match stranded.len() {
+                1 => format!("\u{201c}{}\u{201d}", first.title),
+                n => format!("\u{201c}{}\u{201d} and {} more", first.title, n - 1),
+            };
+            return Err(ApiError::bad_request(format!(
+                "this is the last committee they're on, and with them off it nobody is left to back up {what}. \
+                 Add someone else to the chapter first, or leave them on. Nothing was changed.")));
+        }
+    }
+    chapter_witness(s, set).await?;
+    if gone {
+        let (by, via, digest) = if operator {
+            (s.sovereign_lct_id.to_string(), AckVia::Operator, None)
+        } else {
+            (me.to_string(), via, digest)
+        };
+        replace_backup(s, &person_id, &by, via, digest, true).await?;
+    }
+    Ok(())
 }
 
 /// A chapter lead starts a committee, with its first lead.
@@ -2025,11 +2060,17 @@ pub(crate) async fn home_people_set(
     State(s): State<RestState>, Path(token): Path<String>,
     axum::extract::Form(form): axum::extract::Form<std::collections::HashMap<String, String>>,
 ) -> axum::response::Response {
-    home_form(s, token, |s, me| async move {
-        set_place(&s, &me, &form_field(&form, "party_id"), &form_field(&form, "committee_id"),
-            &form_field(&form, "place"), false).await?;
-        Ok("Saved.".to_string())
-    }).await
+    let claim = match verified_home(&s, &token).await {
+        Ok(c) => c,
+        Err(page) => return page,
+    };
+    let _serial = COMMITMENT_LOCK.lock().await;
+    let me = { let ledger = s.ledger.lock().await; s.projected(&ledger).invites.canonical_id(&claim.party_id) };
+    match set_place(&s, &me, &form_field(&form, "party_id"), &form_field(&form, "committee_id"),
+        &form_field(&form, "place"), false, AckVia::Link, Some(claim.digest.clone())).await {
+        Ok(()) => form_page(StatusCode::OK, "Saved", &claim.token, "Saved."),
+        Err(e) => api_error_page(&claim.token, e),
+    }
 }
 
 /// `POST /h/:token/committees/add` — a chapter lead starts a committee.
@@ -2436,10 +2477,10 @@ mod tests {
         // ...but can't make anyone a lead; a chapter lead can.
         assert_eq!(add_person(&s, &aug.party_id, "X Y", "xy@example.org", &partners, true, false).await.unwrap_err().status,
             StatusCode::FORBIDDEN);
-        set_place(&s, &nat.party_id, &arne.party_id, &partners, "lead", false).await.expect("make lead");
+        set_place(&s, &nat.party_id, &arne.party_id, &partners, "lead", false, AckVia::Link, Some("d".repeat(32))).await.expect("make lead");
         // The last lead can't be moved off.
-        set_place(&s, &nat.party_id, &aug.party_id, &partners, "out", false).await.expect("aug off");
-        assert!(set_place(&s, &nat.party_id, &arne.party_id, &partners, "out", false).await.is_err());
+        set_place(&s, &nat.party_id, &aug.party_id, &partners, "out", false, AckVia::Link, Some("d".repeat(32))).await.expect("aug off");
+        assert!(set_place(&s, &nat.party_id, &arne.party_id, &partners, "out", false, AckVia::Link, Some("d".repeat(32))).await.is_err());
         // Arne leaves: off the committee (which falls to the chapter leads), his address erased.
         leave(&s, &arne.party_id, AckVia::Link, Some("d".repeat(32))).await.expect("leave");
         drop(_serial);
