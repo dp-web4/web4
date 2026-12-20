@@ -206,6 +206,14 @@ pub struct Handoff {
     pub backup_changed: bool,
 }
 
+/// One change of backup with the owner left as they were.
+#[derive(Clone, Debug, Serialize)]
+pub struct BackupChange {
+    pub index: u64,
+    pub previous: PartyRef,
+    pub by: String,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Resolution {
     pub outcome: Outcome,
@@ -247,6 +255,7 @@ pub struct Commitment {
     /// Digests of the links that have acknowledged (K4): each link acknowledges once.
     pub link_acks: BTreeSet<String>,
     pub handoffs: Vec<Handoff>,
+    pub backup_changes: Vec<BackupChange>,
     /// The chapter layer's grouping (`event:<id>` or `request:<id>`), if any.
     pub group: Option<String>,
 }
@@ -289,6 +298,7 @@ fn commitment_id(event: &HubEvent) -> Option<&str> {
         HubEvent::CommitmentOpened { commitment_id, .. }
         | HubEvent::CommitmentAcknowledged { commitment_id, .. }
         | HubEvent::CommitmentMoved { commitment_id, .. }
+        | HubEvent::CommitmentBackupChanged { commitment_id, .. }
         | HubEvent::CommitmentEscalated { commitment_id, .. }
         | HubEvent::CommitmentResolved { commitment_id, .. }
         | HubEvent::NudgeDelivered { commitment_id, .. } => Some(commitment_id),
@@ -359,9 +369,10 @@ pub fn check(commitments: &BTreeMap<String, Commitment>, event: &HubEvent) -> Re
     // resolution was still sent, and the record says so.
     if let HubEvent::NudgeDelivered { about_index, channel, .. } = event {
         if *about_index != c.opened_index && !c.escalations.iter().any(|e| e.index == *about_index)
-            && !c.handoffs.iter().any(|h| h.index == *about_index) {
+            && !c.handoffs.iter().any(|h| h.index == *about_index)
+            && !c.backup_changes.iter().any(|b| b.index == *about_index) {
             return Err(Refusal::Invalid(format!(
-                "entry {about_index} is not the opening, an escalation or a handoff of {id}")));
+                "entry {about_index} is not the opening, an escalation, a handoff or a change of backup of {id}")));
         }
         if channel.is_empty() || channel.len() > MAX_CHANNEL_LEN
             || !channel.chars().all(|ch| ch.is_ascii_lowercase() || ch == '-') {
@@ -374,7 +385,8 @@ pub fn check(commitments: &BTreeMap<String, Commitment>, event: &HubEvent) -> Re
         return Err(Refusal::AlreadyResolved { commitment_id: id.to_string(), outcome: r.outcome, at: r.at });
     }
     match event {
-        HubEvent::CommitmentAcknowledged { via, link_digest, .. } | HubEvent::CommitmentMoved { via, link_digest, .. } => {
+        HubEvent::CommitmentAcknowledged { via, link_digest, .. } | HubEvent::CommitmentMoved { via, link_digest, .. }
+        | HubEvent::CommitmentBackupChanged { via, link_digest, .. } => {
             check_link_digest(*via, link_digest.as_deref())?;
         }
         HubEvent::CommitmentResolved { link_digest: Some(d), .. } => check_link_digest(AckVia::Link, Some(d))?,
@@ -390,6 +402,17 @@ pub fn check(commitments: &BTreeMap<String, Commitment>, event: &HubEvent) -> Re
             // once (PRD §5, the movement-link block).
             if link_digest.as_ref().map_or(false, |d| c.link_acks.contains(d)) {
                 return Err(Refusal::Invalid("this link has already been used to acknowledge".into()));
+            }
+        }
+        HubEvent::CommitmentBackupChanged { to, by, .. } => {
+            if to.party_id.is_empty() || by.is_empty() {
+                return Err(Refusal::Invalid("a change of backup names the new one and who made it".into()));
+            }
+            if to.party_id == c.owner.party_id {
+                return Err(Refusal::Invalid("the backup must be someone other than the owner".into()));
+            }
+            if to.party_id == c.backup.party_id {
+                return Err(Refusal::Invalid(format!("{} is already the backup of {id}", to.party_id)));
             }
         }
         HubEvent::CommitmentMoved { move_kind, to, .. } => match (move_kind, to) {
@@ -550,6 +573,10 @@ impl Invites {
                     *t = self.canonical(t);
                 }
             }
+            HubEvent::CommitmentBackupChanged { by, to, .. } => {
+                *by = id(by);
+                *to = self.canonical(to);
+            }
             HubEvent::CommitmentResolved { by, .. } => *by = id(by),
             HubEvent::NudgeDelivered { party_id, .. } => *party_id = id(party_id),
             _ => {}
@@ -590,6 +617,12 @@ pub fn rebind(commitments: &mut BTreeMap<String, Commitment>, party_id: &str, me
             }
             swap(&mut h.by);
         }
+        for b in &mut c.backup_changes {
+            if b.previous.party_id == party_id {
+                b.previous = member_ref();
+            }
+            swap(&mut b.by);
+        }
         if let Some(r) = &mut c.resolved {
             swap(&mut r.by);
         }
@@ -625,6 +658,7 @@ pub fn fold(commitments: &mut BTreeMap<String, Commitment>, event: &HubEvent, ts
                 deliveries: Vec::new(),
                 link_acks: BTreeSet::new(),
                 handoffs: Vec::new(),
+                backup_changes: Vec::new(),
                 group: group.clone(),
             });
         }
@@ -683,6 +717,17 @@ pub fn fold(commitments: &mut BTreeMap<String, Commitment>, event: &HubEvent, ts
                 (MoveKind::Handoff, None) => return,
             }
             c.queue_since = ts;
+        }
+        HubEvent::CommitmentBackupChanged { commitment_id, to, by, .. } => {
+            let Some(c) = open_mut(commitments, commitment_id) else { return };
+            let previous = std::mem::replace(&mut c.backup, to.clone());
+            c.acknowledged.remove(&previous.party_id);
+            c.acknowledged.remove(&to.party_id);
+            // If it was waiting on the backup, the new one gets the whole window, not what was left.
+            if c.queue == QueuePos::Backup {
+                c.queue_since = ts;
+            }
+            c.backup_changes.push(BackupChange { index, previous, by: by.clone() });
         }
         HubEvent::CommitmentEscalated { commitment_id, step, cause, window_hours, .. } => {
             let Some(c) = open_mut(commitments, commitment_id) else { return };
@@ -755,7 +800,21 @@ impl Commitment {
 
     /// [`Self::nudge_targets`] with the leads as parties, so a lead may be a contact (the chapter
     /// layer's committee leads).
+    ///
+    /// Someone made the backup since then hears about that too, unless what moved the job already
+    /// tells them.
     pub fn nudge_targets_to(&self, leads: &[PartyRef]) -> Vec<NudgeTarget> {
+        let mut t = self.moved_targets_to(leads);
+        let last_handoff = self.handoffs.last().map_or(0, |h| h.index);
+        if let Some(b) = self.backup_changes.last().filter(|b| self.is_open() && b.index > last_handoff) {
+            if !t.iter().any(|x| x.party.party_id == self.backup.party_id) {
+                t.push(NudgeTarget { about_index: b.index, party: self.backup.clone(), about: NudgeAbout::HandedBackup });
+            }
+        }
+        t
+    }
+
+    fn moved_targets_to(&self, leads: &[PartyRef]) -> Vec<NudgeTarget> {
         if !self.is_open() {
             return Vec::new();
         }
