@@ -9,6 +9,10 @@ Autonomous software already makes consequential decisions and takes actions at m
 
 The aim is not to decide *for* a society what is correct, good, beneficial, safe, fair, or worthy. Those meanings are **contextual to a Markov Relevancy Horizon (MRH)** and the participants, relationships and law within it. Web4 supplies interoperable machinery by which participants can establish, negotiate, apply, contest and revise those meanings. A society's authority is not universal; when an act implicates another society or nonparticipant, the next applicable fractal context may matter—or there may be no shared authority and no available remedy. Neither absence may be concealed by a false universal answer.
 
+**Governance of control asks how to constrain behavior. Governance of participation asks how to create the conditions for effective collaboration.**
+
+Web4 takes the latter as its organizing purpose. Legitimate constraints, scoped authority, obligations, enforcement, and recourse remain necessary; they support accountable cooperation rather than making control an end in itself. This does not make participation compulsory, dispense with the law accepted through participation, or confer authority over nonparticipants merely by declaration.
+
 **The application of law must itself be lawful.** Policy enforcement, delegation, exception, amendment, adjudication and revocation are themselves consequential acts whose authority, procedure and evidence must be examinable.
 
 ### Goals
