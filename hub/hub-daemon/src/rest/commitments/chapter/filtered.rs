@@ -86,6 +86,10 @@ pub(crate) async fn filter_mail(
             let day = now - chrono::Duration::days(1);
             let same = |m: &IntakeMessage| m.from_address.eq_ignore_ascii_case(&mail.from_address) && m.taken_at.is_some_and(|t| t > day);
             let sent_today = requests.requests.values().chain(file.mail.values().filter_map(|f| f.mail.as_ref())).filter(|m| same(m)).count();
+            // The carrier's `ignore_from` counts only until it has been imported. After that the
+            // chapter's list is the only word: an address taken off it must stay off, even when
+            // that leaves the list empty (web4 PR 1068 review at 928b1a31).
+            let facts = &MailFacts { operator_ignored: facts.operator_ignored && !file.imported, ..facts.clone() };
             match classify(&mail.from_address, facts, &file.lists, sent_today) {
                 Verdict::Pass { failed_check } => {
                     mail.failed_check = failed_check;
@@ -543,6 +547,10 @@ mod tests {
         { let _l = COMMITMENT_LOCK.lock().await;
           change_list(&s, ListName::Block, "hub@example.org", false, &a.party_id, AckVia::Link, digest()).await.unwrap(); }
         assert_eq!(import(&["hub@example.org"]).await.unwrap().0["imported"], 0, "an entry the chapter removed stays removed");
+        // The carrier still says `operator_ignored` for this sender (its config is unchanged), and
+        // the chapter's block list is now empty. The removal must hold anyway.
+        let r = send(&s, "<2@x>", "hub@example.org", Some(MailFacts { operator_ignored: true, ..Default::default() })).await;
+        assert!(r["request_id"].is_string(), "taken off Never accept, so it becomes a request: {r}");
 
         let later = Utc::now() + chrono::Duration::days(fi::FILTERED_KEEP_DAYS + 1);
         sweep_once(&s, later).await.unwrap();

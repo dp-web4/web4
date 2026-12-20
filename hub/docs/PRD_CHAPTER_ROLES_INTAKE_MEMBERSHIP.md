@@ -378,6 +378,7 @@ lists live in one place, under the Intake holder.
 | `dmarc_fail_unknown` | trusted A-R says `dmarc=fail`, the policy fact is `unknown`, **and** the sender is on the allow list | Filtered, labelled "looks forged" |
 | `dmarc_fail_soft` | trusted A-R says `dmarc=fail` with policy fact `none`, or `unknown` for a sender not on the allow list | not filtered; the request is labelled "failed the sender check" |
 | `auth_fail` | trusted A-R says SPF *and* DKIM both fail, and DMARC is absent | Filtered |
+| `auth_fail_soft` | trusted A-R says SPF fails, DKIM does not pass (absent or `none`), and DMARC is absent | not filtered; the request is labelled "failed the sender check" |
 | `auto_reply` | `Auto-Submitted` is not `no`, or `Precedence: auto_reply` (today's rule) | Filtered (bucket: auto) |
 | `bulk` | `List-Unsubscribe`, `List-Id`, or `Precedence: bulk|list` | Filtered (bucket: bulk) |
 | `rate` | more than N messages from this sender in 24 h (default N = 10) | Filtered past the Nth |
@@ -393,7 +394,8 @@ lists live in one place, under the Intake holder.
   forger targets) and soft for everyone else, so an outage of DNS can't turn the allow list into
   a forgery bypass and can't drop strangers' mail either.
 - **`ignore_from` moves into the block list.** In the migration slice, the operator's config list
-  is imported once, then the config key is read only if the hub list is empty, and it's
+  is imported once, then the config key is no longer read at all (not even while the hub list
+  is empty, or removing the one imported address would silently re-block it), and it's
   deprecated after that.
 - **The allow list beats the bulk and rate rules but not an enforced DMARC fail.** A forged
   message from an allow-listed address at a `quarantine`/`reject` domain still goes to Filtered,
@@ -678,7 +680,8 @@ reuses it for Relations, so S1 should key the standing-lead rule to the role kin
   doesn't carry. The walk stops at two labels and asks at most five names.
 - **No record found after a DMARC fail reads as `unknown`, not `none`:** our provider had a policy to fail.
 - **`auth_fail` needs an outright `fail` from both checks.** `softfail` is not a fail, and `dmarc=none`
-  counts as absent.
+  counts as absent. A forger usually doesn't sign at all, so unsigned mail with an outright SPF `fail`
+  is marked (`auth_fail_soft`) rather than filtered: plain forwarding breaks SPF honestly.
 - **The trusted header is only as good as the provider.** A provider that neither stamps every message nor
   strips a forged copy of its own id would let a forged verdict through. Gmail does both.
 - **The rate counts by the hub's clock,** since `Date:` is the sender's to write.

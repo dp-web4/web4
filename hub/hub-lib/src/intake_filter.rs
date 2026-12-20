@@ -64,8 +64,9 @@ pub struct MailFacts {
     pub auto_reply: bool,
     #[serde(default)]
     pub bulk: bool,
-    /// The sender is in the carrier's own `ignore_from`. Read only while the hub's block list is
-    /// empty, so the hub's own sender can't slip through a list nobody has filled in.
+    /// The sender is in the carrier's own `ignore_from`. The daemon passes it only until that list
+    /// has been imported into the hub's block list; after that the chapter's list is the only
+    /// word, so an address the chapter takes off stays off even when the list is left empty.
     #[serde(default)]
     pub operator_ignored: bool,
 }
@@ -272,7 +273,7 @@ pub enum Verdict {
 pub fn classify(address: &str, facts: &MailFacts, lists: &Lists, sent_today: usize) -> Verdict {
     use Verdict::*;
     let listed = lists.verdict(address);
-    if listed == Some(ListName::Block) || (facts.operator_ignored && lists.block.is_empty() && listed.is_none()) {
+    if listed == Some(ListName::Block) || (facts.operator_ignored && listed.is_none()) {
         return Filtered(FilterRule::BlockList);
     }
     let allowed = listed == Some(ListName::Allow);
@@ -293,6 +294,11 @@ pub fn classify(address: &str, facts: &MailFacts, lists: &Lists, sent_today: usi
     let no_dmarc = auth.dmarc.is_none() || is(&auth.dmarc, "none");
     if is(&auth.spf, "fail") && is(&auth.dkim, "fail") && no_dmarc {
         return Filtered(FilterRule::AuthFail);
+    }
+    // A forger usually doesn't sign at all, so `dkim=fail` alone misses them. Plain forwarding
+    // breaks SPF too, so this isn't filtered: the person answering is told instead.
+    if is(&auth.spf, "fail") && !is(&auth.dkim, "pass") && no_dmarc {
+        failed_check = true;
     }
     if facts.auto_reply {
         return Filtered(FilterRule::AutoReply);
@@ -461,6 +467,9 @@ mod tests {
         assert_eq!(classify(a, &f(auth("fail", "fail", "none"), None), &none, 0), out(R::AuthFail));
         assert_eq!(classify(a, &f(auth("fail", "pass", ""), None), &none, 0), pass);
         assert_eq!(classify(a, &f(auth("softfail", "fail", ""), None), &none, 0), pass, "only an outright fail");
+        assert_eq!(classify(a, &f(auth("fail", "", ""), None), &none, 0), marked, "unsigned forgery: marked, not filtered");
+        assert_eq!(classify(a, &f(auth("fail", "none", ""), None), &none, 0), marked);
+        assert_eq!(classify(a, &f(auth("fail", "none", "pass"), None), &none, 0), pass, "DMARC passed, so SPF is moot");
 
         let auto = MailFacts { auto_reply: true, ..Default::default() };
         let bulk = MailFacts { bulk: true, ..Default::default() };
@@ -472,11 +481,12 @@ mod tests {
             assert_eq!(classify(a, facts, &lists(&["example.org"], &[]), 99), pass, "an accepted sender passes the rest");
         }
 
-        // The operator's old list holds only until the chapter has one of its own.
+        // The operator's old list, while the daemon still passes it (before the import), blocks
+        // whatever the chapter hasn't decided on, whether or not the chapter's list has entries.
         let ours = MailFacts { operator_ignored: true, ..Default::default() };
         assert_eq!(classify(a, &ours, &none, 0), out(R::BlockList));
-        assert_eq!(classify(a, &ours, &lists(&[], &["x@y.org"]), 0), pass);
-        assert_eq!(classify(a, &ours, &lists(&[a], &[]), 0), pass);
+        assert_eq!(classify(a, &ours, &lists(&[], &["x@y.org"]), 0), out(R::BlockList));
+        assert_eq!(classify(a, &ours, &lists(&[a], &[]), 0), pass, "the chapter's own word wins");
     }
 
     #[test]
