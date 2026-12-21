@@ -27,6 +27,7 @@ pub mod atomic_file;
 pub mod build_info;
 pub mod chapter;
 pub mod chapter_page;
+pub mod chapter_roles;
 pub mod charter;
 pub mod client_reports;
 pub mod commitments;

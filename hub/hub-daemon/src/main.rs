@@ -3585,6 +3585,10 @@ mod tests {
             "/h/:token/people/add",
             "/h/:token/people/set",
             "/h/:token/plan",
+            // Chapter roles: forms, driven end-to-end through offer_role / hand_back by
+            // rest/commitments/chapter/roles/tests.rs.
+            "/h/:token/roles/handback",
+            "/h/:token/roles/offer",
             "/h/:token/todo",
             // Joining from the front door (PRD_CHAPTER_LEADS_ASKS §4.4): a form, driven end-to-end
             // through request_join / confirm_join by rest/commitments/chapter/citizens.rs.

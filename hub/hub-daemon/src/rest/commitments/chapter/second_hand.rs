@@ -212,41 +212,54 @@ pub(crate) async fn governed_act(
                 return Err(ApiError { status: StatusCode::FORBIDDEN,
                     message: format!("the chapter's rules send this to a second person ({norm}), and it can't wait yet") });
             }
-            // Refuse now what could never be recorded: a waiting act must be one a confirmation can carry out.
-            let sha = chx::act_digest(&event);
-            let mut file = load_waiting(&s.paths.root)?;
-            {
-                let ledger = s.ledger.lock().await;
-                let chapter = s.projected(&ledger).chapter;
-                ch::check(&chapter, &event).map_err(ch_refused)?;
-                let now = Utc::now();
-                // The same act doesn't wait twice: a second copy would outlive the first's confirmation.
-                if chapter.act_proposals.values().any(|p| p.sha256 == sha && p.is_waiting(now)) {
-                    return Err(ApiError::conflict("that is already waiting for a second lead to confirm it"));
-                }
-                // Keep the file to what still waits: confirmed, discarded and expired content goes.
-                file.acts.retain(|k, _| chapter.act_proposals.values().any(|p| p.sha256 == *k && p.is_waiting(now)));
-            }
-            if !file.acts.contains_key(&sha) {
-                file.acts.insert(sha.clone(), chx::with_second_hand(&event, None, None));
-                save_waiting(&s.paths.root, &file)?;
-            }
-            let proposal_id = ch::new_id();
-            chapter_witness(s, HubEvent::ChapterActProposed {
-                proposal_id: proposal_id.clone(), action: event.kind().to_string(), sha256: sha, role: role.to_string(),
-                by: by.to_string(), via, norm: norm.clone(), link_digest: digest,
-            }).await?;
             // Could this person do it alone with the key in their own browser?
             let can_step_up = ev.rank < AckVia::MemberAct.evidence_rank()
                 && evidence_law_says(s, role, &event, AckVia::MemberAct).await? == LawSays::Allow;
-            Ok(ActOutcome::Waiting { proposal_id, norm, can_step_up })
+            wait_for_second(s, role, event, by, via, digest, norm, can_step_up).await
         }
     }
+}
+
+/// Let `event` wait for a second hand under `norm`, whatever sent it there: the chapter's law, or
+/// a rule of the role itself (a Chapter-lead offer, `roles.rs`). Same terms as [`governed_act`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn wait_for_second(
+    s: &RestState, role: &str, event: HubEvent, by: &str, via: AckVia, digest: Option<String>, norm: String, can_step_up: bool,
+) -> Result<ActOutcome, ApiError> {
+    // Refuse now what could never be recorded: a waiting act must be one a confirmation can carry out.
+    let sha = chx::act_digest(&event);
+    let mut file = load_waiting(&s.paths.root)?;
+    {
+        let ledger = s.ledger.lock().await;
+        let chapter = s.projected(&ledger).chapter;
+        ch::check(&chapter, &event).map_err(ch_refused)?;
+        let now = Utc::now();
+        // The same act doesn't wait twice: a second copy would outlive the first's confirmation.
+        if chapter.act_proposals.values().any(|p| p.sha256 == sha && p.is_waiting(now)) {
+            return Err(ApiError::conflict("that is already waiting for a second lead to confirm it"));
+        }
+        // Keep the file to what still waits: confirmed, discarded and expired content goes.
+        file.acts.retain(|k, _| chapter.act_proposals.values().any(|p| p.sha256 == *k && p.is_waiting(now)));
+    }
+    if !file.acts.contains_key(&sha) {
+        file.acts.insert(sha.clone(), chx::with_second_hand(&event, None, None));
+        save_waiting(&s.paths.root, &file)?;
+    }
+    let proposal_id = ch::new_id();
+    chapter_witness(s, HubEvent::ChapterActProposed {
+        proposal_id: proposal_id.clone(), action: event.kind().to_string(), sha256: sha, role: role.to_string(),
+        by: by.to_string(), via, norm: norm.clone(), link_digest: digest,
+    }).await?;
+    Ok(ActOutcome::Waiting { proposal_id, norm, can_step_up })
 }
 
 /// Whether `me` holds the role a waiting act needs, read from the act itself: the same check the
 /// act's own route makes. `None`: the act names nothing the chapter has any more.
 fn holds_role_for(state: &HubState, event: &HubEvent, me: &str) -> Option<bool> {
+    // A place in a chapter role is the chapter leads' to confirm, not any committee's.
+    if let HubEvent::RoleOffered { role, .. } = event {
+        return state.chapter.roles.contains_key(role).then(|| is_chapter_lead(state, me));
+    }
     let committee_id = match event {
         HubEvent::CommitteePlanSet { committee_id, .. } | HubEvent::CommitteeNeedPosted { committee_id, .. } => committee_id.clone(),
         HubEvent::CommitteeNeedClosed { need_id, .. } => state.chapter.needs.get(need_id)?.committee_id.clone(),
@@ -343,8 +356,20 @@ pub(crate) struct WaitingView {
     pub can_discard: bool,
 }
 
-fn act_summary(state: &HubState, event: &HubEvent) -> String {
+fn act_summary(state: &HubState, book: &ContactBook, event: &HubEvent) -> String {
     match event {
+        HubEvent::RoleOffered { role, slot, to, outgoing, by, .. } => {
+            use hub_lib::chapter_roles::{ChapterRole, Outgoing, Slot};
+            let who = to.party().map(|p| name_by_id(state, book, &p.party_id)).unwrap_or_else(|| "someone".into());
+            let what = match (role, slot) {
+                (ChapterRole::ChapterLead, _) => "be a chapter lead",
+                (ChapterRole::Intake, Slot::Backup) => "be the backup for the chapter's email",
+                (ChapterRole::Intake, _) => "answer the chapter's email",
+            };
+            let instead = if *outgoing == Outgoing::OffererExits {
+                format!(", in place of {}", name_by_id(state, book, by)) } else { String::new() };
+            format!("Ask {who} to {what}{instead}")
+        }
         HubEvent::CommitteePlanSet { committee_id, period, goal, .. } =>
             format!("Set {}'s goal for {period}: {goal}", committee_name(state, committee_id)),
         HubEvent::CommitteeNeedPosted { committee_id, text, public, .. } =>
@@ -379,7 +404,7 @@ pub(crate) fn waiting_view(state: &HubState, book: &ContactBook, file: &WaitingF
         }
         Some(WaitingView {
             proposal_id: p.proposal_id.clone(),
-            summary: act_summary(state, &event),
+            summary: act_summary(state, book, &event),
             asked_by: PersonView { name: name_by_id(state, book, &asker), id: asker },
             waiting_since: p.at,
             expires_at: p.at + chrono::Duration::days(chx::ACT_PROPOSAL_TTL_DAYS),

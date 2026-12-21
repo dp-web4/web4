@@ -1441,6 +1441,10 @@ fn event_summary(event: &HubEvent) -> String {
             "🤝 commitment <code>{}</code> acknowledged by <code>{}</code> <span class=\"muted\">(via {:?})</span>",
             html_escape(commitment_id), html_escape(party_id), via,
         ),
+        HubEvent::CommitmentBackupChanged { commitment_id, to, by, .. } => format!(
+            "↪ commitment <code>{}</code>: {} is the backup now <span class=\"muted\">(by <code>{}</code>)</span>",
+            html_escape(commitment_id), party_label(to), html_escape(by),
+        ),
         HubEvent::CommitmentMoved { commitment_id, by, via, move_kind, to, .. } => format!(
             "↪ commitment <code>{}</code> {:?} by <code>{}</code>{} <span class=\"muted\">(via {:?})</span>",
             html_escape(commitment_id), move_kind, html_escape(by),
@@ -1531,6 +1535,36 @@ fn event_summary(event: &HubEvent) -> String {
         ),
         HubEvent::ChapterActDiscarded { proposal_id, by, .. } => format!(
             "🗑 waiting act <code>{}</code> discarded by <code>{}</code>", html_escape(proposal_id), html_escape(by),
+        ),
+        HubEvent::ChapterRoleHeld { role, holders, by, basis, .. } => {
+            use hub_lib::chapter_roles::{HoldBasis, RoleActor};
+            let who: Vec<String> = holders.all().iter().filter_map(|h| h.party()).map(party_label).collect();
+            format!("🪑 chapter role <b>{}</b> {}: held by {} <span class=\"muted\">(by {})</span>", role.as_str(),
+                match basis {
+                    HoldBasis::Migrated => "set up",
+                    HoldBasis::Accepted { .. } => "accepted",
+                    HoldBasis::HandedBack => "handed back",
+                    HoldBasis::SetBySovereign => "set by the operator",
+                },
+                if who.is_empty() { "nobody".to_string() } else { who.join(", ") },
+                match by { RoleActor::Party(id) => format!("<code>{}</code>", html_escape(id)), RoleActor::Sovereign => "the Sovereign".into() })
+        }
+        HubEvent::RoleOffered { offer_id, role, to, by, confirmed_by, .. } => format!(
+            "🪑 chapter role <b>{}</b> offered to {} by <code>{}</code>{} <span class=\"muted\">(offer <code>{}</code>)</span>",
+            role.as_str(), to.party().map(party_label).unwrap_or_else(|| "an agent".into()), html_escape(by),
+            confirmed_by.as_deref().map(|c| format!(", confirmed by <code>{}</code>", html_escape(c))).unwrap_or_default(),
+            html_escape(offer_id),
+        ),
+        HubEvent::RoleOfferConfirmed { offer_id, confirmed_by, .. } => format!(
+            "🪑 role offer <code>{}</code> confirmed by <code>{}</code>", html_escape(offer_id), html_escape(confirmed_by),
+        ),
+        HubEvent::RoleOfferAnswered { offer_id, answer, .. } => format!(
+            "🪑 role offer <code>{}</code> {}", html_escape(offer_id),
+            if *answer == hub_lib::chapter_roles::OfferAnswer::Declined { "declined" } else { "lapsed" },
+        ),
+        HubEvent::ChapterRoleNoticeGiven { role, by, effective_at, .. } => format!(
+            "🪑 <code>{}</code> hands back chapter role <b>{}</b> on {}", html_escape(by), role.as_str(),
+            effective_at.format("%Y-%m-%d %H:%M UTC"),
         ),
         HubEvent::CommitteeSet { committee_id, name, leads, members, inbox, retired, .. } => format!(
             "👥 committee “{}” <code>{}</code> {}: {} lead(s), {} member(s){}",

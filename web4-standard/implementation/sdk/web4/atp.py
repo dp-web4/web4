@@ -14,6 +14,7 @@ Validated against: web4-standard/test-vectors/atp/transfer-operations.json
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
@@ -39,6 +40,12 @@ ATP_JSONLD_CONTEXT = "https://web4.io/contexts/atp.jsonld"
 
 
 # ── ATP Account ──────────────────────────────────────────────────
+
+
+def _require_nonnegative_finite(value: float, label: str) -> None:
+    """Reject invalid accounting inputs before mutation."""
+    if not math.isfinite(value) or value < 0.0:
+        raise ValueError(f"{label} must be finite and non-negative")
 
 
 @dataclass
@@ -83,35 +90,56 @@ class ATPAccount:
             return 0.5
         return self.total / total
 
+    def _validate_balances(self) -> None:
+        _require_nonnegative_finite(self.available, "Available ATP")
+        _require_nonnegative_finite(self.locked, "Locked ATP")
+        _require_nonnegative_finite(self.adp, "ADP")
+        _require_nonnegative_finite(self.total, "Total active ATP")
+
     def lock(self, amount: float) -> bool:
         """
         Lock ATP for a pending operation.
         Returns False if insufficient available balance.
+        Raises ValueError for invalid accounting inputs or balances.
         """
+        self._validate_balances()
+        _require_nonnegative_finite(amount, "Lock amount")
         if amount > self.available:
             return False
+        new_locked = self.locked + amount
+        _require_nonnegative_finite(new_locked, "Resulting locked ATP")
         self.available -= amount
-        self.locked += amount
+        self.locked = new_locked
         return True
 
     def commit(self, amount: float) -> float:
         """
         Commit locked ATP (discharge it).
         Returns actual amount committed (may be less if lock was partial).
+        Raises ValueError for invalid accounting inputs or balances.
         """
+        self._validate_balances()
+        _require_nonnegative_finite(amount, "Commit amount")
         actual = min(amount, self.locked)
+        new_adp = self.adp + actual
+        _require_nonnegative_finite(new_adp, "Resulting ADP")
         self.locked -= actual
-        self.adp += actual
+        self.adp = new_adp
         return actual
 
     def rollback(self, amount: float) -> float:
         """
         Rollback locked ATP (return to available).
         Returns actual amount rolled back.
+        Raises ValueError for invalid accounting inputs or balances.
         """
+        self._validate_balances()
+        _require_nonnegative_finite(amount, "Rollback amount")
         actual = min(amount, self.locked)
+        new_available = self.available + actual
+        _require_nonnegative_finite(new_available, "Resulting available ATP")
         self.locked -= actual
-        self.available += actual
+        self.available = new_available
         return actual
 
     def recharge(self, rate: float = 0.1, max_multiplier: float = 3.0) -> float:
@@ -247,29 +275,43 @@ def transfer(
     test vectors and sims is a *simulation parameter*, not a protocol default).
 
     Fee is charged to sender ON TOP of the transfer amount.
-    If max_balance is set, overflow is returned to sender.
+    If max_balance is set, it limits the receiver's total active ATP
+    (available + locked); overflow is returned to sender.
+    Raises ValueError for invalid accounting inputs or balances.
 
     Invariant: sender_deducted = amount + fee - overflow
     """
+    sender._validate_balances()
+    receiver._validate_balances()
+    _require_nonnegative_finite(amount, "Transfer amount")
+    _require_nonnegative_finite(fee_rate, "Fee rate")
+    if max_balance is not None:
+        _require_nonnegative_finite(max_balance, "Maximum balance")
+    if sender is receiver:
+        raise ValueError("Sender and receiver must be distinct accounts")
     fee = amount * fee_rate
     total_deduction = amount + fee
+    _require_nonnegative_finite(total_deduction, "Transfer amount plus fee")
 
     if total_deduction > sender.available:
         raise ValueError(f"Insufficient balance: need {total_deduction}, have {sender.available}")
 
     # Calculate actual credit considering cap
     if max_balance is not None:
-        space = max(0.0, max_balance - receiver.available)
+        space = max(0.0, max_balance - receiver.total)
         actual_credit = min(amount, space)
         overflow = amount - actual_credit
     else:
         actual_credit = amount
         overflow = 0.0
 
-    # Execute
-    sender.available -= total_deduction
-    sender.available += overflow  # Return overflow
-    receiver.available += actual_credit
+    # Check the complete result before changing either account.
+    sender_available = sender.available - total_deduction + overflow
+    receiver_available = receiver.available + actual_credit
+    _require_nonnegative_finite(sender_available, "Resulting sender available ATP")
+    _require_nonnegative_finite(receiver_available + receiver.locked, "Resulting receiver total ATP")
+    sender.available = sender_available
+    receiver.available = receiver_available
 
     return TransferResult(
         fee=fee,

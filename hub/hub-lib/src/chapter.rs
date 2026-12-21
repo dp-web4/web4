@@ -83,8 +83,8 @@ pub fn valid_redirect(uri: &str) -> bool {
 /// How long an act waits for a second hand before it can no longer be confirmed.
 pub const ACT_PROPOSAL_TTL_DAYS: i64 = 7;
 /// The acts that can wait for a second hand: each carries `proposal_id` and `confirmed_by`.
-pub const SECOND_HAND_ACTIONS: [&str; 4] =
-    ["committee_plan_set", "committee_need_posted", "committee_need_closed", "chapter_broadcast_sent"];
+pub const SECOND_HAND_ACTIONS: [&str; 5] =
+    ["committee_plan_set", "committee_need_posted", "committee_need_closed", "chapter_broadcast_sent", "role_offered"];
 
 /// The proposal an act carries out, and who confirmed it, when it waited for a second hand.
 pub fn second_hand_of(event: &HubEvent) -> Option<(&Option<String>, &Option<String>)> {
@@ -92,6 +92,7 @@ pub fn second_hand_of(event: &HubEvent) -> Option<(&Option<String>, &Option<Stri
         HubEvent::CommitteePlanSet { proposal_id, confirmed_by, .. }
         | HubEvent::CommitteeNeedPosted { proposal_id, confirmed_by, .. }
         | HubEvent::CommitteeNeedClosed { proposal_id, confirmed_by, .. }
+        | HubEvent::RoleOffered { proposal_id, confirmed_by, .. }
         | HubEvent::ChapterBroadcastSent { proposal_id, confirmed_by, .. } => Some((proposal_id, confirmed_by)),
         _ => None,
     }
@@ -102,6 +103,7 @@ fn confirmed_via_of(event: &HubEvent) -> Option<AckVia> {
         HubEvent::CommitteePlanSet { confirmed_via, .. }
         | HubEvent::CommitteeNeedPosted { confirmed_via, .. }
         | HubEvent::CommitteeNeedClosed { confirmed_via, .. }
+        | HubEvent::RoleOffered { confirmed_via, .. }
         | HubEvent::ChapterBroadcastSent { confirmed_via, .. } => *confirmed_via,
         _ => None,
     }
@@ -115,6 +117,7 @@ pub fn with_second_hand(event: &HubEvent, proposal: Option<String>, confirmer: O
         HubEvent::CommitteePlanSet { proposal_id, confirmed_by, confirmed_via, .. }
         | HubEvent::CommitteeNeedPosted { proposal_id, confirmed_by, confirmed_via, .. }
         | HubEvent::CommitteeNeedClosed { proposal_id, confirmed_by, confirmed_via, .. }
+        | HubEvent::RoleOffered { proposal_id, confirmed_by, confirmed_via, .. }
         | HubEvent::ChapterBroadcastSent { proposal_id, confirmed_by, confirmed_via, .. } => {
             *proposal_id = proposal;
             *confirmed_via = confirmer.as_ref().map(|c| c.1);
@@ -571,6 +574,10 @@ pub struct Chapter {
     pub citizens: std::collections::BTreeSet<String>,
     /// Every broadcast sent, by id.
     pub broadcasts: BTreeMap<String, Broadcast>,
+    /// Who holds each chapter role. Empty until the roles are set up (`chapter_roles`).
+    pub roles: BTreeMap<crate::chapter_roles::ChapterRole, crate::chapter_roles::Holding>,
+    /// Every place ever offered, open or answered, by offer id.
+    pub role_offers: BTreeMap<String, crate::chapter_roles::RoleOffer>,
 }
 
 impl Chapter {
@@ -633,9 +640,9 @@ impl Chapter {
         self.live_committees().filter(move |c| c.is_lead(party_id))
     }
 
-    /// Whether this party is in the chapter at all: a lead or member of a live committee.
+    /// Whether this party is in the chapter at all: on a live committee, or holding a role.
     pub fn knows(&self, party_id: &str) -> bool {
-        self.live_committees().any(|c| c.includes(party_id))
+        self.live_committees().any(|c| c.includes(party_id)) || self.roles.values().any(|h| h.holders.holds(party_id))
     }
 
     /// The versions of one front-page part, oldest first.
@@ -770,6 +777,7 @@ pub fn check(chapter: &Chapter, event: &HubEvent) -> Result<(), Refusal> {
     } else if let Some((None, Some(_))) = second_hand_of(event) {
         return Err(Refusal::Invalid("a confirmation names the waiting act it confirms".into()));
     }
+    crate::chapter_roles::check(chapter, event)?;
     match event {
         HubEvent::ChapterEventListed { event_id, listed, sha256, by, .. } => {
             let e = chapter.events.get(event_id).ok_or_else(|| Refusal::Unknown(format!("no event {event_id}")))?;
@@ -1516,6 +1524,7 @@ pub fn fold(chapter: &mut Chapter, event: &HubEvent, ts: DateTime<Utc>, index: u
         }
         _ => {}
     }
+    crate::chapter_roles::fold(chapter, event, ts, index);
 }
 
 fn close_proposals(chapter: &mut Chapter, how: ProposalEnd, at: DateTime<Utc>, index: u64, which: impl Fn(&Proposal) -> bool) {
@@ -1529,6 +1538,7 @@ fn close_proposals(chapter: &mut Chapter, how: ProposalEnd, at: DateTime<Utc>, i
 /// Rewrite a contact's id to the member it became (K5b2) wherever the chapter names it, so a
 /// co-lead who joins keeps leading.
 pub fn rebind(chapter: &mut Chapter, party_id: &str, member: &str) {
+    crate::chapter_roles::rebind(chapter, party_id, member);
     let swap = |p: &mut PartyRef| {
         if p.party_id == party_id {
             *p = PartyRef { party_id: member.to_string(), kind: crate::commitments::PartyKind::Member };

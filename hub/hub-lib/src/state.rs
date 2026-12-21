@@ -1644,6 +1644,7 @@ impl HubState {
             HubEvent::CommitmentOpened { .. }
             | HubEvent::CommitmentAcknowledged { .. }
             | HubEvent::CommitmentMoved { .. }
+            | HubEvent::CommitmentBackupChanged { .. }
             | HubEvent::CommitmentEscalated { .. }
             | HubEvent::CommitmentResolved { .. }
             | HubEvent::NudgeDelivered { .. } => {
@@ -1679,6 +1680,11 @@ impl HubState {
             | HubEvent::CommitteeNeedClosed { .. }
             | HubEvent::ChapterActProposed { .. }
             | HubEvent::ChapterActDiscarded { .. }
+            | HubEvent::ChapterRoleHeld { .. }
+            | HubEvent::RoleOffered { .. }
+            | HubEvent::RoleOfferConfirmed { .. }
+            | HubEvent::RoleOfferAnswered { .. }
+            | HubEvent::ChapterRoleNoticeGiven { .. }
             | HubEvent::ClientRegistered { .. }
             | HubEvent::ClientRevoked { .. }
             | HubEvent::ClientKeySet { .. }
