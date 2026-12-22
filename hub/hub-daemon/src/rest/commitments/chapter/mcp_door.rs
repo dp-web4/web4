@@ -133,7 +133,7 @@ fn tools() -> Vec<Tool> {
             obj(&["committee_id", "text"], json!({ "committee_id": s(), "text": s(), "public": { "type": "boolean" } })), Some("committee_need_posted")),
         write("lead_need_close", Role::Lead, "Close a need", "Close a need as filled or withdrawn.",
             obj(&["need_id", "outcome"], json!({ "need_id": s(), "outcome": { "type": "string", "enum": ["filled", "withdrawn"] } })), Some("committee_need_closed")),
-        write("lead_event_plan", Role::Lead, "Plan an event", "Plan an event for a committee the caller leads. The standard checklist becomes its items.",
+        write("lead_event_plan", Role::Lead, "Plan an event", "Plan an event for a committee the caller leads. The chapter's checklist becomes its items: every step that isn't optional.",
             obj(&["title", "date", "committee_id", "owner", "backup"], json!({ "title": s(), "date": s(), "time": s(), "committee_id": s(), "owner": s(), "backup": s() })), None),
         write("lead_event_list", Role::Lead, "List an event publicly", "Put an event on the chapter's front door with its public details, or take it off (listed: false).",
             obj(&["event_id"], json!({ "event_id": s(), "listed": { "type": "boolean" }, "summary": s(), "place": s(), "address": s(), "url": s(), "image_url": s() })), None),

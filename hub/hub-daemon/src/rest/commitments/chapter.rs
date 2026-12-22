@@ -66,15 +66,16 @@ const MAX_EXCERPT_CHARS: usize = 4000;
 const MAX_SUBJECT_CHARS: usize = 200;
 const NOTICE_MAX_ATTEMPTS: u32 = 3;
 
-/// The standard checklist: what a chapter event needs, and how many days before the event each
-/// should be done by. A lead unticks what doesn't apply.
+/// The built-in checklist: what a chapter event needs, and how many days before the event each
+/// should be done by. A lead unticks what doesn't apply. It applies until the chapter's leads set
+/// the chapter's own ([`checklist_steps`], `POST /app/v1/checklist`).
 ///
 /// It follows the chapter's own pipeline (core meeting 2026-10-27): the two people running the event
 /// write the prospectus; Partnerships resources it (venue, sponsors); Marketing does the plan and the
 /// Luma page; then speakers and the day-of. The fourth field names the committee that owns a step,
 /// matched by name ("partnership", "marketing"); `None`, or no such committee with two people, means
 /// the event's own owner and backup.
-pub(crate) const CHECKLIST: [(&str, &str, i64, Option<&str>); 5] = [
+pub(crate) const DEFAULT_CHECKLIST: [(&str, &str, i64, Option<&str>); 5] = [
     ("prospectus", "Prospectus written", 35, None),
     ("venue", "Venue and sponsors confirmed", 21, Some("partnership")),
     ("marketing", "Marketing plan and Luma page live", 14, Some("marketing")),
@@ -82,11 +83,38 @@ pub(crate) const CHECKLIST: [(&str, &str, i64, Option<&str>); 5] = [
     ("dayof", "Day-of roles and run of show", 2, None),
 ];
 
+/// The built-in checklist, as steps.
+pub(crate) fn default_steps() -> Vec<ch::ChecklistStep> {
+    DEFAULT_CHECKLIST.iter().map(|(id, label, days, team)| ch::ChecklistStep {
+        id: id.to_string(), label: label.to_string(), days_before: *days, team: team.map(str::to_string), optional: false,
+    }).collect()
+}
+
+/// The chapter's event checklist: the one its leads set, else the built-in one. Every use of the
+/// checklist reads it from here.
+pub(crate) fn checklist_steps(state: &HubState) -> Vec<ch::ChecklistStep> {
+    state.chapter.checklist.as_ref().map(|c| c.steps.clone()).unwrap_or_else(default_steps)
+}
+
+/// How a step's date reads next to it: "21 days before", "on the day", "2 days after".
+pub(crate) fn step_when(days_before: i64) -> String {
+    match days_before {
+        0 => "on the day".to_string(),
+        1 => "1 day before".to_string(),
+        -1 => "1 day after".to_string(),
+        d if d > 0 => format!("{d} days before"),
+        d => format!("{} days after", -d),
+    }
+}
+
 /// The committee a checklist step goes to, if the chapter has one that can take it.
 fn team_for<'a>(state: &'a HubState, hint: Option<&str>, event_committee: &str) -> Option<&'a Committee> {
-    let hint = hint?;
+    let hint = hint?.trim().to_lowercase();
+    if hint.is_empty() {
+        return None;
+    }
     state.chapter.live_committees()
-        .find(|k| k.name.to_lowercase().contains(hint) && k.committee_id != event_committee && k.intake_pair().is_some())
+        .find(|k| k.name.to_lowercase().contains(&hint) && k.committee_id != event_committee && k.intake_pair().is_some())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -683,10 +711,13 @@ pub(crate) async fn home_page(State(s): State<RestState>, Path(token): Path<Stri
         let people = chapter_people(&state);
         let committees: String = led.iter()
             .map(|k| format!("<option value=\"{}\">{}</option>", esc(&k.committee_id), esc(&k.name))).collect();
-        let checks: String = CHECKLIST.iter().map(|(id, label, days, hint)| {
-            let who = team_for(&state, *hint, "").map(|k| format!(", {}", k.name)).unwrap_or_default();
-            format!("<label class=\"check\"><input type=\"checkbox\" name=\"item_{id}\" checked> {label} \
-                <span class=\"muted\">({days} days before{})</span></label>", esc(&who))
+        // The chapter's checklist: its usual steps ticked, its optional ones there to add.
+        let checks: String = checklist_steps(&state).iter().map(|st| {
+            let who = team_for(&state, st.team.as_deref(), "").map(|k| format!(", {}", k.name)).unwrap_or_default();
+            format!("<label class=\"check\"><input type=\"checkbox\" name=\"item_{id}\"{checked}> {label} \
+                <span class=\"muted\">({when}{who}{opt})</span></label>", id = esc(&st.id),
+                checked = if st.optional { "" } else { " checked" }, label = esc(&st.label), when = step_when(st.days_before),
+                who = esc(&who), opt = if st.optional { ", optional" } else { "" })
         }).collect();
         html.push_str(&format!(
             "<details><summary>Plan an event</summary>\
@@ -861,7 +892,8 @@ pub(crate) struct PlanBody {
     pub committee_id: String,
     pub owner: String,
     pub backup: String,
-    /// Checklist ids from [`CHECKLIST`]. Absent means all of them.
+    /// Step ids from the chapter's checklist ([`checklist_steps`]), optional ones included.
+    /// Absent means every step that isn't optional. An id the checklist doesn't have is refused.
     #[serde(default)]
     pub items: Option<Vec<String>>,
 }
@@ -929,8 +961,11 @@ pub(crate) async fn move_event(
     if starts_at < now {
         return Err(ApiError::bad_request("that date has already passed"));
     }
+    // A step is known by its label at the end of the item's title: the chapter's steps now, then
+    // the built-in ones (an event planned before the chapter set its own).
+    let known: Vec<ch::ChecklistStep> = checklist_steps(&state).into_iter().chain(default_steps()).collect();
     let items = items_of_event(&state, event_id).into_iter().filter(|c| c.is_open()).map(|c| {
-        let days = CHECKLIST.iter().find(|(_, label, ..)| c.title.ends_with(&format!(": {label}"))).map(|(_, _, days, _)| *days);
+        let days = known.iter().find(|st| c.title.ends_with(&format!(": {}", st.label))).map(|st| st.days_before);
         let aim = match (days, target_of(c)) {
             (Some(days), _) => starts_at - chrono::Duration::days(days),
             (None, Some(had)) => had + (starts_at - e.starts_at),
@@ -961,6 +996,18 @@ pub(crate) async fn plan_event(
         return Err(ApiError::bad_request("that date has already passed"));
     }
     let title = body.title.trim().to_string();
+    // The steps it gets, worked out before anything is recorded, so an unknown id records nothing.
+    let steps = checklist_steps(&state);
+    let chosen: Vec<ch::ChecklistStep> = match &body.items {
+        None => steps.into_iter().filter(|st| !st.optional).collect(),
+        Some(ids) => {
+            if let Some(bad) = ids.iter().find(|id| !steps.iter().any(|st| st.id == **id)) {
+                return Err(ApiError::bad_request(format!("the chapter's checklist has no step \"{}\"",
+                    bad.chars().take(40).collect::<String>())));
+            }
+            steps.into_iter().filter(|st| ids.contains(&st.id)).collect()
+        }
+    };
     let event_id = ch::new_id();
     let entry = chapter_witness(s, HubEvent::ChapterEventPlanned {
         event_id: event_id.clone(),
@@ -973,17 +1020,14 @@ pub(crate) async fn plan_event(
         via,
         link_digest: digest,
     }).await?;
-    let short: String = title.chars().take(commitments::MAX_TITLE_LEN - 24).collect();
     let mut opened = Vec::new();
-    for (id, label, days, hint) in CHECKLIST {
-        if body.items.as_ref().is_some_and(|ids| !ids.iter().any(|i| i == id)) {
-            continue;
-        }
-        let (target, hours) = step_window(starts_at - chrono::Duration::days(days), now);
+    for st in &chosen {
+        let label = st.label.as_str();
+        let (target, hours) = step_window(starts_at - chrono::Duration::days(st.days_before), now);
         let commitment_id = Uuid::new_v4().to_string();
         // A step another committee owns goes to that committee's first two people, and its leads
         // are the last stop; the rest stay with the event's owner and backup.
-        let (item_owner, item_backup, item_committee) = match team_for(&state, hint, &k.committee_id) {
+        let (item_owner, item_backup, item_committee) = match team_for(&state, st.team.as_deref(), &k.committee_id) {
             Some(team) => {
                 let (o, b) = team.intake_pair().expect("team_for requires two people");
                 (canonical(&state, &o), canonical(&state, &b), team.committee_id.clone())
@@ -993,7 +1037,7 @@ pub(crate) async fn plan_event(
         let basis = if item_owner.party_id == by { Basis::TakenBySelf } else { Basis::NamedByOther };
         let index = checked_witness(s, HubEvent::CommitmentOpened {
             commitment_id: commitment_id.clone(),
-            title: format!("{short}: {label}"),
+            title: item_title(&title, label),
             owner: item_owner,
             backup: item_backup,
             leads_role: ch::committee_role(&item_committee),
@@ -1008,6 +1052,69 @@ pub(crate) async fn plan_event(
         opened.push(serde_json::json!({ "commitment_id": commitment_id, "title": label, "entry_index": index }));
     }
     Ok(serde_json::json!({ "planned": true, "event_id": event_id, "entry_index": entry, "items": opened }))
+}
+
+/// One step of a checklist as a chapter lead sends it. A field this doesn't know is refused, so a
+/// misspelt `optional` can't quietly make a step part of every event.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StepBody {
+    pub id: String,
+    pub label: String,
+    pub days_before: i64,
+    #[serde(default)]
+    pub team: Option<String>,
+    #[serde(default)]
+    pub optional: bool,
+}
+
+/// The chapter's checklist, whole. Other top-level fields (a note on where it came from) are
+/// ignored, so a checklist file can carry its own notes.
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct ChecklistBody {
+    pub steps: Vec<StepBody>,
+}
+
+/// Set the chapter's own event checklist: a chapter lead, as the chapter's law decides. Events
+/// planned from now on use it; events already planned keep their items. The caller holds
+/// [`COMMITMENT_LOCK`].
+///
+/// surface: chapter_checklist_set   act: replace the chapter's event checklist
+/// S: low/reversible [construct: setting it again replaces it; no job, date or person changes]
+/// R: n/a [construct: the public listener; reachability grants nothing]
+/// W: pass [construct: is_chapter_lead, re-read under COMMITMENT_LOCK; then governed_act, so the
+///    chapter's law sees the act with the caller's evidence]
+/// O: pass [construct: ch::check (check_checklist) before it may be recorded or wait]
+/// A: pass [construct: ChapterChecklistSet carries the steps, by, via and digest]
+/// V: present [construct: a law that escalates it sends it to a second chapter lead]
+/// verdict: PASS
+pub(crate) async fn set_checklist(
+    s: &RestState, body: ChecklistBody, me: &str, ev: impl Into<Evidence>, digest: Option<String>,
+) -> Result<ActOutcome, ApiError> {
+    let ev: Evidence = ev.into();
+    let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
+    if !is_chapter_lead(&state, me) {
+        return Err(ApiError { status: StatusCode::FORBIDDEN, message: "only a chapter lead can set the chapter's checklist".into() });
+    }
+    let steps = body.steps.into_iter().map(|b| ch::ChecklistStep {
+        id: b.id,
+        label: b.label.trim().to_string(),
+        days_before: b.days_before,
+        team: b.team.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
+        optional: b.optional,
+    }).collect();
+    let event = HubEvent::ChapterChecklistSet { steps, by: me.to_string(), via: ev.via,
+        link_digest: digest.clone(), proposal_id: None, confirmed_by: None, confirmed_via: None };
+    ch::check(&state.chapter, &event).map_err(ch_refused)?;
+    governed_act(s, LEAD_ROLE, event, me, ev, digest).await
+}
+
+/// A checklist item's title, "<event>: <step>", within a commitment's limit: the event's name is
+/// cut, the step's label never is (it is how a move finds the step again).
+pub(crate) fn item_title(event_title: &str, label: &str) -> String {
+    let room = commitments::MAX_TITLE_LEN.saturating_sub(2 + label.chars().count());
+    let short: String = event_title.chars().take(room).collect();
+    format!("{}: {label}", short.trim_end())
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1047,8 +1154,8 @@ pub(crate) async fn add_todo(
     Ok(serde_json::json!({ "opened": true, "commitment_id": commitment_id, "entry_index": index }))
 }
 
-fn form_items(form: &std::collections::HashMap<String, String>) -> Vec<String> {
-    CHECKLIST.iter().filter(|(id, ..)| form.contains_key(&format!("item_{id}"))).map(|(id, ..)| id.to_string()).collect()
+fn form_items(form: &std::collections::HashMap<String, String>, steps: &[ch::ChecklistStep]) -> Vec<String> {
+    steps.iter().filter(|st| form.contains_key(&format!("item_{}", st.id))).map(|st| st.id.clone()).collect()
 }
 
 fn form_field(form: &std::collections::HashMap<String, String>, k: &str) -> String {
@@ -1074,11 +1181,15 @@ pub(crate) async fn home_plan(
         Err(page) => return page,
     };
     let _serial = COMMITMENT_LOCK.lock().await;
-    let me = { let ledger = s.ledger.lock().await; s.projected(&ledger).invites.canonical_id(&claim.party_id) };
+    let (me, steps) = {
+        let ledger = s.ledger.lock().await;
+        let state = s.projected(&ledger);
+        (state.invites.canonical_id(&claim.party_id), checklist_steps(&state))
+    };
     let body = PlanBody {
         title: form_field(&form, "title"), date: form_field(&form, "date"), time: form_field(&form, "time"),
         committee_id: form_field(&form, "committee_id"), owner: form_field(&form, "owner"),
-        backup: form_field(&form, "backup"), items: Some(form_items(&form)),
+        backup: form_field(&form, "backup"), items: Some(form_items(&form, &steps)),
     };
     match plan_event(&s, body, &me, AckVia::Link, Some(claim.digest.clone()), false).await {
         Ok(v) => {
@@ -2567,6 +2678,162 @@ mod tests {
         assert!((97..=100).contains(&days), "the venue step aims 21 days before the event, not a month from now: {days}");
     }
 
+    /// The checklist the AI Collective chapter's leads start from (34 steps, 17 optional).
+    const STARTER: &str = include_str!("../../../../examples/chapter/checklist-starter.json");
+
+    /// A chapter with a chapter lead (Cleo, a lead of the committee that answers its email) and
+    /// an events committee she leads, with Al and Sam on it. Returns (cleo, al, sam, events).
+    async fn chapter_with_a_lead(s: &RestState) -> (PartyRef, PartyRef, PartyRef, String) {
+        let (cleo, al, sam) = (contact(s, "Cleo Chapter").await, contact(s, "Al Owner").await, contact(s, "Sam Backup").await);
+        committee(s, "Chapter", vec![cleo.clone()], vec![al.clone()], true).await;
+        let events = committee(s, "Technical Events", vec![cleo.clone()], vec![al.clone(), sam.clone()], false).await;
+        (cleo, al, sam, events)
+    }
+
+    fn in_days(n: i64) -> String {
+        (Utc::now() + chrono::Duration::days(n)).with_timezone(&chapter_offset()).format("%Y-%m-%d").to_string()
+    }
+
+    async fn plan_with(s: &RestState, by: &PartyRef, events: &str, al: &PartyRef, sam: &PartyRef, title: &str,
+        days: i64, items: Option<Vec<&str>>) -> Result<serde_json::Value, ApiError> {
+        let _serial = COMMITMENT_LOCK.lock().await;
+        plan_event(s, PlanBody { title: title.into(), date: in_days(days), time: "18:00".into(), committee_id: events.into(),
+            owner: al.party_id.clone(), backup: sam.party_id.clone(), items: items.map(|v| v.into_iter().map(String::from).collect()) },
+            &by.party_id, AckVia::Link, None, false).await
+    }
+
+    async fn set_steps(s: &RestState, by: &PartyRef, body: ChecklistBody) -> Result<ActOutcome, ApiError> {
+        let _serial = COMMITMENT_LOCK.lock().await;
+        set_checklist(s, body, &by.party_id, AckVia::Link, None).await
+    }
+
+    /// dp, 2026-12-22: the checklist is the chapter's own rule, not the hub's. A chapter lead sets
+    /// it; events planned after use it, its optional steps only when asked for.
+    #[tokio::test]
+    async fn the_chapter_sets_its_own_checklist_and_its_events_use_it() {
+        let (_dir, s) = fresh_rest_state(None).await;
+        let (cleo, al, sam, events) = chapter_with_a_lead(&s).await;
+        assert_eq!(checklist_steps(&state_of(&s)), default_steps(), "until it's set, the built-in one");
+        assert!(state_of(&s).chapter.checklist.is_none());
+
+        // Only a chapter lead sets it.
+        let starter: ChecklistBody = serde_json::from_str(STARTER).expect("the starter checklist reads");
+        assert_eq!(starter.steps.len(), 34);
+        assert_eq!(starter.steps.iter().filter(|st| st.optional).count(), 17);
+        assert_eq!(set_steps(&s, &al, starter.clone()).await.unwrap_err().status, StatusCode::FORBIDDEN);
+        assert!(state_of(&s).chapter.checklist.is_none());
+        let out = set_steps(&s, &cleo, starter).await.expect("a chapter lead sets it");
+        assert!(matches!(out, ActOutcome::Recorded { .. }), "{out:?}");
+        let state = state_of(&s);
+        let set = state.chapter.checklist.as_ref().expect("the chapter's own");
+        assert_eq!((set.steps.len(), set.by.as_str(), set.via), (34, cleo.party_id.as_str(), AckVia::Link));
+        assert_eq!(checklist_steps(&state).len(), 34);
+        let recap = checklist_steps(&state).into_iter().find(|st| st.id == "recap").unwrap();
+        assert_eq!((recap.days_before, recap.team, recap.optional), (-7, None, false));
+
+        // Left to itself, an event gets every step that isn't optional.
+        let all = plan_with(&s, &cleo, &events, &al, &sam, "January meetup", 90, None).await.expect("plan");
+        let st = state_of(&s);
+        let items = items_of_event(&st, all["event_id"].as_str().unwrap());
+        assert_eq!(items.len(), 17);
+        assert!(items.iter().any(|c| c.title == "January meetup: Name two event leads"));
+        assert!(!items.iter().any(|c| c.title.ends_with("Order swag")), "optional steps wait to be asked for");
+        // A step after the event is due after it: seven days after, for the recap.
+        let recap_item = items.iter().find(|c| c.title.ends_with(": Post a recap and photos")).unwrap();
+        let starts = state_of(&s).chapter.events[all["event_id"].as_str().unwrap()].starts_at;
+        assert_eq!((target_of(recap_item).unwrap() - starts).num_days(), 7);
+
+        // Asked for by id, exactly those, optional ones included.
+        let three = plan_with(&s, &cleo, &events, &al, &sam, "February social", 90, Some(vec!["leads", "post", "av-check"]))
+            .await.expect("plan");
+        let st = state_of(&s);
+        let items = items_of_event(&st, three["event_id"].as_str().unwrap());
+        let mut titles: Vec<&str> = items.iter().map(|c| c.title.as_str()).collect();
+        titles.sort();
+        assert_eq!(titles, ["February social: Confirm projector and microphone", "February social: Final approval and post",
+            "February social: Name two event leads"]);
+
+        // An id the checklist doesn't have is refused by name, and nothing is recorded.
+        let before = state_of(&s).chapter.events.len();
+        let e = plan_with(&s, &cleo, &events, &al, &sam, "March", 90, Some(vec!["leads", "prospectus"])).await.unwrap_err();
+        assert_eq!(e.status, StatusCode::BAD_REQUEST);
+        assert!(e.message.contains("\"prospectus\""), "{}", e.message);
+        assert_eq!(state_of(&s).chapter.events.len(), before);
+
+        // Setting it again replaces it; events already planned keep the items they have.
+        let one = ChecklistBody { steps: vec![StepBody { id: "only".into(), label: "  The one thing  ".into(), days_before: 3,
+            team: Some("  ".into()), optional: false }] };
+        set_steps(&s, &cleo, one).await.expect("set again");
+        let steps = checklist_steps(&state_of(&s));
+        assert_eq!(steps, vec![ch::ChecklistStep { id: "only".into(), label: "The one thing".into(), days_before: 3,
+            team: None, optional: false }], "labels trimmed, an empty team is no team");
+        assert_eq!(items_of_event(&state_of(&s), all["event_id"].as_str().unwrap()).len(), 17);
+
+        // A checklist the chapter can't use is refused, and the one it has stays.
+        let all_optional = ChecklistBody { steps: vec![StepBody { id: "x".into(), label: "X".into(), days_before: 1,
+            team: None, optional: true }] };
+        assert_eq!(set_steps(&s, &cleo, all_optional).await.unwrap_err().status, StatusCode::BAD_REQUEST);
+        assert_eq!(checklist_steps(&state_of(&s)), steps);
+    }
+
+    /// An item's title is "<event>: <step>" and never longer than a commitment's title may be:
+    /// the event's name is cut, never the step's label.
+    #[tokio::test]
+    async fn a_long_event_name_and_a_long_label_still_make_an_item() {
+        let (_dir, s) = fresh_rest_state(None).await;
+        let (cleo, al, sam, events) = chapter_with_a_lead(&s).await;
+        let label = "Confirm the venue's access and its door";
+        assert_eq!(label.chars().count(), 39);
+        set_steps(&s, &cleo, ChecklistBody { steps: vec![StepBody { id: "doors".into(), label: label.into(), days_before: 7,
+            team: None, optional: false }] }).await.expect("set");
+        let title = "Portland AI Collective winter showcase and community demo ni";
+        assert_eq!(title.chars().count(), 60);
+        let planned = plan_with(&s, &cleo, &events, &al, &sam, title, 30, None).await.expect("the item fits");
+        let st = state_of(&s);
+        let items = items_of_event(&st, planned["event_id"].as_str().unwrap());
+        assert_eq!(items.len(), 1);
+        let t = &items[0].title;
+        assert!(t.chars().count() <= commitments::MAX_TITLE_LEN, "{t}");
+        assert!(t.ends_with(&format!(": {label}")) && t.starts_with("Portland AI Collective"), "{t}");
+        // Character counts, not bytes.
+        let wide = item_title(&"é".repeat(70), &"ü".repeat(40));
+        assert_eq!(wide.chars().count(), commitments::MAX_TITLE_LEN);
+        assert_eq!(item_title("Demo night", "Speakers confirmed"), "Demo night: Speakers confirmed");
+    }
+
+    /// A move finds each step's distance from the event in the chapter's checklist, and in the
+    /// built-in one for an event planned before the chapter set its own.
+    #[tokio::test]
+    async fn a_move_reads_the_chapter_s_steps_and_the_built_in_ones() {
+        let (_dir, s) = fresh_rest_state(None).await;
+        let (cleo, al, sam, events) = chapter_with_a_lead(&s).await;
+        let old = plan_with(&s, &cleo, &events, &al, &sam, "Old style", 60, None).await.expect("plan");
+        let starter: ChecklistBody = serde_json::from_str(STARTER).unwrap();
+        set_steps(&s, &cleo, starter).await.expect("set");
+        let new = plan_with(&s, &cleo, &events, &al, &sam, "New style", 60, Some(vec!["leads", "recap"])).await.expect("plan");
+        for planned in [&old, &new] {
+            let _serial = COMMITMENT_LOCK.lock().await;
+            move_event(&s, planned["event_id"].as_str().unwrap(), &EventMoveBody { date: in_days(100), time: String::new() },
+                &cleo.party_id, AckVia::Link, None).await.expect("move");
+        }
+        for (planned, label, days) in [(&old, "Venue and sponsors confirmed", 21), (&new, "Name two event leads", 56),
+            (&new, "Post a recap and photos", -7)] {
+            let id = planned["event_id"].as_str().unwrap().to_string();
+            let starts = state_of(&s).chapter.events[&id].starts_at;
+            let item = items_of_event(&state_of(&s), &id).into_iter().find(|c| c.title.ends_with(label)).unwrap().clone();
+            assert_eq!((starts - target_of(&item).unwrap()).num_days(), days, "{label}");
+        }
+    }
+
+    #[test]
+    fn a_step_says_when_it_is_due() {
+        assert_eq!(step_when(21), "21 days before");
+        assert_eq!(step_when(1), "1 day before");
+        assert_eq!(step_when(0), "on the day");
+        assert_eq!(step_when(-1), "1 day after");
+        assert_eq!(step_when(-7), "7 days after");
+    }
+
     #[tokio::test]
     async fn a_planned_event_opens_its_checklist_and_mails_owner_and_backup_once() {
         let (_dir, s) = fresh_rest_state(None).await;
@@ -2586,7 +2853,7 @@ mod tests {
         let state = state_of(&s);
         let event_id = planned["event_id"].as_str().unwrap();
         let items = items_of_event(&state, event_id);
-        assert_eq!(items.len(), CHECKLIST.len());
+        assert_eq!(items.len(), DEFAULT_CHECKLIST.len());
         // The venue item aims 21 days out: its owner window is about 9 days from now.
         let venue = items.iter().find(|c| c.title.ends_with("Venue and sponsors confirmed")).unwrap();
         assert!((200..=240).contains(&venue.ladder[0]), "venue window {:?}", venue.ladder);

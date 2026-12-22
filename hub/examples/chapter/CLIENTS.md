@@ -102,6 +102,31 @@ Send an `Idempotency-Key` header with a write you may retry. A repeat with the s
 - `can_move` on the event says whether to draw the button.
 - If the answer has `list_has_old_date: true`, the chapter's list was told the old date and the hub won't correct that by itself. Tell the lead. They send the new date with `POST /app/v1/events/{event_id}/broadcast` and `{"kind": "correction"}`.
 
+## The chapter's checklist
+
+Each event a lead plans opens one job per checklist step. The checklist is the chapter's own: its chapter leads set it, and change it when the chapter's way of running events changes. Until they do, the hub's built-in five steps apply.
+
+- `GET /app/v1/checklist` answers `{"steps": [...], "custom": true}`. `custom: false` means the built-in steps. Anyone signed in to the chapter may read it.
+- `POST /app/v1/checklist` with `{"steps": [...]}` replaces it, whole. Only a chapter lead may. It is governed like the other chapter-lead acts: the chapter's law sees it as `chapter_checklist_set`, so it can be `recorded`, `waiting` for a second chapter lead, or `refused`, and an `Idempotency-Key` works as on every write. Other top-level fields are ignored, so a checklist file can carry its own notes ([`checklist-starter.json`](checklist-starter.json) is one).
+
+Each step:
+
+| Field | | |
+|---|---|---|
+| `id` | required | 1 to 32 of `a-z`, `0-9`, `-`. Unique in the checklist. Planning names steps by it. |
+| `label` | required | 1 to 40 characters, one line. It ends each job's title ("December social: Confirm sponsors"). |
+| `days_before` | required | -60 to 365. Days before the event the step is due; a negative number is days after. |
+| `team` | optional | Part of the name of the committee that owns the step ("marketing"). Left out, or no such committee with two people: the event's owner and backup. |
+| `optional` | optional | `true`: included only when an event asks for it. Left out: `false`. |
+
+A checklist has 1 to 40 steps, at least one of them not optional. A step with a field the hub doesn't know is refused, so a misspelt `optional` can't put a step on every event.
+
+**Optional steps.** `POST /app/v1/events` with no `items` opens every step that isn't optional. With `items`, it opens exactly the steps named, optional ones included; an id the checklist doesn't have is refused (400) and nothing is planned. The lead's "Plan an event" form shows every step, the usual ones ticked.
+
+Setting a new checklist changes no event already planned: their jobs stay as they are. Moving an event later re-aims each job by the step's distance in the checklist as it is *then*, so if you change a step's days, a move of an event planned earlier uses the new number. Labels must be unique (ignoring case), because a move finds each job's step by its label.
+
+**Before the first deploy of this on an existing hub:** once a `chapter_checklist_set` entry is on the record, an older hub binary can't open it. Going back means restoring the backup taken before, not swapping the binary.
+
 ## Reporting what happened on your side
 
 A site does things the hub never sees: it publishes an event page, or queues a message. `POST /app/v1/reports` puts such an act on the chapter's record as **the client's claim**. The hub vouches for two things only: whose key signed it, and when it arrived. A report gives nobody a role, moves no job and confirms nothing.

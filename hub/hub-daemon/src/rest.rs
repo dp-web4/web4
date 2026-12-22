@@ -2637,6 +2637,7 @@ pub fn router(state: RestState) -> Router {
         .route("/app/v1/proposals/:proposal_id/:what", post(commitments::app_proposal_act))
         .route("/app/v1/me/signout", post(commitments::app_signout))
         .route("/app/v1/prefs", get(commitments::app_prefs_get).post(commitments::app_prefs_set))
+        .route("/app/v1/checklist", get(commitments::app_checklist).post(commitments::app_checklist_set))
         .route("/app/v1/join", post(commitments::app_join))
         // A registered client's own acts, signed with its key (commitments/chapter/reports.rs).
         .route("/app/v1/reports", post(commitments::app_report))

@@ -1264,6 +1264,26 @@ pub enum HubEvent {
         closed_at: DateTime<Utc>,
     },
 
+    /// The chapter layer: the chapter's own event checklist, set whole by a chapter lead. Each
+    /// event planned after it opens its items from these steps; events already planned keep the
+    /// items they have. Until one is set the chapter uses the hub's built-in checklist.
+    ChapterChecklistSet {
+        steps: Vec<crate::chapter::ChecklistStep>,
+        by: String,
+        via: crate::commitments::AckVia,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link_digest: Option<String>,
+        /// Set when this act waited for a second hand (`chapter_act_proposed`) and was then
+        /// confirmed: the proposal it carries out, and who confirmed it. Left out otherwise.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proposal_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirmed_by: Option<String>,
+        /// What the confirmer showed the hub.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirmed_via: Option<crate::commitments::AckVia>,
+    },
+
     /// The chapter layer: a request reached the chapter's address and became `commitment_id` for
     /// the inbox committee. The sender and the message stay in the operator's intake file (C3);
     /// `channel` names the means ("email"), not where.
@@ -1869,6 +1889,7 @@ impl HubEvent {
         "chapter_event_planned",
         "chapter_event_closed",
         "chapter_event_moved",
+        "chapter_checklist_set",
         "request_received",
         "request_passed",
         "committee_plan_set",
@@ -2012,6 +2033,7 @@ impl HubEvent {
             Self::ChapterEventPlanned { .. } => "chapter_event_planned",
             Self::ChapterEventClosed { .. } => "chapter_event_closed",
             Self::ChapterEventMoved { .. } => "chapter_event_moved",
+            Self::ChapterChecklistSet { .. } => "chapter_checklist_set",
             Self::RequestReceived { .. } => "request_received",
             Self::RequestPassed { .. } => "request_passed",
             Self::CommitteePlanSet { .. } => "committee_plan_set",

@@ -37,6 +37,13 @@ pub const MAX_MEMBERS: usize = 60;
 pub const MAX_EVENT_TITLE_LEN: usize = 80;
 /// What a lead calls the assistant they appointed ("Claude", "my ChatGPT").
 pub const MAX_MAINTAINER_LABEL_LEN: usize = 40;
+/// A chapter's own event checklist: how many steps, and how long each part of one may be.
+pub const MAX_CHECKLIST_STEPS: usize = 40;
+pub const MAX_STEP_ID_LEN: usize = 32;
+pub const MAX_STEP_LABEL_LEN: usize = 40;
+pub const MAX_STEP_TEAM_LEN: usize = 40;
+/// How far from its event a step may be due: up to a year before, or up to 60 days after.
+pub const STEP_DAYS_BEFORE: std::ops::RangeInclusive<i64> = -60..=365;
 /// The `leads_role` a chapter commitment carries: its committee's leads are the last step.
 pub const COMMITTEE_PREFIX: &str = "committee:";
 /// `group` values on `CommitmentOpened`.
@@ -83,8 +90,8 @@ pub fn valid_redirect(uri: &str) -> bool {
 /// How long an act waits for a second hand before it can no longer be confirmed.
 pub const ACT_PROPOSAL_TTL_DAYS: i64 = 7;
 /// The acts that can wait for a second hand: each carries `proposal_id` and `confirmed_by`.
-pub const SECOND_HAND_ACTIONS: [&str; 5] =
-    ["committee_plan_set", "committee_need_posted", "committee_need_closed", "chapter_broadcast_sent", "role_offered"];
+pub const SECOND_HAND_ACTIONS: [&str; 6] = ["committee_plan_set", "committee_need_posted", "committee_need_closed",
+    "chapter_broadcast_sent", "role_offered", "chapter_checklist_set"];
 
 /// The proposal an act carries out, and who confirmed it, when it waited for a second hand.
 pub fn second_hand_of(event: &HubEvent) -> Option<(&Option<String>, &Option<String>)> {
@@ -93,7 +100,8 @@ pub fn second_hand_of(event: &HubEvent) -> Option<(&Option<String>, &Option<Stri
         | HubEvent::CommitteeNeedPosted { proposal_id, confirmed_by, .. }
         | HubEvent::CommitteeNeedClosed { proposal_id, confirmed_by, .. }
         | HubEvent::RoleOffered { proposal_id, confirmed_by, .. }
-        | HubEvent::ChapterBroadcastSent { proposal_id, confirmed_by, .. } => Some((proposal_id, confirmed_by)),
+        | HubEvent::ChapterBroadcastSent { proposal_id, confirmed_by, .. }
+        | HubEvent::ChapterChecklistSet { proposal_id, confirmed_by, .. } => Some((proposal_id, confirmed_by)),
         _ => None,
     }
 }
@@ -104,7 +112,8 @@ fn confirmed_via_of(event: &HubEvent) -> Option<AckVia> {
         | HubEvent::CommitteeNeedPosted { confirmed_via, .. }
         | HubEvent::CommitteeNeedClosed { confirmed_via, .. }
         | HubEvent::RoleOffered { confirmed_via, .. }
-        | HubEvent::ChapterBroadcastSent { confirmed_via, .. } => *confirmed_via,
+        | HubEvent::ChapterBroadcastSent { confirmed_via, .. }
+        | HubEvent::ChapterChecklistSet { confirmed_via, .. } => *confirmed_via,
         _ => None,
     }
 }
@@ -118,7 +127,8 @@ pub fn with_second_hand(event: &HubEvent, proposal: Option<String>, confirmer: O
         | HubEvent::CommitteeNeedPosted { proposal_id, confirmed_by, confirmed_via, .. }
         | HubEvent::CommitteeNeedClosed { proposal_id, confirmed_by, confirmed_via, .. }
         | HubEvent::RoleOffered { proposal_id, confirmed_by, confirmed_via, .. }
-        | HubEvent::ChapterBroadcastSent { proposal_id, confirmed_by, confirmed_via, .. } => {
+        | HubEvent::ChapterBroadcastSent { proposal_id, confirmed_by, confirmed_via, .. }
+        | HubEvent::ChapterChecklistSet { proposal_id, confirmed_by, confirmed_via, .. } => {
             *proposal_id = proposal;
             *confirmed_via = confirmer.as_ref().map(|c| c.1);
             *confirmed_by = confirmer.map(|c| c.0);
@@ -411,6 +421,75 @@ impl ChapterEvent {
     }
 }
 
+/// One step of a chapter's event checklist. Planning an event opens one commitment per step it
+/// includes, due `days_before` days before the event (a negative number is after it). `team`
+/// names the committee that owns the step by part of its name ("marketing"); absent, the step
+/// stays with the event's owner and backup. An `optional` step is included only when the person
+/// planning the event asks for it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChecklistStep {
+    pub id: String,
+    pub label: String,
+    pub days_before: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
+}
+
+/// The checklist a chapter lead set, as the ledger left it.
+#[derive(Clone, Debug, Serialize)]
+pub struct Checklist {
+    pub steps: Vec<ChecklistStep>,
+    pub by: String,
+    pub via: AckVia,
+    pub set_at: DateTime<Utc>,
+    pub index: u64,
+}
+
+fn valid_step_id(id: &str) -> bool {
+    (1..=MAX_STEP_ID_LEN).contains(&id.len())
+        && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// The checks a checklist must pass, whoever sets it.
+pub fn check_checklist(steps: &[ChecklistStep]) -> Result<(), Refusal> {
+    if steps.is_empty() || steps.len() > MAX_CHECKLIST_STEPS {
+        return Err(Refusal::Invalid(format!("a checklist has 1 to {MAX_CHECKLIST_STEPS} steps")));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut labels = std::collections::BTreeSet::new();
+    for st in steps {
+        if !valid_step_id(&st.id) {
+            return Err(Refusal::Invalid(format!(
+                "step id \"{}\" must be 1 to {MAX_STEP_ID_LEN} of a-z, 0-9 and -", st.id.chars().take(40).collect::<String>())));
+        }
+        if !seen.insert(st.id.as_str()) {
+            return Err(Refusal::Invalid(format!("step id \"{}\" is used twice", st.id)));
+        }
+        plain(&st.label, MAX_STEP_LABEL_LEN, &format!("the label of step {}", st.id))?;
+        if st.label.trim() != st.label {
+            return Err(Refusal::Invalid(format!("the label of step {} has spaces at its ends", st.id)));
+        }
+        // The label is how a move finds the step again (the item title ends with it), so two steps
+        // with one label would both be re-aimed by the first one's days_before.
+        if !labels.insert(st.label.to_lowercase()) {
+            return Err(Refusal::Invalid(format!("the label of step {} is used by another step", st.id)));
+        }
+        if !STEP_DAYS_BEFORE.contains(&st.days_before) {
+            return Err(Refusal::Invalid(format!("step {}: days_before is {} to {}", st.id,
+                STEP_DAYS_BEFORE.start(), STEP_DAYS_BEFORE.end())));
+        }
+        if let Some(team) = &st.team {
+            plain(team, MAX_STEP_TEAM_LEN, &format!("the team of step {}", st.id))?;
+        }
+    }
+    if steps.iter().all(|st| st.optional) {
+        return Err(Refusal::Invalid("a checklist needs at least one step that isn't optional".into()));
+    }
+    Ok(())
+}
+
 /// One change of an event's date.
 #[derive(Clone, Debug, Serialize)]
 pub struct EventMove {
@@ -580,6 +659,9 @@ pub struct Chapter {
     pub role_offers: BTreeMap<String, crate::chapter_roles::RoleOffer>,
     /// Every email that was set aside, by its digest (`intake_filter`).
     pub filtered: BTreeMap<String, crate::intake_filter::FilteredRecord>,
+    /// The chapter's own event checklist, the last one a chapter lead set. `None`: never set, and
+    /// the hub's built-in checklist applies.
+    pub checklist: Option<Checklist>,
 }
 
 impl Chapter {
@@ -1223,6 +1305,12 @@ pub fn check(chapter: &Chapter, event: &HubEvent) -> Result<(), Refusal> {
             }
             Ok(())
         }
+        HubEvent::ChapterChecklistSet { steps, by, .. } => {
+            if by.is_empty() {
+                return Err(Refusal::Invalid("a checklist names the chapter lead who set it".into()));
+            }
+            check_checklist(steps)
+        }
         HubEvent::ChapterEventClosed { event_id, .. } => match chapter.events.get(event_id) {
             None => Err(Refusal::Unknown(format!("no event {event_id}"))),
             Some(e) if e.closed.is_some() => Err(Refusal::Conflict(format!("{} is already closed", e.title))),
@@ -1411,6 +1499,9 @@ pub fn fold(chapter: &mut Chapter, event: &HubEvent, ts: DateTime<Utc>, index: u
                 listing: None,
                 recap: None,
             });
+        }
+        HubEvent::ChapterChecklistSet { steps, by, via, .. } => {
+            chapter.checklist = Some(Checklist { steps: steps.clone(), by: by.clone(), via: *via, set_at: ts, index });
         }
         HubEvent::ChapterEventClosed { event_id, by, via, closed_at, .. } => {
             if let Some(e) = chapter.events.get_mut(event_id) {
@@ -2079,6 +2170,75 @@ mod tests {
         fold(&mut c, &HubEvent::ChapterEventClosed { event_id: "e1".into(), by: "member".into(), via: AckVia::Link,
             link_digest: None, closed_at: t0 }, t0, 6);
         assert!(check(&c, &moved(t0 + hour, t0 + hour * 3, vec![])).is_err(), "over");
+    }
+
+    fn step(id: &str, label: &str, days_before: i64, optional: bool) -> ChecklistStep {
+        ChecklistStep { id: id.into(), label: label.into(), days_before, team: None, optional }
+    }
+
+    fn checklist_set(steps: Vec<ChecklistStep>) -> HubEvent {
+        HubEvent::ChapterChecklistSet { steps, by: "lead".into(), via: AckVia::Link, link_digest: None,
+            proposal_id: None, confirmed_by: None, confirmed_via: None }
+    }
+
+    #[test]
+    fn a_checklist_step_reads_as_a_chapter_writes_it() {
+        let st: ChecklistStep = serde_json::from_str(r#"{ "id": "sponsors", "label": "Confirm sponsors", "days_before": 28, "team": "partnership" }"#).unwrap();
+        assert_eq!((st.team.as_deref(), st.optional), (Some("partnership"), false));
+        let st: ChecklistStep = serde_json::from_str(r#"{ "id": "swag", "label": "Order swag", "days_before": -2, "optional": true }"#).unwrap();
+        assert_eq!((st.team, st.optional, st.days_before), (None, true, -2));
+        // What isn't there isn't written: a step with no team and not optional is three fields.
+        let plain = serde_json::to_value(step("a", "A", 1, false)).unwrap();
+        assert_eq!(plain, serde_json::json!({ "id": "a", "label": "A", "days_before": 1 }));
+    }
+
+    #[test]
+    fn a_checklist_is_checked_before_it_is_the_chapter_s() {
+        let c = Chapter::default();
+        let ok = vec![step("leads", "Name two event leads", 56, false), step("swag", "Order swag", 14, true)];
+        assert!(check(&c, &checklist_set(ok.clone())).is_ok());
+        let refused = |steps: Vec<ChecklistStep>| check(&c, &checklist_set(steps)).unwrap_err().to_string();
+        assert!(refused(vec![]).contains("1 to 40 steps"));
+        assert!(refused((0..41).map(|i| step(&format!("s{i}"), "Step", 1, false)).collect()).contains("1 to 40 steps"));
+        assert!(check(&c, &checklist_set((0..40).map(|i| step(&format!("s{i}"), &format!("Step {i}"), 1, false)).collect())).is_ok());
+        for bad in ["", "Leads", "lead_s", "lead s", "é", &"a".repeat(33)] {
+            assert!(refused(vec![step(bad, "Step", 1, false)]).contains("must be 1 to 32"), "{bad:?}");
+        }
+        assert!(check(&c, &checklist_set(vec![step(&"a".repeat(32), "Step", 1, false)])).is_ok());
+        assert!(refused(vec![step("a", "A", 1, false), step("a", "B", 2, false)]).contains("used twice"));
+        assert!(refused(vec![step("a", "Book room", 1, false), step("b", "book Room", 2, false)])
+            .contains("used by another step"), "labels are unique, ignoring case");
+        assert!(refused(vec![step("a", "", 1, false)]).contains("is empty"));
+        assert!(refused(vec![step("a", "   ", 1, false)]).contains("is empty"));
+        assert!(refused(vec![step("a", &"x".repeat(41), 1, false)]).contains("at most 40"));
+        assert!(check(&c, &checklist_set(vec![step("a", &"é".repeat(40), 1, false)])).is_ok(), "characters, not bytes");
+        assert!(refused(vec![step("a", "Two\nlines", 1, false)]).contains("one line"));
+        assert!(refused(vec![step("a", " padded", 1, false)]).contains("spaces at its ends"));
+        assert!(refused(vec![step("a", "A", 366, false)]).contains("-60 to 365"));
+        assert!(refused(vec![step("a", "A", -61, false)]).contains("-60 to 365"));
+        assert!(check(&c, &checklist_set(vec![step("a", "A", 365, false), step("b", "B", -60, false)])).is_ok());
+        let teamed = |team: &str| ChecklistStep { team: Some(team.into()), ..step("a", "A", 1, false) };
+        assert!(check(&c, &checklist_set(vec![teamed(&"m".repeat(40))])).is_ok());
+        assert!(refused(vec![teamed(&"m".repeat(41))]).contains("at most 40"));
+        assert!(refused(vec![step("a", "A", 1, true), step("b", "B", 1, true)]).contains("isn't optional"));
+        let unsigned = HubEvent::ChapterChecklistSet { steps: ok, by: String::new(), via: AckVia::Link, link_digest: None,
+            proposal_id: None, confirmed_by: None, confirmed_via: None };
+        assert!(check(&c, &unsigned).is_err());
+    }
+
+    #[test]
+    fn the_last_checklist_set_is_the_chapter_s() {
+        let mut c = Chapter::default();
+        assert!(c.checklist.is_none());
+        let t0 = Utc::now();
+        fold(&mut c, &checklist_set(vec![step("a", "A", 1, false)]), t0, 1);
+        fold(&mut c, &checklist_set(vec![step("b", "B", 2, false), step("c", "C", -3, true)]), t0, 2);
+        // One that would be refused changes nothing on replay.
+        fold(&mut c, &checklist_set(vec![step("d", "D", 1, true)]), t0, 3);
+        let set = c.checklist.as_ref().unwrap();
+        assert_eq!((set.index, set.steps.len(), set.steps[1].days_before), (2, 2, -3));
+        // It can wait for a second hand like the other acts that can.
+        assert!(SECOND_HAND_ACTIONS.contains(&checklist_set(vec![]).kind()));
     }
 
 }
