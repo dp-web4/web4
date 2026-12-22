@@ -226,6 +226,8 @@ pub(crate) struct EventView {
     pub record: Vec<String>,
     /// The viewer may close this event: its owner, its backup, or a lead of its committee.
     pub can_close: bool,
+    /// The caller may move it to another date.
+    pub can_move: bool,
     /// It is on the chapter's front door.
     pub listed: bool,
     /// Its public recap is published.
@@ -293,13 +295,16 @@ pub(crate) fn event_view(
             record.push((i, format!("{short}: {line}")));
         }
     }
+    for m in &e.moves {
+        record.push((m.index, format!("{} moved it from {} to {}.",
+            acted_as(&first_name(&name_by_id(state, book, &m.by)), m.via), local_time(m.from), local_time(m.to))));
+    }
     if let Some(cl) = &e.closed {
         record.push((cl.index, format!("{} closed the event on {}.",
             first_name(&name_by_id(state, book, &cl.by)), local_day(cl.at))));
     }
     record.sort_by_key(|r| r.0);
-    let can_close = e.closed.is_none() && (e.owner.party_id == me || e.backup.party_id == me
-        || state.chapter.committees.get(&e.committee_id).is_some_and(|k| is_lead_of(state, k, me)));
+    let can_close = e.closed.is_none() && can_close_event(state, e, me);
     Some(EventView {
         event_id: e.event_id.clone(),
         title: e.title.clone(),
@@ -314,6 +319,7 @@ pub(crate) fn event_view(
         items,
         record: record.into_iter().map(|r| r.1).collect(),
         can_close,
+        can_move: can_close,
         listed: e.listing.is_some(),
         recap_published: e.recap.is_some(),
         can_run: runs_event(state, e, me),
@@ -1091,13 +1097,13 @@ fn openapi() -> serde_json::Value {
     for (k, v) in [
         ("closed_at", t()), ("items", list("Item")),
         ("record", json!({ "type": "array", "items": s(), "description": "What happened, in order, in plain words." })),
-        ("can_close", b()), ("listed", b()), ("recap_published", b()),
+        ("can_close", b()), ("can_move", b()), ("listed", b()), ("recap_published", b()),
         ("can_run", json!({ "type": "boolean", "description": "The caller may list it and write its recap." })),
     ] {
         event_props[k] = v;
     }
     let mut event_required = event_summary_required.to_vec();
-    event_required.extend(["items", "record", "can_close", "listed", "recap_published", "can_run"]);
+    event_required.extend(["items", "record", "can_close", "can_move", "listed", "recap_published", "can_run"]);
     let mut doc = json!({
         "openapi": "3.1.0",
         "info": {

@@ -283,7 +283,7 @@ This is what any front end builds against. The hub's own pages move onto it too,
 | Write | Does |
 |---|---|
 | `POST /app/v1/jobs/:id/{done,update,stuck,handoff,take}` | The answers a job link gives today |
-| `POST /app/v1/events`, `/events/:id/{items,close,list}` | Plan, add an item, close, list or unlist |
+| `POST /app/v1/events`, `/events/:id/{items,move,close,list}` | Plan, add an item, move to another date, close, list or unlist |
 | `POST /app/v1/committees/:id/plan`, `/milestones`, `/needs`, `/needs/:id/{offer,close}` | §4.2 |
 | `POST /app/v1/events/:id/recap`, `/broadcasts` | §4.5 |
 | `POST /app/v1/proposals/:id/{confirm,discard}` | The second hand |

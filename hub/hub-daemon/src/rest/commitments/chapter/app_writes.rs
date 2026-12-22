@@ -271,14 +271,30 @@ pub(crate) async fn app_event_plan(
     }).await
 }
 
+/// Who may close an event, or move it: its owner, its backup, or a lead of its committee.
+pub(crate) fn can_close_event(state: &HubState, e: &hub_lib::chapter::ChapterEvent, me: &str) -> bool {
+    e.owner.party_id == me || e.backup.party_id == me
+        || state.chapter.committees.get(&e.committee_id).is_some_and(|k| is_lead_of(state, k, me))
+}
+
+/// `POST /app/v1/events/:event_id/move`: give an event another date. Its open checklist items
+/// move with it.
+pub(crate) async fn app_event_move(
+    State(s): State<RestState>, Path(event_id): Path<String>, headers: axum::http::HeaderMap, Json(body): Json<EventMoveBody>,
+) -> axum::response::Response {
+    write(s, headers, true, |s, a| async move {
+        let m = move_event(&s, &event_id, &body, &a.me, a.ev.via, None).await?;
+        Ok(recorded(m.index, serde_json::json!({ "event_id": event_id, "starts_at": m.starts_at,
+            "list_has_old_date": m.list_has_old_date })))
+    }).await
+}
+
 /// Close an event: its owner, its backup, or a lead of its committee. The caller holds
 /// [`COMMITMENT_LOCK`].
 pub(crate) async fn close_event(s: &RestState, event_id: &str, me: &str, via: AckVia, digest: Option<String>) -> Result<u64, ApiError> {
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
     let e = state.chapter.events.get(event_id).ok_or_else(|| ApiError::not_found("that event isn't here"))?;
-    let may = e.owner.party_id == me || e.backup.party_id == me
-        || state.chapter.committees.get(&e.committee_id).is_some_and(|k| is_lead_of(&state, k, me));
-    if !may {
+    if !can_close_event(&state, e, me) {
         return Err(ApiError { status: StatusCode::FORBIDDEN,
             message: "only the event's owner, its backup or a committee lead can close it".into() });
     }
@@ -501,10 +517,13 @@ pub(crate) async fn app_prefs_set(
 
 /// The contract's writes, as OpenAPI names them: path, operation id, what it does, and the
 /// schema of its body (empty: no body).
-pub(crate) const APP_WRITES: [(&str, &str, &str, &str); 16] = [
+pub(crate) const APP_WRITES: [(&str, &str, &str, &str); 17] = [
     ("/app/v1/jobs/{job_id}/{act}", "JobAnswer", "Say where a job stands: ack, update, done, stuck, handoff or take.", ""),
     ("/app/v1/events", "PlanEvent", "Plan an event. A lead of its committee.", "PlanEventBody"),
     ("/app/v1/events/{event_id}/close", "CloseEvent", "Close an event. Its owner, its backup, or a committee lead.", ""),
+    ("/app/v1/events/{event_id}/move", "MoveEvent", "Give an event another date. Its open checklist items get new dates with it, \
+        and the people on them are emailed. Its owner, its backup, or a committee lead. Nothing is sent to the chapter's list.",
+        "MoveEventBody"),
     ("/app/v1/events/{event_id}/list", "ListEvent", "Put an event on the front door with its public details, or take it off.", "ListBody"),
     ("/app/v1/events/{event_id}/recap", "PublishRecap", "Publish an event's public recap, or take it down.", "RecapBody"),
     ("/app/v1/events/{event_id}/broadcast", "Broadcast", "Send the announcement or the published recap to everyone who asked \
@@ -537,8 +556,15 @@ pub(crate) fn write_schemas() -> serde_json::Value {
             "can_step_up": { "type": "boolean", "description": "With waiting: the person could do it alone on stronger evidence." },
             "error": { "type": "string", "description": "Why, in plain words. With refused." },
             "job_id": s(), "event_id": s(), "need_id": s(), "period": s(),
+            "starts_at": { "type": "string", "format": "date-time", "description": "With MoveEvent: when the event now starts." },
+            "list_has_old_date": { "type": "boolean", "description": "With MoveEvent: the chapter's list was told the old date. \
+                It hears the new one only if a lead sends a correction (Broadcast)." },
             "external_id": { "type": "string", "description": "On reports: the report this answers." },
             "repeat": { "type": "boolean", "description": "On reports, with recorded: the hub already had it, and record_index is the first one's." },
+        } },
+        "MoveEventBody": { "type": "object", "required": ["date"], "additionalProperties": false, "properties": {
+            "date": { "type": "string", "format": "date", "description": "In the chapter's own time." },
+            "time": { "type": "string", "description": "HH:MM. Left out: the time of day it has now." },
         } },
         "PlanEventBody": { "type": "object", "required": ["title", "date", "committee_id", "owner", "backup"], "properties": {
             "title": s(), "date": { "type": "string", "format": "date", "description": "In the chapter's own time." },
@@ -710,6 +736,12 @@ mod tests {
         let event = v["event_id"].as_str().unwrap().to_string();
         assert_eq!(state_of(&s).chapter.events[&event].via, AckVia::Session);
         assert_eq!(json_of(app_event_close(State(s.clone()), Path(event.clone()), as_nat.clone()).await).await.0, StatusCode::FORBIDDEN);
+        let to = || Json(EventMoveBody { date: day(67), time: "19:00".into() });
+        assert_eq!(json_of(app_event_move(State(s.clone()), Path(event.clone()), as_nat.clone(), to()).await).await.0, StatusCode::FORBIDDEN);
+        let (st, v) = json_of(app_event_move(State(s.clone()), Path(event.clone()), as_quinn.clone(), to()).await).await;
+        assert_eq!((st, v["result"].as_str(), v["list_has_old_date"].as_bool()), (StatusCode::OK, Some("recorded"), Some(false)), "{v}");
+        assert_eq!(v["starts_at"], serde_json::json!(state_of(&s).chapter.events[&event].starts_at));
+        assert_eq!(state_of(&s).chapter.events[&event].moves[0].via, AckVia::Session);
         assert_eq!(json_of(app_event_close(State(s.clone()), Path(event.clone()), as_quinn.clone()).await).await.1["result"], "recorded");
 
         // The same key, the same person: the first answer again, and nothing new recorded.

@@ -389,10 +389,46 @@ pub struct ChapterEvent {
     pub planned_at: DateTime<Utc>,
     pub index: u64,
     pub closed: Option<ClosedBy>,
+    /// Every change of date, oldest first. `starts_at` is already the last one's.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub moves: Vec<EventMove>,
     /// On the chapter's front door, with these public details.
     pub listing: Option<PublicPart>,
     /// Its published recap.
     pub recap: Option<PublicPart>,
+}
+
+impl ChapterEvent {
+    /// Whether the event was moved after entry `index`, even if it was moved back. An agreement to
+    /// send its date that was still waiting then has to be asked for again.
+    pub fn moved_since(&self, index: u64) -> bool {
+        self.moves.last().is_some_and(|m| m.index > index)
+    }
+
+    /// The date it had at entry `index`: what a message sent then said.
+    pub fn date_at(&self, index: u64) -> DateTime<Utc> {
+        self.moves.iter().find(|m| m.index > index).map_or(self.starts_at, |m| m.from)
+    }
+}
+
+/// One change of an event's date.
+#[derive(Clone, Debug, Serialize)]
+pub struct EventMove {
+    pub from: DateTime<Utc>,
+    pub to: DateTime<Utc>,
+    pub by: String,
+    pub via: AckVia,
+    pub at: DateTime<Utc>,
+    pub index: u64,
+}
+
+/// The date an open checklist item aims for once its event has moved, and how long its owner has
+/// before silence sends it to the backup.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemDate {
+    pub commitment_id: String,
+    pub target_at: DateTime<Utc>,
+    pub window_hours: u32,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -553,6 +589,14 @@ impl Chapter {
 
     pub fn inbox(&self) -> Option<&Committee> {
         self.live_committees().find(|c| c.inbox)
+    }
+
+    /// The date this broadcast gave its event is the event's date now, and nothing sent to the
+    /// list since gave another. A move that was undone before the list heard of it changes nothing.
+    pub fn date_stands(&self, e: &ChapterEvent, b: &Broadcast) -> bool {
+        self.broadcasts.values()
+            .filter(|x| x.event_id == e.event_id && x.kind != BroadcastKind::Recap && x.index >= b.index)
+            .all(|x| e.date_at(x.index) == e.starts_at)
     }
 
     /// A registered client that hasn't been revoked.
@@ -776,6 +820,13 @@ pub fn check(chapter: &Chapter, event: &HubEvent) -> Result<(), Refusal> {
         }
         HubEvent::ChapterBroadcastSent { broadcast_id, broadcast_kind: kind, event_id, content_sha256, by, .. } => {
             let e = chapter.events.get(event_id).ok_or_else(|| Refusal::Unknown(format!("no event {event_id}")))?;
+            // An announcement gives the date, which isn't among the listing's words. One that was
+            // waiting for a second lead when the event moved isn't what either of them agreed to.
+            let asked_at = second_hand_of(event).and_then(|(pid, _)| pid.as_ref())
+                .and_then(|pid| chapter.act_proposals.get(pid)).map(|p| p.index);
+            if *kind != BroadcastKind::Recap && asked_at.is_some_and(|i| e.moved_since(i)) {
+                return Err(Refusal::Conflict(format!("the date of {} has changed since this was asked; send it again", e.title)));
+            }
             let current = match kind {
                 BroadcastKind::Announcement | BroadcastKind::Correction => e.listing.as_ref(),
                 BroadcastKind::Recap => e.recap.as_ref(),
@@ -790,7 +841,8 @@ pub fn check(chapter: &Chapter, event: &HubEvent) -> Result<(), Refusal> {
                 if e.listing.is_none() || e.closed.is_some() {
                     return Err(Refusal::Conflict(format!("{} isn't on the front page", e.title)));
                 }
-                if sent.iter().any(|b| b.content_sha256 == *content_sha256) {
+                // The same words with a new date are new to the list.
+                if sent.iter().any(|b| b.content_sha256 == *content_sha256 && chapter.date_stands(e, b)) {
                     return Err(Refusal::Conflict(format!("those details for {} were already sent", e.title)));
                 }
                 return if current == Some(content_sha256.as_str()) { Ok(()) } else {
@@ -1176,6 +1228,32 @@ pub fn check(chapter: &Chapter, event: &HubEvent) -> Result<(), Refusal> {
             Some(e) if e.closed.is_some() => Err(Refusal::Conflict(format!("{} is already closed", e.title))),
             Some(_) => Ok(()),
         },
+        HubEvent::ChapterEventMoved { event_id, from, starts_at, items, by, .. } => {
+            let e = chapter.events.get(event_id).ok_or_else(|| Refusal::Unknown(format!("no event {event_id}")))?;
+            if by.is_empty() {
+                return Err(Refusal::Invalid("moving an event names who did it".into()));
+            }
+            if e.closed.is_some() {
+                return Err(Refusal::Conflict(format!("{} is over, so its date can't change", e.title)));
+            }
+            if *from != e.starts_at {
+                return Err(Refusal::Conflict(format!("{} has been moved since; look at its date again", e.title)));
+            }
+            if *starts_at == e.starts_at {
+                return Err(Refusal::Conflict(format!("{} is already at that time", e.title)));
+            }
+            let mut ids: Vec<&str> = items.iter().map(|i| i.commitment_id.as_str()).collect();
+            ids.sort();
+            ids.dedup();
+            if ids.len() != items.len() {
+                return Err(Refusal::Invalid("each checklist item is given one date".into()));
+            }
+            let max = crate::commitments::MAX_WINDOW_HOURS;
+            if items.iter().any(|i| i.window_hours == 0 || i.window_hours > max) {
+                return Err(Refusal::Invalid(format!("each silence window is 1 to {max} hours")));
+            }
+            Ok(())
+        }
         HubEvent::RequestReceived { request_id, committee_id, .. } => {
             if chapter.requests.contains_key(request_id) {
                 return Err(Refusal::Conflict(format!("request {request_id} already exists")));
@@ -1329,6 +1407,7 @@ pub fn fold(chapter: &mut Chapter, event: &HubEvent, ts: DateTime<Utc>, index: u
                 planned_at: ts,
                 index,
                 closed: None,
+                moves: Vec::new(),
                 listing: None,
                 recap: None,
             });
@@ -1336,6 +1415,12 @@ pub fn fold(chapter: &mut Chapter, event: &HubEvent, ts: DateTime<Utc>, index: u
         HubEvent::ChapterEventClosed { event_id, by, via, closed_at, .. } => {
             if let Some(e) = chapter.events.get_mut(event_id) {
                 e.closed = Some(ClosedBy { by: by.clone(), via: *via, at: *closed_at, index });
+            }
+        }
+        HubEvent::ChapterEventMoved { event_id, from, starts_at, by, via, .. } => {
+            if let Some(e) = chapter.events.get_mut(event_id) {
+                e.starts_at = *starts_at;
+                e.moves.push(EventMove { from: *from, to: *starts_at, by: by.clone(), via: *via, at: ts, index });
             }
         }
         HubEvent::RequestReceived { request_id, commitment_id, committee_id, channel, received_at } => {
@@ -1472,6 +1557,9 @@ pub fn rebind(chapter: &mut Chapter, party_id: &str, member: &str) {
         swap(&mut e.backup);
         if e.planned_by == party_id {
             e.planned_by = member.to_string();
+        }
+        for m in e.moves.iter_mut().filter(|m| m.by == party_id) {
+            m.by = member.to_string();
         }
         for part in [e.listing.as_mut(), e.recap.as_mut()].into_iter().flatten() {
             if part.by == party_id {
@@ -1963,6 +2051,34 @@ mod tests {
         // A broadcast can wait for a second hand.
         assert!(SECOND_HAND_ACTIONS.contains(&"chapter_broadcast_sent"));
         assert!(second_hand_of(&cast("b3", BroadcastKind::Recap)).is_some());
+    }
+
+    #[test]
+    fn an_event_moves_once_per_look_and_never_after_it_is_over() {
+        let mut c = with_committee();
+        let (t0, hour) = (Utc::now(), chrono::Duration::hours(1));
+        fold(&mut c, &HubEvent::ChapterEventPlanned { event_id: "e1".into(), title: "Demo night".into(), starts_at: t0,
+            committee_id: "k1".into(), owner: party("lead"), backup: party("mem"), planned_by: "lead".into(), via: AckVia::Link,
+            link_digest: None }, t0, 2);
+        let item = |id: &str, window_hours: u32| ItemDate { commitment_id: id.into(), target_at: t0, window_hours };
+        let moved = |from: DateTime<Utc>, to: DateTime<Utc>, items: Vec<ItemDate>| HubEvent::ChapterEventMoved { event_id: "e1".into(),
+            from, starts_at: to, items, by: "lead".into(), via: AckVia::Link, link_digest: None };
+        assert!(check(&c, &moved(t0, t0, vec![])).is_err(), "the same time is no move");
+        assert!(check(&c, &moved(t0 + hour, t0 + hour * 2, vec![])).is_err(), "not the date it has");
+        assert!(check(&c, &moved(t0, t0 + hour, vec![item("i", 5), item("i", 6)])).is_err(), "one date per item");
+        assert!(check(&c, &moved(t0, t0 + hour, vec![item("i", 0)])).is_err(), "a window is at least an hour");
+        let first = moved(t0, t0 + hour, vec![item("i", 5)]);
+        fold(&mut c, &first, t0, 5);
+        assert_eq!(c.events["e1"].starts_at, t0 + hour);
+        assert!(c.events["e1"].moved_since(4) && !c.events["e1"].moved_since(5));
+        assert_eq!((c.events["e1"].date_at(4), c.events["e1"].date_at(5)), (t0, t0 + hour));
+        assert!(check(&c, &first).is_err(), "the same entry again was written against the old date");
+        // Whoever moved it is known by one id once they join.
+        rebind(&mut c, "lead", "member");
+        assert_eq!(c.events["e1"].moves[0].by, "member");
+        fold(&mut c, &HubEvent::ChapterEventClosed { event_id: "e1".into(), by: "member".into(), via: AckVia::Link,
+            link_digest: None, closed_at: t0 }, t0, 6);
+        assert!(check(&c, &moved(t0 + hour, t0 + hour * 3, vec![])).is_err(), "over");
     }
 
 }

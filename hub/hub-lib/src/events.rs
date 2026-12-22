@@ -1237,6 +1237,22 @@ pub enum HubEvent {
         link_digest: Option<String>,
     },
 
+    /// The chapter layer: the event has a new date. It stays the same event. `from` is the date it
+    /// had, so an entry can't move an event its writer had out of date. `items` gives each open
+    /// checklist item its new date, worked out when the act was recorded, so a reader needs no
+    /// checklist to replay it. An item that isn't named keeps the date it had.
+    ChapterEventMoved {
+        event_id: String,
+        from: DateTime<Utc>,
+        starts_at: DateTime<Utc>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        items: Vec<crate::chapter::ItemDate>,
+        by: String,
+        via: crate::commitments::AckVia,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link_digest: Option<String>,
+    },
+
     /// The chapter layer: the event is over and its record is final. Open checklist items stay
     /// as they are; closing records nothing about them.
     ChapterEventClosed {
@@ -1852,6 +1868,7 @@ impl HubEvent {
         "committee_set",
         "chapter_event_planned",
         "chapter_event_closed",
+        "chapter_event_moved",
         "request_received",
         "request_passed",
         "committee_plan_set",
@@ -1994,6 +2011,7 @@ impl HubEvent {
             Self::CommitteeSet { .. } => "committee_set",
             Self::ChapterEventPlanned { .. } => "chapter_event_planned",
             Self::ChapterEventClosed { .. } => "chapter_event_closed",
+            Self::ChapterEventMoved { .. } => "chapter_event_moved",
             Self::RequestReceived { .. } => "request_received",
             Self::RequestPassed { .. } => "request_passed",
             Self::CommitteePlanSet { .. } => "committee_plan_set",
