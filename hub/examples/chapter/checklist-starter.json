@@ -1,6 +1,6 @@
 {
-  "about": "The starter event checklist from Alex Koch's plan (docs/event-checklist.md, #9): core items every event gets, and optional items added by what an event needs or its format. A chapter's leads set this as the chapter's own checklist on its records service (POST /app/v1/checklist) and can change it there. days_before counts from the event date; a negative number is after the event. team names a committee by part of its name; absent means the event's owner and backup. optional items are included only when an event asks for them.",
-  "source": "docs/event-checklist.md (Alex Koch, 2026-12-21), core list verbatim; add-on due dates chosen here, mark them up",
+  "about": "A starter event checklist, from a chapter volunteer's event-planning plan: core items every event gets, and optional items added by what an event needs or its format. A chapter's leads set this as the chapter's own checklist on its records service (POST /app/v1/checklist) and can change it there. days_before counts from the event date; a negative number is after the event. team names a committee by part of its name; absent means the event's owner and backup. optional items are included only when an event asks for them.",
+  "source": "a chapter volunteer's event checklist plan (2026-12-21), core list as written there; add-on due dates chosen here",
   "steps": [
     { "id": "leads", "label": "Name two event leads", "days_before": 56 },
     { "id": "date", "label": "Set date and time", "days_before": 49 },
