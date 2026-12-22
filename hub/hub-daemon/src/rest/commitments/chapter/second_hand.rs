@@ -358,6 +358,34 @@ pub(crate) struct WaitingView {
     pub mine: bool,
     pub can_confirm: bool,
     pub can_discard: bool,
+    /// For a waiting checklist: every step it would set, in order, exactly as stored. The summary
+    /// gives only a count, and two checklists with the same count can assign different jobs to
+    /// different teams on different days. The second lead must be able to read what they confirm.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checklist: Option<Vec<chx::ChecklistStep>>,
+}
+
+/// When a checklist step falls, in words.
+fn step_when(days_before: i64) -> String {
+    match days_before {
+        0 => "on the day".to_string(),
+        1 => "1 day before".to_string(),
+        -1 => "1 day after".to_string(),
+        d if d > 0 => format!("{d} days before"),
+        d => format!("{} days after", -d),
+    }
+}
+
+/// One checklist step as a line a lead reads: label, when, which team, optional.
+pub(crate) fn step_line(st: &chx::ChecklistStep) -> String {
+    let mut line = format!("{}, {}", st.label, step_when(st.days_before));
+    if let Some(team) = &st.team {
+        line.push_str(&format!(", team: {team}"));
+    }
+    if st.optional {
+        line.push_str(", optional");
+    }
+    line
 }
 
 fn act_summary(state: &HubState, book: &ContactBook, event: &HubEvent) -> String {
@@ -420,6 +448,10 @@ pub(crate) fn waiting_view(state: &HubState, book: &ContactBook, file: &WaitingF
             mine,
             can_confirm: holds && !mine,
             can_discard: true,
+            checklist: match &event {
+                HubEvent::ChapterChecklistSet { steps, .. } => Some(steps.clone()),
+                _ => None,
+            },
         })
     }).collect();
     out.sort_by_key(|w| w.waiting_since);
@@ -437,6 +469,13 @@ pub(crate) fn waiting_section(token: &str, items: &[WaitingView]) -> String {
         h.push_str(&format!("<li>{}<br><span class=\"muted\">{}, since {}</span><div class=\"chips\">",
             esc(&w.summary), if w.mine { "You asked".to_string() } else { format!("{} asked", esc(&first_name(&w.asked_by.name))) },
             esc(&local_day(w.waiting_since))));
+        if let Some(steps) = &w.checklist {
+            h.push_str("<ol class=\"steps\">");
+            for st in steps {
+                h.push_str(&format!("<li>{}</li>", esc(&step_line(st))));
+            }
+            h.push_str("</ol>");
+        }
         if w.can_confirm {
             h.push_str(&format!("<form method=\"post\" action=\"/h/{t}/waiting/{}/confirm\"><button>Confirm it</button></form>",
                 esc(&w.proposal_id)));

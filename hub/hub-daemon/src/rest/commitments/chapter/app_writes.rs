@@ -927,10 +927,39 @@ mod tests {
             Some(("Set the chapter's event checklist: 1 steps", true)));
         assert_eq!(json_of(app_proposal_act(State(s.clone()), Path((pid.clone(), "confirm".into())), bearer(&mint_home(&key, &quinn.party_id, Utc::now()))).await).await.0,
             StatusCode::FORBIDDEN, "a committee lead isn't a chapter lead");
+        // #1091: the second lead reads what they confirm. A rival proposal with the same count but
+        // a different job, day and team is a different item to the confirmer, on the page and in
+        // the API, and confirming one records exactly the steps it showed.
+        let rival = r#"{ "steps": [ { "id": "venue", "label": "Book the venue", "days_before": 21, "team": "partnership" } ] }"#.to_string();
+        let (st, v) = call(Method::POST, Some(&nat), Some(rival), None).await;
+        assert_eq!((st, v["result"].as_str()), (StatusCode::ACCEPTED, Some("waiting")), "{v}");
+        let rival_pid = v["proposal_id"].as_str().unwrap().to_string();
+        let waiting = waiting_view(&state_of(&s), &ContactBook::default(), &load_waiting(&s.paths.root).unwrap(), &yem.party_id, Utc::now());
+        let steps_of = |p: &str| waiting.iter().find(|w| w.proposal_id == p).and_then(|w| w.checklist.clone()).unwrap();
+        let summary_of = |p: &str| waiting.iter().find(|w| w.proposal_id == p).map(|w| w.summary.clone()).unwrap();
+        assert_eq!(summary_of(&pid), summary_of(&rival_pid), "the counts alone can't tell them apart");
+        assert_ne!(steps_of(&pid), steps_of(&rival_pid));
+        assert_eq!(steps_of(&rival_pid).iter().map(step_line).collect::<Vec<_>>(),
+            vec!["Book the venue, 21 days before, team: partnership".to_string()]);
+        assert_eq!(step_line(&hub_lib::chapter::ChecklistStep { id: "x".into(), label: "Cater".into(), days_before: -1, team: None, optional: true }),
+            "Cater, 1 day after, optional");
+        let page = waiting_section("tok", &waiting);
+        assert!(page.contains("<li>Name two event leads, 56 days before</li>"), "{page}");
+        assert!(page.contains("<li>Book the venue, 21 days before, team: partnership</li>"), "{page}");
+        let api = serde_json::to_value(&waiting).unwrap();
+        let rival_json = api.as_array().unwrap().iter().find(|w| w["proposal_id"] == rival_pid.as_str()).unwrap();
+        assert_eq!(rival_json["checklist"], serde_json::json!([{ "id": "venue", "label": "Book the venue",
+            "days_before": 21, "team": "partnership" }]));
+        let shown = steps_of(&rival_pid);
+        let (st, v) = json_of(app_proposal_act(State(s.clone()), Path((rival_pid, "confirm".into())), bearer(&mint_home(&key, &yem.party_id, Utc::now()))).await).await;
+        assert_eq!((st, v["result"].as_str()), (StatusCode::OK, Some("recorded")), "{v}");
+        assert_eq!(state_of(&s).chapter.checklist.as_ref().map(|c| c.steps.clone()), Some(shown), "what was shown is what was set");
+
         let (st, v) = json_of(app_proposal_act(State(s.clone()), Path((pid, "confirm".into())), bearer(&mint_home(&key, &yem.party_id, Utc::now()))).await).await;
         assert_eq!((st, v["result"].as_str()), (StatusCode::OK, Some("recorded")), "{v}");
         let state = state_of(&s);
         assert_eq!(state.chapter.checklist.as_ref().map(|c| c.steps.len()), Some(1));
+        assert_eq!(state.chapter.checklist.as_ref().map(|c| c.steps[0].id.as_str()), Some("leads"));
         *s.law.write().await = None;
     }
 
