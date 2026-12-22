@@ -44,6 +44,14 @@ The Web4 package family currently consists of:
 
 ### hub
 
+- **A moved event's jobs keep their own steps** (#1091 item 2). A checklist job now records the id of
+  the step it was opened for (`CommitmentOpened.step_id`, serialized only when set, so earlier entries
+  hash as before). Moving an event reads each step's current distance by that id, so a step whose label
+  ends another's ("Confirm" and "Venue: Confirm") no longer lands 19 days late, and renaming a step keeps
+  its jobs. A job opened before this has no id. A move matches its exact title, and if that is ambiguous,
+  it keeps the job's own distance from the event. Nothing to migrate. **A hub that has planned an event
+  with this binary can't go back to an older one**: the older one drops the field when it re-hashes the
+  entry.
 - **Chapter lead and Intake are roles** (`hub/docs/PRD_CHAPTER_ROLES_INTAKE_MEMBERSHIP.md`, slice S1). A
   hub with a committee flagged `inbox` gets both roles from it on the first sweep after upgrade, with the
   same people. After that, chapter leads are asked and accept (a second lead confirms when there is one),

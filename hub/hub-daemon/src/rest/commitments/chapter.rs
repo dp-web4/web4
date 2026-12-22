@@ -952,11 +952,9 @@ pub(crate) async fn move_event(
     if starts_at < now {
         return Err(ApiError::bad_request("that date has already passed"));
     }
-    // A step is known by its label at the end of the item's title: the chapter's steps now, then
-    // the built-in ones (an event planned before the chapter set its own).
-    let known: Vec<ch::ChecklistStep> = checklist_steps(&state).into_iter().chain(default_steps()).collect();
+    let tiers = [checklist_steps(&state), default_steps()];
     let items = items_of_event(&state, event_id).into_iter().filter(|c| c.is_open()).map(|c| {
-        let days = known.iter().find(|st| c.title.ends_with(&format!(": {}", st.label))).map(|st| st.days_before);
+        let days = step_days(c, &e.title, &tiers);
         let aim = match (days, target_of(c)) {
             (Some(days), _) => starts_at - chrono::Duration::days(days),
             (None, Some(had)) => had + (starts_at - e.starts_at),
@@ -969,6 +967,36 @@ pub(crate) async fn move_event(
         event_id: event_id.to_string(), from: e.starts_at, starts_at, items, by: me.to_string(), via, link_digest: digest,
     }).await?;
     Ok(Moved { index, starts_at, list_has_old_date: last_told_list(&state, event_id).is_some_and(|i| e.date_at(i) != starts_at) })
+}
+
+/// How many days before its event a job's step falls now, if that can be told; `None` keeps the
+/// job's own distance from the event (a move then shifts it by as much as the event moved).
+///
+/// `tiers` is the chapter's checklist, then the built-in one (an event planned before the chapter
+/// set its own). A job opened since #1091 names its step by id, and the step's current distance is
+/// read by that id, so renaming a step's label doesn't lose it. A job opened before then is known
+/// only by its title, "<event>: <label>":
+/// - a title that is exactly the event's title and a step's label is that step;
+/// - failing that, a label the title merely ends with is used only if every such label in the
+///   tier agrees on the distance. "Social: Venue: Confirm" ends with both "Confirm" and
+///   "Venue: Confirm", which used to be decided by the checklist's order, and could land the job
+///   19 days late (#1091). Where they disagree, the job keeps its own distance.
+///
+/// An id that names no step any more also keeps its own distance: the step it was opened for is
+/// gone, and a label match is not evidence of which step it was.
+fn step_days(c: &Commitment, event_title: &str, tiers: &[Vec<ch::ChecklistStep>]) -> Option<i64> {
+    if let Some(id) = &c.step_id {
+        return tiers.iter().find_map(|t| t.iter().find(|st| st.id == *id)).map(|st| st.days_before);
+    }
+    let agreed = |matches: Vec<i64>| -> Option<Option<i64>> {
+        let first = *matches.first()?;
+        Some(matches.iter().all(|d| *d == first).then_some(first))
+    };
+    let exact = |t: &Vec<ch::ChecklistStep>| agreed(t.iter()
+        .filter(|st| c.title == item_title(event_title, &st.label)).map(|st| st.days_before).collect());
+    let suffix = |t: &Vec<ch::ChecklistStep>| agreed(t.iter()
+        .filter(|st| c.title.ends_with(&format!(": {}", st.label))).map(|st| st.days_before).collect());
+    tiers.iter().find_map(exact).or_else(|| tiers.iter().find_map(suffix)).flatten()
 }
 
 /// Plan an event and open its checklist. `by` is the planner (a party, or the operator's id).
@@ -1039,6 +1067,7 @@ pub(crate) async fn plan_event(
             group: Some(ch::event_group(&event_id)),
             // The step's own date. The window above is capped, so for an event far off it ends first.
             target_at: Some(target),
+            step_id: Some(st.id.clone()),
         }).await?;
         opened.push(serde_json::json!({ "commitment_id": commitment_id, "title": label, "entry_index": index }));
     }
@@ -1141,6 +1170,7 @@ pub(crate) async fn add_todo(
         basis: if owner.party_id == by { Basis::TakenBySelf } else { Basis::NamedByOther },
         group: None,
         target_at: Some(by_when),
+        step_id: None,
     }).await?;
     Ok(serde_json::json!({ "opened": true, "commitment_id": commitment_id, "entry_index": index }))
 }
@@ -1416,6 +1446,7 @@ pub(crate) async fn pass_request(
         basis: Basis::NamedByOther,
         group: Some(ch::request_group(&r.request_id)),
         target_at: None,
+        step_id: None,
     }).await?;
     let index = chapter_witness(s, passed).await?;
     Ok(serde_json::json!({ "passed": true, "to": to.name, "commitment_id": new_id, "entry_index": index }))
@@ -1670,6 +1701,7 @@ pub(crate) async fn intake(s: &RestState, body: IntakeBody) -> Result<serde_json
             basis: Basis::NamedByOther,
             group: Some(group),
             target_at: None,
+            step_id: None,
         }).await?;
     }
     let index = chapter_witness(s, HubEvent::RequestReceived {
@@ -2785,6 +2817,104 @@ mod tests {
             let item = items_of_event(&state_of(&s), &id).into_iter().find(|c| c.title.ends_with(label)).unwrap().clone();
             assert_eq!((starts - target_of(&item).unwrap()).num_days(), days, "{label}");
         }
+    }
+
+    fn step(id: &str, label: &str, days_before: i64) -> StepBody {
+        StepBody { id: id.into(), label: label.into(), days_before, team: None, optional: false }
+    }
+
+    async fn move_to(s: &RestState, event_id: &str, days: i64, by: &PartyRef) {
+        let _serial = COMMITMENT_LOCK.lock().await;
+        move_event(s, event_id, &EventMoveBody { date: in_days(days), time: String::new() }, &by.party_id, AckVia::Link, None)
+            .await.expect("move");
+    }
+
+    /// Each open job of an event, by `key`, with how many days before the event it now aims.
+    fn offsets(s: &RestState, event_id: &str, key: impl Fn(&Commitment) -> String) -> Vec<(String, i64)> {
+        let st = state_of(s);
+        let starts = st.chapter.events[event_id].starts_at;
+        let mut v: Vec<(String, i64)> = items_of_event(&st, event_id).into_iter()
+            .map(|c| (key(c), (starts - target_of(c).unwrap()).num_days())).collect();
+        v.sort();
+        v
+    }
+
+    /// #1091 (NOVA): "Social: Venue: Confirm" ends with both "Confirm" and "Venue: Confirm". A move
+    /// took whichever the checklist listed first, so with "Confirm" first the venue job landed 2
+    /// days out instead of 21. A job now names its step by id: either order, and after the step's
+    /// label is renamed, a move applies the step's current distance.
+    #[tokio::test]
+    async fn a_move_finds_each_step_by_its_id_in_either_order_and_after_a_rename() {
+        for flip in [false, true] {
+            let (_dir, s) = fresh_rest_state(None).await;
+            let (cleo, al, sam, events) = chapter_with_a_lead(&s).await;
+            let ordered = |mut v: Vec<StepBody>| { if flip { v.reverse(); } ChecklistBody { steps: v } };
+            set_steps(&s, &cleo, ordered(vec![step("confirm", "Confirm", 2), step("venue", "Venue: Confirm", 21)]))
+                .await.expect("set");
+            let planned = plan_with(&s, &cleo, &events, &al, &sam, "Social", 60, None).await.expect("plan");
+            let id = planned["event_id"].as_str().unwrap().to_string();
+            let by_step = |c: &Commitment| c.step_id.clone().expect("a planned job names its step");
+            assert_eq!(offsets(&s, &id, by_step), vec![("confirm".into(), 2), ("venue".into(), 21)], "planned, flip={flip}");
+            move_to(&s, &id, 100, &cleo).await;
+            assert_eq!(offsets(&s, &id, by_step), vec![("confirm".into(), 2), ("venue".into(), 21)], "moved, flip={flip}");
+            // The venue step renamed and re-dated: its jobs keep their old titles, and still follow it.
+            set_steps(&s, &cleo, ordered(vec![step("confirm", "Confirm", 3), step("venue", "Venue booked", 25)]))
+                .await.expect("set again");
+            move_to(&s, &id, 90, &cleo).await;
+            assert_eq!(offsets(&s, &id, by_step), vec![("confirm".into(), 3), ("venue".into(), 25)], "renamed, flip={flip}");
+            assert!(items_of_event(&state_of(&s), &id).iter().any(|c| c.title == "Social: Venue: Confirm"));
+        }
+    }
+
+    /// #1091, a job opened before jobs named their step: its title is all a move has. A title that
+    /// is exactly the event's and a step's label is that step, whichever order the checklist lists
+    /// them in. One that only ends with labels that disagree, or with no label at all, keeps its
+    /// own distance from the event. Replayed from the ledger, which is what `state_of` reads.
+    #[tokio::test]
+    async fn a_legacy_job_is_found_by_its_exact_title_and_an_ambiguous_one_keeps_its_distance() {
+        for flip in [false, true] {
+            let (_dir, s) = fresh_rest_state(None).await;
+            let (cleo, al, sam, events) = chapter_with_a_lead(&s).await;
+            let mut steps = vec![step("confirm", "Confirm", 2), step("venue", "Venue: Confirm", 21)];
+            if flip { steps.reverse(); }
+            set_steps(&s, &cleo, ChecklistBody { steps }).await.expect("set");
+            let planned = plan_with(&s, &cleo, &events, &al, &sam, "Social", 60, Some(vec![])).await.expect("plan");
+            let id = planned["event_id"].as_str().unwrap().to_string();
+            let starts = state_of(&s).chapter.events[&id].starts_at;
+            let legacy = |title: &str, days: i64| HubEvent::CommitmentOpened {
+                commitment_id: Uuid::new_v4().to_string(), title: title.into(), owner: al.clone(), backup: sam.clone(),
+                leads_role: ch::committee_role(&events), ladder: vec![48, BACKUP_WINDOW_HOURS], due_at: None,
+                recorded_by: s.sovereign_lct_id, basis: Basis::NamedByOther, group: Some(ch::event_group(&id)),
+                target_at: Some(starts - chrono::Duration::days(days)), step_id: None,
+            };
+            {
+                let _serial = COMMITMENT_LOCK.lock().await;
+                for (title, days) in [("Social: Confirm", 2), ("Social: Venue: Confirm", 21),
+                    ("Social: Old: Venue: Confirm", 30), ("Social: Doors open", 9)] {
+                    let ev = legacy(title, days);
+                    // Ledger compatibility: a job with no step serializes as it always did.
+                    let text = serde_json::to_string(&ev).unwrap();
+                    assert!(!text.contains("step_id"), "{text}");
+                    assert!(matches!(serde_json::from_str::<HubEvent>(&text).unwrap(),
+                        HubEvent::CommitmentOpened { step_id: None, .. }));
+                    checked_witness(&s, ev).await.expect("legacy job");
+                }
+            }
+            move_to(&s, &id, 100, &cleo).await;
+            assert_eq!(offsets(&s, &id, |c| c.title.clone()), vec![
+                ("Social: Confirm".into(), 2),
+                ("Social: Doors open".into(), 9),         // no step has that label: its own distance
+                ("Social: Old: Venue: Confirm".into(), 30), // ends with both labels: its own distance
+                ("Social: Venue: Confirm".into(), 21),
+            ], "flip={flip}");
+        }
+        // And a job that names its step says so on the ledger.
+        let named = HubEvent::CommitmentOpened { commitment_id: "j".into(), title: "t".into(),
+            owner: PartyRef { party_id: "a".into(), kind: PartyKind::Contact },
+            backup: PartyRef { party_id: "b".into(), kind: PartyKind::Contact }, leads_role: "r".into(), ladder: vec![1],
+            due_at: None, recorded_by: Uuid::nil(), basis: Basis::NamedByOther, group: None, target_at: None,
+            step_id: Some("venue".into()) };
+        assert!(serde_json::to_string(&named).unwrap().contains("\"step_id\":\"venue\""));
     }
 
     #[test]

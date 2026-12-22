@@ -202,6 +202,7 @@ async fn open_commitment(s: &RestState, body: OpenBody) -> Result<serde_json::Va
         basis,
         group: None,
         target_at: None,
+        step_id: None,
     }).await?;
     Ok(serde_json::json!({ "opened": true, "commitment_id": commitment_id, "entry_index": entry_index }))
 }
