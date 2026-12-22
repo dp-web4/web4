@@ -125,6 +125,7 @@ Raise the first one before an in-person event where many people join from the ve
      - venue and sponsors, for Partnerships;
      - the marketing plan and Luma page, for Marketing;
      - speakers and the day-of.
+   - That is the hub's built-in checklist. The chapter leads own the chapter's checklist and can replace it with their own, with optional steps an event adds when it needs them (`POST /app/v1/checklist`, see [CLIENTS.md](CLIENTS.md#the-chapters-checklist)).
    - Each person gets one email listing their part.
 3. **"Nothing happens when nobody acts."** A step whose date passes with nobody on it goes to its backup, then to the committee leads. An unanswered email does the same after a day.
 4. **"Who do I ask?"** Every chapter page shows each committee, its leads, and who owns each open job.

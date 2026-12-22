@@ -260,6 +260,10 @@ fn holds_role_for(state: &HubState, event: &HubEvent, me: &str) -> Option<bool> 
     if let HubEvent::RoleOffered { role, .. } = event {
         return state.chapter.roles.contains_key(role).then(|| is_chapter_lead(state, me));
     }
+    // The chapter's checklist is the chapter leads'.
+    if let HubEvent::ChapterChecklistSet { .. } = event {
+        return Some(is_chapter_lead(state, me));
+    }
     let committee_id = match event {
         HubEvent::CommitteePlanSet { committee_id, .. } | HubEvent::CommitteeNeedPosted { committee_id, .. } => committee_id.clone(),
         HubEvent::CommitteeNeedClosed { need_id, .. } => state.chapter.needs.get(need_id)?.committee_id.clone(),
@@ -372,6 +376,11 @@ fn act_summary(state: &HubState, book: &ContactBook, event: &HubEvent) -> String
         }
         HubEvent::CommitteePlanSet { committee_id, period, goal, .. } =>
             format!("Set {}'s goal for {period}: {goal}", committee_name(state, committee_id)),
+        HubEvent::ChapterChecklistSet { steps, .. } => {
+            let optional = steps.iter().filter(|st| st.optional).count();
+            format!("Set the chapter's event checklist: {} steps{}", steps.len(),
+                if optional > 0 { format!(", {optional} of them optional") } else { String::new() })
+        }
         HubEvent::CommitteeNeedPosted { committee_id, text, public, .. } =>
             format!("{} asks for: {text}{}", committee_name(state, committee_id), if *public { " (shown publicly)" } else { "" }),
         HubEvent::CommitteeNeedClosed { need_id, outcome, .. } => {

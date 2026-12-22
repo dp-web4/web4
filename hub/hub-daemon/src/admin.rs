@@ -1581,6 +1581,10 @@ fn event_summary(event: &HubEvent) -> String {
             html_escape(event_id), from.format("%Y-%m-%d %H:%M UTC"), starts_at.format("%Y-%m-%d %H:%M UTC"),
             html_escape(by), items.len(), via,
         ),
+        HubEvent::ChapterChecklistSet { steps, by, via, .. } => format!(
+            "☑ chapter checklist set by <code>{}</code>: {} step(s), {} optional <span class=\"muted\">(via {:?})</span>",
+            html_escape(by), steps.len(), steps.iter().filter(|st| st.optional).count(), via,
+        ),
         HubEvent::ChapterEventClosed { event_id, by, via, .. } => format!(
             "🏁 event <code>{}</code> closed by <code>{}</code> <span class=\"muted\">(via {:?})</span>",
             html_escape(event_id), html_escape(by), via,
