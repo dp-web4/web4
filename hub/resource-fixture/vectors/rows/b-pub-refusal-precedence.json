@@ -1,0 +1,96 @@
+[
+  {
+    "id": "B-pub-01-domain-before-economics",
+    "rows": ["§5 L112", "§3 L60 multi-cause precedence", "pub 1b P10"],
+    "fixture": "grant40",
+    "doc": "Two causes at once: the petition proof is signed for the wrong domain AND the amount exceeds the grant. Authentication and domain checks run before any private resource state is exposed (§3 L60), so the only code is the domain one, and the refusal carries no grant quantities.",
+    "steps": [
+      {"op": {"kind": "charge"},
+       "expect": {"outcome": "accepted", "event": "CapacityCharged", "state": {"charged_total": 100, "pool_free": 60, "grant_free": 40, "held": 0}}},
+      {"op": {"kind": "reserve", "request_id": "req-41-xdom", "executor": "A", "amount": 41, "window": [0, 41],
+              "proof": {"signer": "syn:key/executor", "domain": "web4/resource/v0/synthetic/backing"}},
+       "doc": "Cross-purpose: a backing-domain signature offered as a petition, over the grant.",
+       "expect": {"outcome": "refused", "code": "DOMAIN_OR_NAMESPACE_MISMATCH", "retry_class": "change_request",
+                  "state": {"$absent": true}, "view": {"$absent": true}}},
+      {"op": {"kind": "reserve", "request_id": "req-41-live", "executor": "A", "amount": 41, "window": [0, 41],
+              "proof": {"signer": "syn:key/executor", "domain": "web4/resource/v0/live/petition"}},
+       "doc": "Synthetic key claiming the live domain tag, over the grant.",
+       "expect": {"outcome": "refused", "code": "DOMAIN_OR_NAMESPACE_MISMATCH", "retry_class": "change_request",
+                  "state": {"$absent": true}, "view": {"$absent": true}}},
+      {"op": {"kind": "reserve", "request_id": "req-41", "executor": "A", "amount": 41, "window": [0, 41]},
+       "doc": "Same request, correctly signed: now the economic cause is the one reported.",
+       "expect": {"outcome": "refused", "code": "GRANT_INSUFFICIENT", "retry_class": "needs_authority_or_party_act"}},
+      {"op": {"kind": "reserve", "request_id": "req-40", "executor": "A", "amount": 40, "window": [0, 40]},
+       "doc": "Nothing was consumed by the three refusals.",
+       "expect": {"outcome": "accepted", "event": "ResourceReserved", "state": {"grant_free": 0, "held": 40, "pool_free": 60}}}
+    ]
+  },
+  {
+    "id": "B-pub-02-consent-before-calendar",
+    "rows": ["§5 L112", "§5 L113", "§3 L60 multi-cause precedence", "pub 1b P11"],
+    "fixture": "sample",
+    "doc": "Consent withdrawn AND the window overlaps a live hold. Authority/consent is checked before calendar bounds (§3 L60), so the code is NOT_OPTED_IN, not CALENDAR_OVERLAP. Distinct from A38, which withdraws consent and then asks for a free window.",
+    "steps": [
+      {"op": {"kind": "charge"}, "expect": {"outcome": "accepted", "event": "CapacityCharged"}},
+      {"op": {"kind": "reserve", "request_id": "req-A", "executor": "A", "amount": 50, "window": [0, 50]},
+       "expect": {"outcome": "accepted", "event": "ResourceReserved", "state": {"grant_free": 50, "held": 50}}},
+      {"op": {"kind": "reserve", "request_id": "req-B1", "executor": "B", "amount": 25, "window": [20, 45]},
+       "doc": "Control: with consent in place the overlap is what refuses.",
+       "expect": {"outcome": "refused", "code": "CALENDAR_OVERLAP", "retry_class": "change_request"}},
+      {"op": {"kind": "withdraw_consent", "by": "syn:lct/beneficiary-1"},
+       "expect": {"outcome": "ok", "state": {"held": 50, "grant_free": 50}}},
+      {"op": {"kind": "reserve", "request_id": "req-B2", "executor": "B", "amount": 25, "window": [20, 45]},
+       "expect": {"outcome": "refused", "code": "NOT_OPTED_IN", "retry_class": "needs_authority_or_party_act"}},
+      {"op": {"kind": "reserve", "request_id": "req-B3", "executor": "B", "amount": 60, "window": [50, 100]},
+       "doc": "Withdrawn consent AND over the grant's free 50: consent still wins over the economic bound.",
+       "expect": {"outcome": "refused", "code": "NOT_OPTED_IN", "retry_class": "needs_authority_or_party_act"}}
+    ]
+  },
+  {
+    "id": "B-pub-03-law-change-before-reserve",
+    "rows": ["§5 L112 changed law AUTHORITY_OR_LAW_CHANGED", "§3 L60 multi-cause precedence", "pub 1b P7"],
+    "fixture": "sample",
+    "doc": "The law digest changes after the grant was charged and before any reservation. A37 pins the recheck at claim; this pins it at reserve, and pins that authority wins over a calendar cause. Open point: assumes the grant is bound to the law it was issued under (syn:law/1).",
+    "steps": [
+      {"op": {"kind": "charge"}, "expect": {"outcome": "accepted", "event": "CapacityCharged"}},
+      {"op": {"kind": "reserve", "request_id": "req-A", "executor": "A", "amount": 50, "window": [0, 50]},
+       "expect": {"outcome": "accepted", "event": "ResourceReserved"}},
+      {"op": {"kind": "set_law", "digest": "syn:law/2"}, "expect": {"outcome": "ok"}},
+      {"op": {"kind": "reserve", "request_id": "req-B", "executor": "B", "amount": 10, "window": [60, 70]},
+       "doc": "Free window, valid proof: the only cause is the law change.",
+       "expect": {"outcome": "refused", "code": "AUTHORITY_OR_LAW_CHANGED", "retry_class": "needs_authority_or_party_act",
+                  "state": {"grant_free": 50, "held": 50}}},
+      {"op": {"kind": "reserve", "request_id": "req-C", "executor": "B", "amount": 25, "window": [20, 45]},
+       "doc": "Law changed AND overlaps req-A: authority before calendar.",
+       "expect": {"outcome": "refused", "code": "AUTHORITY_OR_LAW_CHANGED", "retry_class": "needs_authority_or_party_act"}}
+    ]
+  },
+  {
+    "id": "B-pub-04-refusal-redelivery-and-redaction",
+    "rows": ["§5 L112", "§3 L60 idempotent redelivery", "pub 1b P12", "pub 1b E3"],
+    "fixture": "grant40",
+    "doc": "Redelivering the same refused request ID gives back the same signed refusal: no second refusal record, no event, no movement. An unrelated reader of a GRANT_INSUFFICIENT refusal (the code whose explanation most invites a quantity) learns nothing. A42 covers redaction on CALENDAR_OVERLAP.",
+    "steps": [
+      {"op": {"kind": "charge"}, "expect": {"outcome": "accepted", "event": "CapacityCharged", "state": {"grant_free": 40}}},
+      {"op": {"kind": "reserve", "request_id": "req-41", "executor": "A", "amount": 41, "window": [0, 41]},
+       "expect": {"outcome": "refused", "code": "GRANT_INSUFFICIENT", "retry_class": "needs_authority_or_party_act"}},
+      {"op": {"kind": "read_refusal", "request_id": "req-41", "reader": "syn:lct/beneficiary-1"},
+       "expect": {"outcome": "ok", "refusal": {"code": "GRANT_INSUFFICIENT", "request_id": "req-41",
+                  "petition_digest": {"$present": true}, "observed_head": {"$present": true}, "signature": {"$present": true}}}},
+      {"op": {"kind": "advance_clock", "to": 5}, "expect": {"outcome": "ok"}},
+      {"op": {"kind": "reserve", "request_id": "req-41", "executor": "A", "amount": 41, "window": [0, 41]},
+       "doc": "Identical redelivery after time has moved.",
+       "expect": {"outcome": {"$in": ["refused", "duplicate"]}, "event": {"$absent": true}}},
+      {"op": {"kind": "read_refusal", "request_id": "req-41", "reader": "syn:lct/beneficiary-1"},
+       "doc": "Still the original refusal: same signature, same observed head and time.",
+       "expect": {"outcome": "ok", "refusal": {"code": "GRANT_INSUFFICIENT", "observed_time": 0,
+                  "signature": {"$eq_step": [2, "refusal.signature"]},
+                  "observed_head": {"$eq_step": [2, "refusal.observed_head"]}}}},
+      {"op": {"kind": "read_refusal", "request_id": "req-41", "reader": "syn:lct/unrelated"},
+       "expect": {"outcome": "refused", "code": "ACTION_DENIED",
+                  "refusal": {"$absent": true}, "view": {"$absent": true}, "state": {"$absent": true}}},
+      {"op": {"kind": "reserve", "request_id": "req-40", "executor": "A", "amount": 40, "window": [5, 45]},
+       "expect": {"outcome": "accepted", "event": "ResourceReserved", "state": {"grant_free": 0, "held": 40}}}
+    ]
+  }
+]
