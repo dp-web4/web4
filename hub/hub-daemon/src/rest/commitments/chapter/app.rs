@@ -955,6 +955,14 @@ pub(crate) async fn app_people(State(s): State<RestState>, headers: axum::http::
     Ok(app_json(&people_view(&state, &book)))
 }
 
+/// `GET /app/v1/checklist`: the chapter's event checklist, for a chapter person. `custom` says
+/// whether the chapter's leads set it or it is the hub's built-in one.
+pub(crate) async fn app_checklist(State(s): State<RestState>, headers: axum::http::HeaderMap) -> Result<axum::response::Response, ApiError> {
+    let (state, _book, viewer) = asking(&s, &headers).await?;
+    signed_in(&viewer)?;
+    Ok(app_json(&serde_json::json!({ "steps": checklist_steps(&state), "custom": state.chapter.checklist.is_some() })))
+}
+
 /// `GET /app/v1/openapi.json`: the contract, for a generator or an agent to read.
 pub(crate) async fn app_openapi() -> axum::response::Response {
     use axum::response::IntoResponse;
@@ -963,7 +971,7 @@ pub(crate) async fn app_openapi() -> axum::response::Response {
 
 /// The routes of the contract, as OpenAPI names them. The router and the description are both
 /// checked against this list (see the tests), so a route can't ship undescribed.
-pub(crate) const APP_ROUTES: [(&str, &str, &str); 11] = [
+pub(crate) const APP_ROUTES: [(&str, &str, &str); 12] = [
     ("/app/v1/openapi.json", "Contract", "This description."),
     ("/app/v1/chapter", "Chapter", "The public chapter: front page content, events, committees."),
     ("/app/v1/me", "Me", "Who the hub takes the caller to be, their roles, and what needs them."),
@@ -975,6 +983,7 @@ pub(crate) const APP_ROUTES: [(&str, &str, &str); 11] = [
     ("/app/v1/people", "People", "The roster. Chapter people only."),
     ("/app/v1/proposals", "Proposals", "What is waiting for a second person: what the caller asked for, and what they can confirm."),
     ("/app/v1/prefs", "Prefs", "How, and about what, the chapter reaches the caller."),
+    ("/app/v1/checklist", "Checklist", "The chapter's event checklist: the one its leads set, or the built-in one. Chapter people only."),
 ];
 
 fn openapi() -> serde_json::Value {
@@ -998,6 +1007,7 @@ fn openapi() -> serde_json::Value {
         ("/app/v1/people", list("PersonRow")),
         ("/app/v1/proposals", list("Waiting")),
         ("/app/v1/prefs", r("Prefs")),
+        ("/app/v1/checklist", r("Checklist")),
     ].into_iter().collect();
     let refusal = |what: &str| json!({ "description": what,
         "content": { "application/json": { "schema": r("Refusal") } } });
@@ -1257,8 +1267,8 @@ mod tests {
         // Today nothing is late: every item is on track, in the checklist's own date order.
         let now = Utc::now();
         let v = event_view(&state, &book, &event_id, &viewer, now).expect("view");
-        assert_eq!(v.counts.total, CHECKLIST.len());
-        assert_eq!((v.counts.late, v.counts.on_track, v.counts.done), (0, CHECKLIST.len(), 0));
+        assert_eq!(v.counts.total, DEFAULT_CHECKLIST.len());
+        assert_eq!((v.counts.late, v.counts.on_track, v.counts.done), (0, DEFAULT_CHECKLIST.len(), 0));
         assert!(v.items.iter().all(|i| i.state == ItemState::OnTrack && !i.late));
         assert!(v.items.windows(2).all(|w| w[0].target_at <= w[1].target_at), "open items are in date order");
         assert!(v.can_close, "the owner may close");
@@ -1315,9 +1325,9 @@ mod tests {
         assert_eq!(ok.headers().get(axum::http::header::CACHE_CONTROL).unwrap(), "no-store");
         let v = body_json(ok).await;
         assert_eq!(v["title"], "December social");
-        assert_eq!(v["items"].as_array().unwrap().len(), CHECKLIST.len());
+        assert_eq!(v["items"].as_array().unwrap().len(), DEFAULT_CHECKLIST.len());
         assert_eq!(v["items"][0]["state"], "on_track");
-        assert_eq!(v["counts"]["total"], CHECKLIST.len());
+        assert_eq!(v["counts"]["total"], DEFAULT_CHECKLIST.len());
         // No protocol word is a field name or a value anywhere in the answer.
         let text = v.to_string().to_lowercase();
         for word in ["ledger", "lct", "commitment", "party_id", "sovereign", "law"] {
@@ -1421,7 +1431,7 @@ mod tests {
         assert!(pub_committees[0].get("people").is_none());
         let tech = &my_committees[2];
         assert_eq!(tech["people"]["leads"][0]["name"], "Eve Events");
-        assert_eq!(tech["people"]["open_jobs"], CHECKLIST.len());
+        assert_eq!(tech["people"]["open_jobs"], DEFAULT_CHECKLIST.len());
 
         // Everything a visitor can read, in one string: no person's name and no address.
         let chapter = get_json(app_chapter(State(s.clone()), none()).await).await;
@@ -1477,7 +1487,7 @@ mod tests {
         // The person's side of the same calls.
         let events = get_json(app_events(State(s.clone()), me.clone()).await).await;
         assert_eq!(events[0]["event_id"], event_id.as_str());
-        assert_eq!(events[0]["counts"]["total"], CHECKLIST.len());
+        assert_eq!(events[0]["counts"]["total"], DEFAULT_CHECKLIST.len());
         let people = get_json(app_people(State(s.clone()), me.clone()).await).await;
         assert_eq!(people.as_array().unwrap().len(), 6);
         assert!(!people.to_string().contains("example.org"), "names only: no address in the roster");
@@ -1503,13 +1513,13 @@ mod tests {
         assert_eq!(al_view.member_of.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Technical Events"]);
         // Nothing asks for Al yet (every date is weeks out); the checklist sits under "mine".
         assert!(al_view.needs_me.is_empty());
-        assert_eq!(al_view.mine.len(), CHECKLIST.len());
+        assert_eq!(al_view.mine.len(), DEFAULT_CHECKLIST.len());
         assert!(al_view.mine.iter().all(|j| j.kind == JobKind::EventItem && j.event.as_ref().is_some_and(|e| e.id == event_id)));
         // Read three days before the first date, that item needs him, and is no longer under "mine".
         let first = al_view.mine.iter().filter_map(|j| j.item.target_at).min().unwrap();
         let soon = me_view(&state, &book, &Viewer::Person { party_id: al.party_id.clone() }, first - chrono::Duration::days(2));
         assert!(!soon.needs_me.is_empty());
-        assert_eq!(soon.needs_me.len() + soon.mine.len(), CHECKLIST.len());
+        assert_eq!(soon.needs_me.len() + soon.mine.len(), DEFAULT_CHECKLIST.len());
 
         let nat_view = me_view(&state, &book, &Viewer::Person { party_id: nat.party_id.clone() }, now);
         assert!(nat_view.chapter_lead);
@@ -1518,18 +1528,18 @@ mod tests {
 
         // Jobs: everything open; narrowed to mine; narrowed by event and by dates.
         let all = jobs_view(&state, &book, &nat.party_id, &JobsQuery::default(), now);
-        assert_eq!(all.len(), CHECKLIST.len());
+        assert_eq!(all.len(), DEFAULT_CHECKLIST.len());
         assert!(all.iter().all(|j| !j.item.mine));
         let q = |f: fn(&mut JobsQuery)| { let mut q = JobsQuery::default(); f(&mut q); q };
         assert!(jobs_view(&state, &book, &nat.party_id, &q(|q| q.mine = Some("1".into())), now).is_empty());
-        assert_eq!(jobs_view(&state, &book, &al.party_id, &q(|q| q.mine = Some("1".into())), now).len(), CHECKLIST.len());
+        assert_eq!(jobs_view(&state, &book, &al.party_id, &q(|q| q.mine = Some("1".into())), now).len(), DEFAULT_CHECKLIST.len());
         let by_event = JobsQuery { event: Some(event_id.clone()), ..Default::default() };
-        assert_eq!(jobs_view(&state, &book, &nat.party_id, &by_event, now).len(), CHECKLIST.len());
+        assert_eq!(jobs_view(&state, &book, &nat.party_id, &by_event, now).len(), DEFAULT_CHECKLIST.len());
         let other_event = JobsQuery { event: Some("another".into()), ..Default::default() };
         assert!(jobs_view(&state, &book, &nat.party_id, &other_event, now).is_empty());
         let window = JobsQuery { to: Some(first + chrono::Duration::hours(1)), ..Default::default() };
         let early = jobs_view(&state, &book, &nat.party_id, &window, now);
-        assert!(!early.is_empty() && early.len() < CHECKLIST.len());
+        assert!(!early.is_empty() && early.len() < DEFAULT_CHECKLIST.len());
         assert!(early.iter().all(|j| j.item.target_at.unwrap() <= first + chrono::Duration::hours(1)));
         // A timeline needs each job's people, date and state: all present.
         let v = serde_json::to_value(&all[0]).unwrap();

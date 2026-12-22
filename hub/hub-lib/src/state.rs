@@ -1672,6 +1672,7 @@ impl HubState {
             HubEvent::CommitteeSet { .. }
             | HubEvent::ChapterEventPlanned { .. }
             | HubEvent::ChapterEventClosed { .. }
+            | HubEvent::ChapterChecklistSet { .. }
             | HubEvent::RequestReceived { .. }
             | HubEvent::RequestPassed { .. }
             | HubEvent::CommitteePlanSet { .. }

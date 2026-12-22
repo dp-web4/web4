@@ -3558,6 +3558,7 @@ mod tests {
             "/a/:token/page",
             // The client contract's writes (PRD_CHAPTER_LEADS_ASKS §4.6): JSON bodies, driven
             // end-to-end by the tests in rest/commitments/chapter/app_writes.rs.
+            "/app/v1/checklist",
             "/app/v1/committees/:id/milestones",
             "/app/v1/committees/:id/needs",
             "/app/v1/committees/:id/plan",

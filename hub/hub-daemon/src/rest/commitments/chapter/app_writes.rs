@@ -259,8 +259,8 @@ pub(crate) async fn app_job_act(
     }).await
 }
 
-/// `POST /app/v1/events`: plan an event (a lead of its committee). The standard checklist
-/// becomes its items.
+/// `POST /app/v1/events`: plan an event (a lead of its committee). The chapter's checklist
+/// becomes its items: those named in `items`, else every step that isn't optional.
 pub(crate) async fn app_event_plan(
     State(s): State<RestState>, headers: axum::http::HeaderMap, Json(body): Json<PlanBody>,
 ) -> axum::response::Response {
@@ -515,11 +515,25 @@ pub(crate) async fn app_prefs_set(
     }).await
 }
 
+/// `POST /app/v1/checklist`: set the chapter's own event checklist, whole. A chapter lead; the
+/// chapter's law may send it to a second lead.
+pub(crate) async fn app_checklist_set(
+    State(s): State<RestState>, headers: axum::http::HeaderMap, Json(body): Json<ChecklistBody>,
+) -> axum::response::Response {
+    write(s, headers, true, |s, a| async move {
+        let n = body.steps.len();
+        let out = set_checklist(&s, body, &a.me, a.ev, None).await?;
+        Ok(outcome_json(&out, serde_json::json!({ "steps": n })))
+    }).await
+}
+
 /// The contract's writes, as OpenAPI names them: path, operation id, what it does, and the
 /// schema of its body (empty: no body).
-pub(crate) const APP_WRITES: [(&str, &str, &str, &str); 17] = [
+pub(crate) const APP_WRITES: [(&str, &str, &str, &str); 18] = [
     ("/app/v1/jobs/{job_id}/{act}", "JobAnswer", "Say where a job stands: ack, update, done, stuck, handoff or take.", ""),
     ("/app/v1/events", "PlanEvent", "Plan an event. A lead of its committee.", "PlanEventBody"),
+    ("/app/v1/checklist", "SetChecklist", "Set the chapter's own event checklist, whole. A chapter lead; the chapter's rules \
+        may send it to a second lead. Events planned after it use it; events already planned keep their items.", "ChecklistBody"),
     ("/app/v1/events/{event_id}/close", "CloseEvent", "Close an event. Its owner, its backup, or a committee lead.", ""),
     ("/app/v1/events/{event_id}/move", "MoveEvent", "Give an event another date. Its open checklist items get new dates with it, \
         and the people on them are emailed. Its owner, its backup, or a committee lead. Nothing is sent to the chapter's list.",
@@ -556,6 +570,7 @@ pub(crate) fn write_schemas() -> serde_json::Value {
             "can_step_up": { "type": "boolean", "description": "With waiting: the person could do it alone on stronger evidence." },
             "error": { "type": "string", "description": "Why, in plain words. With refused." },
             "job_id": s(), "event_id": s(), "need_id": s(), "period": s(),
+            "steps": { "type": "integer", "description": "With SetChecklist: how many steps it has." },
             "starts_at": { "type": "string", "format": "date-time", "description": "With MoveEvent: when the event now starts." },
             "list_has_old_date": { "type": "boolean", "description": "With MoveEvent: the chapter's list was told the old date. \
                 It hears the new one only if a lead sends a correction (Broadcast)." },
@@ -570,7 +585,25 @@ pub(crate) fn write_schemas() -> serde_json::Value {
             "title": s(), "date": { "type": "string", "format": "date", "description": "In the chapter's own time." },
             "time": { "type": "string", "description": "HH:MM. Left out: 18:00." },
             "committee_id": s(), "owner": { "type": "string", "description": "A person's id." }, "backup": s(),
-            "items": { "type": "array", "items": s(), "description": "Checklist ids to include. Left out: all." },
+            "items": { "type": "array", "items": s(), "description": "Step ids from the chapter's checklist to include, \
+                optional steps too. Left out: every step that isn't optional. An id the checklist doesn't have is refused (400)." },
+        } },
+        "ChecklistStep": { "type": "object", "required": ["id", "label", "days_before"], "additionalProperties": false, "properties": {
+            "id": { "type": "string", "pattern": "^[a-z0-9-]{1,32}$", "description": "Unique in the checklist." },
+            "label": { "type": "string", "minLength": 1, "maxLength": 40, "description": "One line. Ends each item's title." },
+            "days_before": { "type": "integer", "minimum": -60, "maximum": 365,
+                "description": "Days before the event it is due. Negative: days after." },
+            "team": { "type": "string", "maxLength": 40, "description": "Part of the name of the committee that owns the step \
+                (\"marketing\"). Left out, or no such committee with two people: the event's owner and backup." },
+            "optional": { "type": "boolean", "description": "Included only when an event asks for it by id. Left out: false." },
+        } },
+        "ChecklistBody": { "type": "object", "required": ["steps"], "properties": {
+            "steps": { "type": "array", "minItems": 1, "maxItems": 40, "items": { "$ref": "#/components/schemas/ChecklistStep" },
+                "description": "The whole checklist, in order. At least one step isn't optional. Other top-level fields are ignored." },
+        } },
+        "Checklist": { "type": "object", "required": ["steps", "custom"], "properties": {
+            "steps": { "type": "array", "items": { "$ref": "#/components/schemas/ChecklistStep" } },
+            "custom": { "type": "boolean", "description": "The chapter's leads set it. false: the hub's built-in checklist." },
         } },
         "GoalBody": { "type": "object", "required": ["goal"], "properties": {
             "goal": { "type": "string", "maxLength": 280 },
@@ -820,6 +853,85 @@ mod tests {
             Json(GoalBody { goal: "Three venues signed".into(), period: None })).await).await;
         assert_eq!(v["result"], "recorded");
         assert_eq!(state_of(&s).chapter.plan(&partners, &current_period(Utc::now())).unwrap().via, AckVia::Link);
+    }
+
+    /// The chapter's checklist through the real router: any chapter person reads it, a chapter
+    /// lead sets it with the starter file as it is, and under a law that asks for two leads it
+    /// waits for the second.
+    #[tokio::test]
+    async fn the_checklist_is_read_by_the_chapter_and_set_by_its_leads() {
+        use axum::http::{header, Method, Request};
+        use tower::ServiceExt;
+        let (_dir, s) = fresh_rest_state(None).await;
+        let (nat, yem, quinn) = (contact(&s, "Natalie Lead").await, contact(&s, "Yemaya Co").await, contact(&s, "Quinn Q").await);
+        committee(&s, "Chapter leads", vec![nat.clone(), yem.clone()], vec![], true).await;
+        committee(&s, "Partnerships", vec![yem.clone()], vec![quinn.clone()], false).await;
+        let key = link_key_or_create(&s.paths.root).unwrap();
+        let app = crate::rest::router(s.clone());
+        let call = |method: Method, who: Option<&PartyRef>, body: Option<String>, idem: Option<&str>| {
+            let mut req = Request::builder().method(method).uri("/app/v1/checklist");
+            if let Some(p) = who {
+                req = req.header(header::AUTHORIZATION, format!("Bearer {}", mint_home(&key, &p.party_id, Utc::now())));
+            }
+            if let Some(k) = idem {
+                req = req.header("idempotency-key", k);
+            }
+            let req = match body {
+                Some(b) => req.header(header::CONTENT_TYPE, "application/json").body(axum::body::Body::from(b)),
+                None => req.body(axum::body::Body::empty()),
+            }.unwrap();
+            let app = app.clone();
+            async move {
+                let r = app.oneshot(req).await.unwrap();
+                let st = r.status();
+                let bytes = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+                (st, serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null))
+            }
+        };
+        // A visitor isn't told; a chapter person sees the built-in one.
+        assert_eq!(call(Method::GET, None, None, None).await.0, StatusCode::UNAUTHORIZED);
+        let (st, v) = call(Method::GET, Some(&quinn), None, None).await;
+        assert_eq!((st, v["custom"].as_bool(), v["steps"].as_array().map(Vec::len)), (StatusCode::OK, Some(false), Some(5)), "{v}");
+        assert_eq!(v["steps"][1], serde_json::json!({ "id": "venue", "label": "Venue and sponsors confirmed",
+            "days_before": 21, "team": "partnership" }));
+
+        // The starter file, as it is, from a chapter lead; not from someone who isn't one.
+        let starter = include_str!("../../../../../examples/chapter/checklist-starter.json").to_string();
+        let (st, v) = call(Method::POST, Some(&quinn), Some(starter.clone()), None).await;
+        assert_eq!((st, v["result"].as_str()), (StatusCode::FORBIDDEN, Some("refused")), "{v}");
+        let (st, first) = call(Method::POST, Some(&nat), Some(starter.clone()), Some("checklist-1")).await;
+        assert_eq!((st, first["result"].as_str(), first["steps"].as_u64()), (StatusCode::OK, Some("recorded"), Some(34)), "{first}");
+        let (_, again) = call(Method::POST, Some(&nat), Some(starter.clone()), Some("checklist-1")).await;
+        assert_eq!(again, first, "a repeat under the same key records nothing new");
+        let sets = || s.ledger.try_lock().unwrap().entries().iter().filter(|e| e.event.kind() == "chapter_checklist_set").count();
+        assert_eq!(sets(), 1);
+        let (_, v) = call(Method::GET, Some(&quinn), None, None).await;
+        assert_eq!((v["custom"].as_bool(), v["steps"].as_array().map(Vec::len)), (Some(true), Some(34)));
+        assert_eq!(v["steps"][17], serde_json::json!({ "id": "venue-access", "label": "Confirm access time and door entry",
+            "days_before": 7, "optional": true }));
+
+        // A step with a field the hub doesn't know is refused, not read as something else.
+        let typo = r#"{ "steps": [ { "id": "a", "label": "A", "days_before": 1, "optinal": true } ] }"#.to_string();
+        assert!(call(Method::POST, Some(&nat), Some(typo), None).await.0.is_client_error());
+
+        // The chapter's law decides: under one that asks for a second lead, it waits.
+        *s.law.write().await = Some(serde_yaml::from_str(
+            "version: \"1.0.0\"\nnorms:\n  - id: TWO-LEADS-FOR-THE-CHECKLIST\n    selector: r6.request.action\n    operator: \"==\"\n    value: chapter_checklist_set\n    decision: escalate\n    priority: 50\n").unwrap());
+        let short = r#"{ "steps": [ { "id": "leads", "label": "Name two event leads", "days_before": 56 } ] }"#.to_string();
+        let (st, v) = call(Method::POST, Some(&nat), Some(short), None).await;
+        assert_eq!((st, v["result"].as_str()), (StatusCode::ACCEPTED, Some("waiting")), "{v}");
+        assert_eq!(checklist_steps(&state_of(&s)).len(), 34, "nothing changes while it waits");
+        let pid = v["proposal_id"].as_str().unwrap().to_string();
+        let waiting = waiting_view(&state_of(&s), &ContactBook::default(), &load_waiting(&s.paths.root).unwrap(), &yem.party_id, Utc::now());
+        assert_eq!(waiting.iter().find(|w| w.proposal_id == pid).map(|w| (w.summary.as_str(), w.can_confirm)),
+            Some(("Set the chapter's event checklist: 1 steps", true)));
+        assert_eq!(json_of(app_proposal_act(State(s.clone()), Path((pid.clone(), "confirm".into())), bearer(&mint_home(&key, &quinn.party_id, Utc::now()))).await).await.0,
+            StatusCode::FORBIDDEN, "a committee lead isn't a chapter lead");
+        let (st, v) = json_of(app_proposal_act(State(s.clone()), Path((pid, "confirm".into())), bearer(&mint_home(&key, &yem.party_id, Utc::now()))).await).await;
+        assert_eq!((st, v["result"].as_str()), (StatusCode::OK, Some("recorded")), "{v}");
+        let state = state_of(&s);
+        assert_eq!(state.chapter.checklist.as_ref().map(|c| c.steps.len()), Some(1));
+        *s.law.write().await = None;
     }
 
     /// Through the real router: a key is held to the route and body it was first used with, and
