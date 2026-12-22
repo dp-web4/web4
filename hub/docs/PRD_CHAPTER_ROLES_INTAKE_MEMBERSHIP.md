@@ -373,7 +373,7 @@ lists live in one place, under the Intake holder.
 | Rule id | Test | Outcome |
 |---|---|---|
 | `block_list` | the sender, or their domain, is on Intake's block list | Filtered |
-| `allow_list` | the sender, or their domain, is on Intake's allow list | **passes all of L1 below** |
+| `allow_list` | the sender, or their domain, is on Intake's allow list | **passes every rule below except `dmarc_fail` and `dmarc_fail_unknown`**, including `auth_fail`; a failed sender check (`dmarc_fail_soft`, `auth_fail`, `auth_fail_soft`) still labels it "failed the sender check" |
 | `dmarc_fail` | trusted A-R says `dmarc=fail` **and** the policy fact is `quarantine` or `reject` | Filtered |
 | `dmarc_fail_unknown` | trusted A-R says `dmarc=fail`, the policy fact is `unknown`, **and** the sender is on the allow list | Filtered, labelled "looks forged" |
 | `dmarc_fail_soft` | trusted A-R says `dmarc=fail` with policy fact `none`, or `unknown` for a sender not on the allow list | not filtered; the request is labelled "failed the sender check" |

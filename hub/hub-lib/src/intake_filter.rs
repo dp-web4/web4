@@ -288,17 +288,21 @@ pub fn classify(address: &str, facts: &MailFacts, lists: &Lists, sent_today: usi
             DmarcPolicy::Unknown | DmarcPolicy::None => failed_check = true,
         }
     }
-    if allowed {
-        return Pass { failed_check };
-    }
     let no_dmarc = auth.dmarc.is_none() || is(&auth.dmarc, "none");
-    if is(&auth.spf, "fail") && is(&auth.dkim, "fail") && no_dmarc {
-        return Filtered(FilterRule::AuthFail);
-    }
     // A forger usually doesn't sign at all, so `dkim=fail` alone misses them. Plain forwarding
     // breaks SPF too, so this isn't filtered: the person answering is told instead.
+    // Checked before the allow list, which lets mail in but never hides a failed check.
     if is(&auth.spf, "fail") && !is(&auth.dkim, "pass") && no_dmarc {
+        // Both outright failing filters a stranger's mail. An allowed sender's is let in and
+        // marked: a list or forwarder that rewrites the body breaks both checks honestly, and the
+        // domain publishes no DMARC asking for enforcement.
+        if is(&auth.dkim, "fail") && !allowed {
+            return Filtered(FilterRule::AuthFail);
+        }
         failed_check = true;
+    }
+    if allowed {
+        return Pass { failed_check };
     }
     if facts.auto_reply {
         return Filtered(FilterRule::AutoReply);
@@ -470,6 +474,18 @@ mod tests {
         assert_eq!(classify(a, &f(auth("fail", "", ""), None), &none, 0), marked, "unsigned forgery: marked, not filtered");
         assert_eq!(classify(a, &f(auth("fail", "none", ""), None), &none, 0), marked);
         assert_eq!(classify(a, &f(auth("fail", "none", "pass"), None), &none, 0), pass, "DMARC passed, so SPF is moot");
+
+        // The allow list lets these in, and never erases the failed check (NOVA, PR 1068).
+        let friend = lists(&[a], &[]);
+        for (spf, dkim, dmarc) in [("fail", "", ""), ("fail", "none", ""), ("fail", "none", "none"), ("fail", "fail", ""), ("fail", "fail", "none")] {
+            let facts = f(auth(spf, dkim, dmarc), None);
+            assert_eq!(classify(a, &facts, &friend, 0), marked, "allowed {spf}/{dkim}/{dmarc}: in, and marked");
+            assert_eq!(classify(a, &facts, &friend, 99), marked, "allowed {spf}/{dkim}/{dmarc}: past the rate rule, still marked");
+            let stranger = if dkim == "fail" { out(R::AuthFail) } else { marked };
+            assert_eq!(classify(a, &facts, &none, 0), stranger, "unlisted {spf}/{dkim}/{dmarc}");
+        }
+        assert_eq!(classify(a, &f(auth("fail", "pass", ""), None), &friend, 0), pass, "DKIM passed: nothing to mark");
+        assert_eq!(classify(a, &f(auth("fail", "none", "pass"), None), &friend, 0), pass);
 
         let auto = MailFacts { auto_reply: true, ..Default::default() };
         let bulk = MailFacts { bulk: true, ..Default::default() };

@@ -63,8 +63,9 @@ struct Config {
     /// recorded beside it, in the same name with the extension `.quarantine.jsonl`.
     state_file: PathBuf,
     /// Addresses whose mail is never a request: the hub's own sender, at least. A hub that
-    /// filters takes these into its block list once, and reads them again only while that list is
-    /// empty. Deprecated: whoever answers the chapter's email keeps the list on their own page.
+    /// filters takes these into its block list once and does not read them again, even if the
+    /// chapter later empties that list. Deprecated: whoever answers the chapter's email keeps the
+    /// list on their own page.
     #[serde(default)]
     ignore_from: Vec<String>,
     /// The name the mailbox's provider signs `Authentication-Results` with: `mx.google.com` for
