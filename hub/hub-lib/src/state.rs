@@ -1686,6 +1686,9 @@ impl HubState {
             | HubEvent::RoleOfferConfirmed { .. }
             | HubEvent::RoleOfferAnswered { .. }
             | HubEvent::ChapterRoleNoticeGiven { .. }
+            | HubEvent::IntakeFiltered { .. }
+            | HubEvent::IntakeReleased { .. }
+            | HubEvent::IntakeListChanged { .. }
             | HubEvent::ClientRegistered { .. }
             | HubEvent::ClientRevoked { .. }
             | HubEvent::ClientKeySet { .. }

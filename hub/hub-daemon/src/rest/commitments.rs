@@ -1398,6 +1398,7 @@ pub(crate) async fn sweep_once(s: &RestState, now: DateTime<Utc>) -> Result<Swee
     };
     let _serial = COMMITMENT_LOCK.lock().await;
     let settled = settle(s, now).await?;
+    erase_old_filtered(s, now)?;
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
     let mut report = SweepReport { roles_handed_back: settled.handed_back, offers_lapsed: settled.lapsed, ..Default::default() };
 

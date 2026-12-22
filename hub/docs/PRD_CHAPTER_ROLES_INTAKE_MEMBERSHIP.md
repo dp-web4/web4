@@ -373,11 +373,12 @@ lists live in one place, under the Intake holder.
 | Rule id | Test | Outcome |
 |---|---|---|
 | `block_list` | the sender, or their domain, is on Intake's block list | Filtered |
-| `allow_list` | the sender, or their domain, is on Intake's allow list | **passes all of L1 below** |
+| `allow_list` | the sender, or their domain, is on Intake's allow list | **passes every rule below except `dmarc_fail` and `dmarc_fail_unknown`**, including `auth_fail`; a failed sender check (`dmarc_fail_soft`, `auth_fail`, `auth_fail_soft`) still labels it "failed the sender check" |
 | `dmarc_fail` | trusted A-R says `dmarc=fail` **and** the policy fact is `quarantine` or `reject` | Filtered |
 | `dmarc_fail_unknown` | trusted A-R says `dmarc=fail`, the policy fact is `unknown`, **and** the sender is on the allow list | Filtered, labelled "looks forged" |
 | `dmarc_fail_soft` | trusted A-R says `dmarc=fail` with policy fact `none`, or `unknown` for a sender not on the allow list | not filtered; the request is labelled "failed the sender check" |
 | `auth_fail` | trusted A-R says SPF *and* DKIM both fail, and DMARC is absent | Filtered |
+| `auth_fail_soft` | trusted A-R says SPF fails, DKIM does not pass (absent or `none`), and DMARC is absent | not filtered; the request is labelled "failed the sender check" |
 | `auto_reply` | `Auto-Submitted` is not `no`, or `Precedence: auto_reply` (today's rule) | Filtered (bucket: auto) |
 | `bulk` | `List-Unsubscribe`, `List-Id`, or `Precedence: bulk|list` | Filtered (bucket: bulk) |
 | `rate` | more than N messages from this sender in 24 h (default N = 10) | Filtered past the Nth |
@@ -393,7 +394,8 @@ lists live in one place, under the Intake holder.
   forger targets) and soft for everyone else, so an outage of DNS can't turn the allow list into
   a forgery bypass and can't drop strangers' mail either.
 - **`ignore_from` moves into the block list.** In the migration slice, the operator's config list
-  is imported once, then the config key is read only if the hub list is empty, and it's
+  is imported once, then the config key is no longer read at all (not even while the hub list
+  is empty, or removing the one imported address would silently re-block it), and it's
   deprecated after that.
 - **The allow list beats the bulk and rate rules but not an enforced DMARC fail.** A forged
   message from an allow-listed address at a `quarantine`/`reject` domain still goes to Filtered,
@@ -666,6 +668,27 @@ reuses it for Relations, so S1 should key the standing-lead rule to the role kin
   once it is finished or someone joins. This matters only where no committee answers the chapter's email: that
   committee already has to keep two people. Someone who only stops holding Intake is still in the chapter, so
   with nobody else to take over they stay the backup.
+
+**As built in S2 (2026-12-15).** Where the code had to choose:
+
+- **The chapter's own mailing list (`own_lists`).** §4 filters on `List-Id` and `Precedence: list`. If the
+  chapter's address is itself a Google Group, every email carries both, strangers' first questions
+  included. The operator names the group, and its headers then say nothing.
+- **An address speaks before its domain.** With `example.org` blocked, "Not spam" on one person there has
+  to let their next email through, so an exact address on either list is read before the domain.
+- **Parent domains are found by walking up the name,** not from the public suffix list, which the hub
+  doesn't carry. The walk stops at two labels and asks at most five names.
+- **No record found after a DMARC fail reads as `unknown`, not `none`:** our provider had a policy to fail.
+- **`auth_fail` needs an outright `fail` from both checks.** `softfail` is not a fail, and `dmarc=none`
+  counts as absent. A forger usually doesn't sign at all, so unsigned mail with an outright SPF `fail`
+  is marked (`auth_fail_soft`) rather than filtered: plain forwarding breaks SPF honestly.
+- **The trusted header is only as good as the provider.** A provider that neither stamps every message nor
+  strips a forged copy of its own id would let a forged verdict through. Gmail does both.
+- **The rate counts by the hub's clock,** since `Date:` is the sender's to write.
+- **Digests on the record are keyed** with the hub's link key. A plain hash of an email address can be guessed.
+- **While nobody holds Intake, the chapter leads see the Filtered page,** as they cover its email.
+- **`ignore_from` is imported when the carrier first meets a hub that filters.** The carrier asks the hub
+  first, so a new carrier with an old hub still skips auto-replies itself.
 
 ## 10. Questions for dp: Q1–Q5 ruled 2026-12-09, Q6–Q8 ruled 2026-12-15
 
