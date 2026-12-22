@@ -1191,6 +1191,8 @@ fn openapi() -> serde_json::Value {
                     "asked_by": r("Person"), "waiting_since": t(), "expires_at": t(),
                     "mine": { "type": "boolean", "description": "The caller asked for it." },
                     "can_confirm": b(), "can_discard": b(),
+                    "checklist": { "type": "array", "items": r("ChecklistStep"),
+                        "description": "For a waiting checklist: every step it would set, in order, exactly as it would be recorded." },
                 })),
                 "PersonRow": obj(&["id", "name", "committees"], json!({
                     "id": s(), "name": s(),
