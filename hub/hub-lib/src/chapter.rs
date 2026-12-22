@@ -458,6 +458,7 @@ pub fn check_checklist(steps: &[ChecklistStep]) -> Result<(), Refusal> {
         return Err(Refusal::Invalid(format!("a checklist has 1 to {MAX_CHECKLIST_STEPS} steps")));
     }
     let mut seen = std::collections::BTreeSet::new();
+    let mut labels = std::collections::BTreeSet::new();
     for st in steps {
         if !valid_step_id(&st.id) {
             return Err(Refusal::Invalid(format!(
@@ -469,6 +470,11 @@ pub fn check_checklist(steps: &[ChecklistStep]) -> Result<(), Refusal> {
         plain(&st.label, MAX_STEP_LABEL_LEN, &format!("the label of step {}", st.id))?;
         if st.label.trim() != st.label {
             return Err(Refusal::Invalid(format!("the label of step {} has spaces at its ends", st.id)));
+        }
+        // The label is how a move finds the step again (the item title ends with it), so two steps
+        // with one label would both be re-aimed by the first one's days_before.
+        if !labels.insert(st.label.to_lowercase()) {
+            return Err(Refusal::Invalid(format!("the label of step {} is used by another step", st.id)));
         }
         if !STEP_DAYS_BEFORE.contains(&st.days_before) {
             return Err(Refusal::Invalid(format!("step {}: days_before is {} to {}", st.id,
@@ -2190,12 +2196,14 @@ mod tests {
         let refused = |steps: Vec<ChecklistStep>| check(&c, &checklist_set(steps)).unwrap_err().to_string();
         assert!(refused(vec![]).contains("1 to 40 steps"));
         assert!(refused((0..41).map(|i| step(&format!("s{i}"), "Step", 1, false)).collect()).contains("1 to 40 steps"));
-        assert!(check(&c, &checklist_set((0..40).map(|i| step(&format!("s{i}"), "Step", 1, false)).collect())).is_ok());
+        assert!(check(&c, &checklist_set((0..40).map(|i| step(&format!("s{i}"), &format!("Step {i}"), 1, false)).collect())).is_ok());
         for bad in ["", "Leads", "lead_s", "lead s", "é", &"a".repeat(33)] {
             assert!(refused(vec![step(bad, "Step", 1, false)]).contains("must be 1 to 32"), "{bad:?}");
         }
         assert!(check(&c, &checklist_set(vec![step(&"a".repeat(32), "Step", 1, false)])).is_ok());
         assert!(refused(vec![step("a", "A", 1, false), step("a", "B", 2, false)]).contains("used twice"));
+        assert!(refused(vec![step("a", "Book room", 1, false), step("b", "book Room", 2, false)])
+            .contains("used by another step"), "labels are unique, ignoring case");
         assert!(refused(vec![step("a", "", 1, false)]).contains("is empty"));
         assert!(refused(vec![step("a", "   ", 1, false)]).contains("is empty"));
         assert!(refused(vec![step("a", &"x".repeat(41), 1, false)]).contains("at most 40"));

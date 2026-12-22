@@ -123,7 +123,7 @@ A checklist has 1 to 40 steps, at least one of them not optional. A step with a 
 
 **Optional steps.** `POST /app/v1/events` with no `items` opens every step that isn't optional. With `items`, it opens exactly the steps named, optional ones included; an id the checklist doesn't have is refused (400) and nothing is planned. The lead's "Plan an event" form shows every step, the usual ones ticked.
 
-Setting a new checklist changes no event already planned: their jobs stay as they are, and moving one still finds each step's distance from the event.
+Setting a new checklist changes no event already planned: their jobs stay as they are. Moving an event later re-aims each job by the step's distance in the checklist as it is *then*, so if you change a step's days, a move of an event planned earlier uses the new number. Labels must be unique (ignoring case), because a move finds each job's step by its label.
 
 **Before the first deploy of this on an existing hub:** once a `chapter_checklist_set` entry is on the record, an older hub binary can't open it. Going back means restoring the backup taken before, not swapping the binary.
 
