@@ -298,13 +298,33 @@ pub(crate) fn in_flight(b: &Broadcast, e: &ChapterEvent, now: DateTime<Utc>) -> 
         && (b.kind == BroadcastKind::Recap || e.starts_at > now)
 }
 
+/// The last entry that told the chapter's list when an event is: its announcement or a correction.
+pub(crate) fn last_told_list(state: &HubState, event_id: &str) -> Option<u64> {
+    state.chapter.broadcasts.values().filter(|b| b.event_id == event_id && b.kind != BroadcastKind::Recap).map(|b| b.index).max()
+}
+
+/// The chapter's list was told a date this event no longer has.
+pub(crate) fn list_has_old_date(state: &HubState, e: &ChapterEvent) -> bool {
+    last_told_list(state, &e.event_id).is_some_and(|i| e.date_at(i) != e.starts_at)
+}
+
+/// The event still says what this broadcast was agreed to say: the same words and, for a message
+/// that gives the date, the same date. The date isn't among the words its digest names.
+fn says_the_same(state: &HubState, b: &Broadcast, e: &ChapterEvent) -> bool {
+    let shown = match b.kind {
+        BroadcastKind::Announcement | BroadcastKind::Correction => e.listing.as_ref(),
+        BroadcastKind::Recap => e.recap.as_ref(),
+    }.map(|p| p.sha256.as_str());
+    shown == Some(b.content_sha256.as_str()) && (b.kind == BroadcastKind::Recap || state.chapter.date_stands(e, b))
+}
+
 /// The broadcast mails the carrier should send now: for each broadcast of the last few days,
 /// one message to each person who (still) asked for that kind. A person who left or changed
 /// their mind since is not written to.
 ///
 /// **Only the words that were sent.** A broadcast names its listing or recap by digest. If the
-/// event shows different words now (re-listed, the recap replaced, taken down), nothing more
-/// is delivered for it: nobody agreed to mail the new words. An announcement also stops once
+/// event shows different words now (re-listed, the recap replaced, taken down), or has a new
+/// date, nothing more is delivered for it: nobody agreed to mail the new words. An announcement also stops once
 /// the event has started.
 pub(crate) fn broadcast_notices(
     s: &RestState, state: &HubState, book: &ContactBook, base: Option<&str>, key: Option<&[u8; 32]>, now: DateTime<Utc>,
@@ -318,11 +338,7 @@ pub(crate) fn broadcast_notices(
     let mut out = Vec::new();
     for b in recent {
         let Some(e) = state.chapter.events.get(&b.event_id) else { continue };
-        let shown = match b.kind {
-            BroadcastKind::Announcement | BroadcastKind::Correction => e.listing.as_ref(),
-            BroadcastKind::Recap => e.recap.as_ref(),
-        }.map(|p| p.sha256.as_str());
-        if shown != Some(b.content_sha256.as_str()) || !in_flight(b, e, now) {
+        if !says_the_same(state, b, e) || !in_flight(b, e, now) {
             continue;
         }
         let (subject, text) = match b.kind {
@@ -453,18 +469,16 @@ pub(crate) fn event_controls(state: &HubState, book: &ContactBook, file: &FrontF
             // otherwise a lead who fixes a typo never learns the mail stopped. Only while it would
             // otherwise still be going out: a recap fixed after the window, or a listing edited
             // after the start, stopped nothing, and "put the details back" would change nothing.
-            let shown = match kind {
-                BroadcastKind::Announcement | BroadcastKind::Correction => e.listing.as_ref(),
-                BroadcastKind::Recap => e.recap.as_ref(),
-            }.map(|p| p.sha256.as_str());
-            let stopped = state.chapter.broadcasts.values()
-                .any(|b| b.event_id == e.event_id && b.kind == kind && in_flight(b, e, now)
-                    && shown != Some(b.content_sha256.as_str()));
+            // A new date is different: the people who already have the old one need telling,
+            // however long ago it was sent.
+            let old_date = kind == BroadcastKind::Announcement && list_has_old_date(state, e);
+            let stopped = old_date || state.chapter.broadcasts.values()
+                .any(|b| b.event_id == e.event_id && b.kind == kind && in_flight(b, e, now) && !says_the_same(state, b, e));
             if stopped {
                 // For an announcement there is a way to send the new words: a correction, unless
                 // these very details were already sent as one.
                 let corrected = kind == BroadcastKind::Announcement && state.chapter.broadcasts.values()
-                    .any(|b| b.event_id == e.event_id && b.kind == BroadcastKind::Correction && shown == Some(b.content_sha256.as_str()));
+                    .any(|b| b.event_id == e.event_id && b.kind == BroadcastKind::Correction && says_the_same(state, b, e));
                 if corrected {
                     return "<p class=\"ok\">The announcement and the new details were sent to the chapter's list.</p>".to_string();
                 }
@@ -478,6 +492,11 @@ pub(crate) fn event_controls(state: &HubState, book: &ContactBook, file: &FrontF
                     "<p class=\"muted\">Nobody is mailed the new ones: tell people another way, or put the details back as \
                      they were and it carries on.</p>".to_string()
                 };
+                if old_date {
+                    return format!("<p class=\"ok\">The {what} was sent to the chapter's list.</p>\
+                        <p class=\"muted\">The date has changed since. People who already got it have the old date, and \
+                        nobody else is being mailed it.</p>{again}");
+                }
                 return format!("<p class=\"ok\">The {what} was sent to the chapter's list.</p>\
                     <p class=\"muted\">It stopped going out when the details changed. People who already got it have the \
                     earlier words.</p>{again}");
@@ -564,6 +583,21 @@ where
         }
         Err(e) => link_page_response(e.status, "Not saved", &format!("<h1>Not saved: {}</h1>{back}", esc(&e.message))),
     }
+}
+
+/// `POST /h/:token/e/:event_id/move`
+pub(crate) async fn home_event_move(
+    State(s): State<RestState>, Path((token, event_id)): Path<(String, String)>, axum::extract::Form(form): Form,
+) -> axum::response::Response {
+    event_form(s, token, event_id, |s, me, id, digest| async move {
+        let f = |k: &str| form.get(k).cloned().unwrap_or_default();
+        let m = move_event(&s, &id, &EventMoveBody { date: f("date"), time: f("time") }, &me, AckVia::Link, Some(digest)).await?;
+        Ok(format!("Moved to {}. Everyone with a part in it gets an email.{}", local_time(m.starts_at), if m.list_has_old_date {
+            " The chapter's list still has the old date: a lead can send the new one from the event's page."
+        } else {
+            ""
+        }))
+    }).await
 }
 
 /// `POST /h/:token/e/:event_id/list`
@@ -870,6 +904,125 @@ mod tests {
         later.starts_at = b.at + chrono::Duration::days(30);
         assert!(in_flight(&b, &later, b.at + chrono::Duration::days(BROADCAST_WINDOW_DAYS) - chrono::Duration::minutes(1)));
         assert!(!in_flight(&b, &later, b.at + chrono::Duration::days(BROADCAST_WINDOW_DAYS) + chrono::Duration::minutes(1)));
+    }
+
+    /// The date isn't among a listing's words, so nothing about the words says it changed.
+    #[tokio::test]
+    async fn no_announcement_gives_a_date_nobody_agreed_to_send() {
+        let (_dir, s) = fresh_rest_state(None).await;
+        let (nat, yem, pat, quinn) = (contact(&s, "Natalie Lead").await, contact(&s, "Yemaya Co").await,
+            contact(&s, "Pat Partner").await, contact(&s, "Quinn Q").await);
+        committee(&s, "Chapter leads", vec![nat.clone(), yem.clone()], vec![], true).await;
+        let events = committee(&s, "Events", vec![pat.clone()], vec![quinn.clone()], false).await;
+        let key = link_key_or_create(&s.paths.root).unwrap();
+        let now = Utc::now();
+        let _serial = COMMITMENT_LOCK.lock().await;
+        let ask = JoinBody { name: "Bo Builder".into(), address: "bo.moved@front.example".into(), announcements: true,
+            recaps: false, committees: vec![] };
+        let req = request_join(&state_of(&s), &ask, "src-moved", now).expect("taken");
+        confirm_join(&s, &req, now).await.unwrap();
+        let day = |n: i64| (now + chrono::Duration::days(n)).with_timezone(&chapter_offset()).format("%Y-%m-%d").to_string();
+        let planned = plan_event(&s, PlanBody { title: "Winter demo night".into(), date: day(40), time: "18:00".into(),
+            committee_id: events.clone(), owner: quinn.party_id.clone(), backup: pat.party_id.clone(), items: None },
+            &pat.party_id, AckVia::Link, None, false).await.expect("plan");
+        let id = planned["event_id"].as_str().unwrap().to_string();
+        list_event(&s, &id, &details(), &quinn.party_id, AckVia::Link, None).await.expect("list");
+        let book = load_book(&s).unwrap();
+        let mails = || broadcast_notices(&s, &state_of(&s), &book, Some("https://hub.example"), Some(&key), Utc::now());
+        let controls = |when: DateTime<Utc>| event_controls(&state_of(&s), &book, &load_front(&s.paths.root).unwrap(),
+            &load_prefs(&s.paths.root).unwrap(), "tok", &id, &pat.party_id, when);
+        let to = |n: i64| EventMoveBody { date: day(n), time: String::new() };
+
+        // Waiting for a second lead when the event moves: they would be confirming another date.
+        let (_, out) = send_broadcast(&s, &id, BroadcastKind::Announcement, &pat.party_id, AckVia::Link, None).await.expect("waits");
+        let ActOutcome::Waiting { proposal_id, .. } = out else { panic!("must wait: {out:?}") };
+        assert!(!move_event(&s, &id, &to(47), &quinn.party_id, AckVia::Link, None).await.expect("move").list_has_old_date);
+        let refused = confirm_act(&s, &proposal_id, &nat.party_id, AckVia::Link).await.unwrap_err();
+        assert!(refused.status == StatusCode::CONFLICT && refused.message.contains("date"), "{}", refused.message);
+        assert!(mails().is_empty());
+
+        // Asked again it goes out. Moving the event stops the rest of it, though the words are the same.
+        send_broadcast(&s, &id, BroadcastKind::Announcement, &pat.party_id, AckVia::MemberAct, None).await.expect("sent");
+        assert_eq!(mails().len(), 1);
+        assert_eq!(send_broadcast(&s, &id, BroadcastKind::Correction, &pat.party_id, AckVia::MemberAct, None).await.unwrap_err().status,
+            StatusCode::CONFLICT, "nothing has changed yet");
+        assert!(move_event(&s, &id, &to(54), &quinn.party_id, AckVia::Link, None).await.expect("move").list_has_old_date);
+        assert!(mails().is_empty(), "nothing goes to the list by itself");
+        // The committee's lead is told, and offered the correction, however long ago the announcement went.
+        let notices = due_notices(&s, &state_of(&s), &book, &NoticeFile::default(), None, None, Utc::now());
+        let told = |p: &PartyRef| notices.iter().find(|n| n["notice_id"].as_str().unwrap().starts_with("moved:")
+            && n["party_id"] == p.party_id.as_str()).map(|n| n["body"].as_str().unwrap().to_string());
+        assert!(told(&pat).expect("the lead hears").contains("told the old date"));
+        for when in [Utc::now(), now + chrono::Duration::days(BROADCAST_WINDOW_DAYS + 1)] {
+            let c = controls(when);
+            assert!(c.contains("The date has changed since") && c.contains("value=\"correction\""), "{c}");
+        }
+
+        // The correction carries the new date, once.
+        send_broadcast(&s, &id, BroadcastKind::Correction, &pat.party_id, AckVia::MemberAct, None).await.expect("corrected");
+        let sent = mails();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].3.contains(&local_time(state_of(&s).chapter.events[&id].starts_at)), "{}", sent[0].3);
+        assert!(controls(Utc::now()).contains("the new details were sent"));
+        assert_eq!(send_broadcast(&s, &id, BroadcastKind::Correction, &pat.party_id, AckVia::MemberAct, None).await.unwrap_err().status,
+            StatusCode::CONFLICT);
+        // Moved back to the date first announced: the list has the one in between, so it is corrected again.
+        assert!(move_event(&s, &id, &to(47), &quinn.party_id, AckVia::Link, None).await.expect("move").list_has_old_date);
+        assert!(mails().is_empty());
+        send_broadcast(&s, &id, BroadcastKind::Correction, &pat.party_id, AckVia::MemberAct, None).await.expect("corrected again");
+        assert_eq!(mails().len(), 1);
+    }
+
+    /// Moved by mistake and moved back, with nothing sent in between: the list has the right date.
+    #[tokio::test]
+    async fn undoing_a_move_leaves_the_list_alone() {
+        let (_dir, s) = fresh_rest_state(None).await;
+        let (nat, yem, pat, quinn) = (contact(&s, "Natalie Lead").await, contact(&s, "Yemaya Co").await,
+            contact(&s, "Pat Partner").await, contact(&s, "Quinn Q").await);
+        committee(&s, "Chapter leads", vec![nat.clone(), yem.clone()], vec![], true).await;
+        let events = committee(&s, "Events", vec![pat.clone()], vec![quinn.clone()], false).await;
+        let key = link_key_or_create(&s.paths.root).unwrap();
+        let now = Utc::now();
+        let _serial = COMMITMENT_LOCK.lock().await;
+        let ask = JoinBody { name: "Bo Builder".into(), address: "bo.undone@front.example".into(), announcements: true,
+            recaps: false, committees: vec![] };
+        let req = request_join(&state_of(&s), &ask, "src-undone", now).expect("taken");
+        confirm_join(&s, &req, now).await.unwrap();
+        let day = |n: i64| (now + chrono::Duration::days(n)).with_timezone(&chapter_offset()).format("%Y-%m-%d").to_string();
+        let planned = plan_event(&s, PlanBody { title: "Winter demo night".into(), date: day(40), time: "18:00".into(),
+            committee_id: events.clone(), owner: quinn.party_id.clone(), backup: pat.party_id.clone(), items: None },
+            &pat.party_id, AckVia::Link, None, false).await.expect("plan");
+        let id = planned["event_id"].as_str().unwrap().to_string();
+        list_event(&s, &id, &details(), &quinn.party_id, AckVia::Link, None).await.expect("list");
+        let book = load_book(&s).unwrap();
+        let mails = || broadcast_notices(&s, &state_of(&s), &book, Some("https://hub.example"), Some(&key), Utc::now());
+        let controls = || event_controls(&state_of(&s), &book, &load_front(&s.paths.root).unwrap(),
+            &load_prefs(&s.paths.root).unwrap(), "tok", &id, &pat.party_id, Utc::now());
+        let to = |n: i64| EventMoveBody { date: day(n), time: String::new() };
+        let told = |p: &PartyRef| due_notices(&s, &state_of(&s), &book, &NoticeFile::default(), None, None, Utc::now()).iter()
+            .find(|n| n["notice_id"].as_str().unwrap().starts_with("moved:") && n["party_id"] == p.party_id.as_str())
+            .map(|n| n["body"].as_str().unwrap().to_string()).expect("a notice of the move");
+
+        send_broadcast(&s, &id, BroadcastKind::Announcement, &pat.party_id, AckVia::MemberAct, None).await.expect("sent");
+        let first = mails();
+        assert_eq!(first.len(), 1);
+        assert!(move_event(&s, &id, &to(47), &quinn.party_id, AckVia::Link, None).await.expect("move").list_has_old_date);
+        assert!(mails().is_empty() && told(&pat).contains("told the old date") && controls().contains("value=\"correction\""));
+        // A lead asks for the correction on weak evidence, so it waits for another chapter lead.
+        let (_, out) = send_broadcast(&s, &id, BroadcastKind::Correction, &pat.party_id, AckVia::Link, None).await.expect("waits");
+        let ActOutcome::Waiting { proposal_id, .. } = out else { panic!("must wait: {out:?}") };
+
+        assert!(!move_event(&s, &id, &to(40), &quinn.party_id, AckVia::Link, None).await.expect("undo").list_has_old_date);
+        assert!(!told(&pat).contains("told the old date"), "nothing to put right");
+        let page = controls();
+        assert!(!page.contains("The date has changed since") && !page.contains("value=\"correction\""), "{page}");
+        let again = mails();
+        assert_eq!(again.len(), 1, "the rest of the announcement goes out again");
+        assert_eq!(again[0].3, first[0].3, "and says what it said");
+        for refused in [confirm_act(&s, &proposal_id, &nat.party_id, AckVia::Link).await.map(|_| ()),
+            send_broadcast(&s, &id, BroadcastKind::Correction, &pat.party_id, AckVia::MemberAct, None).await.map(|_| ())] {
+            assert_eq!(refused.unwrap_err().status, StatusCode::CONFLICT, "there is nothing to correct");
+        }
     }
 
     async fn contact_in_lock(s: &RestState, name: &str) -> String {

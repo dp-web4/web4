@@ -1662,6 +1662,13 @@ impl HubState {
                     crate::chapter::rebind(&mut self.chapter, party_id, &member);
                 }
             }
+            // One entry moves the event and its open items, so both follow it or neither does.
+            HubEvent::ChapterEventMoved { .. } => {
+                if crate::chapter::check(&self.chapter, event).is_ok() {
+                    crate::commitments::fold(&mut self.commitments, event, ts, index);
+                    crate::chapter::fold(&mut self.chapter, event, ts, index);
+                }
+            }
             HubEvent::CommitteeSet { .. }
             | HubEvent::ChapterEventPlanned { .. }
             | HubEvent::ChapterEventClosed { .. }
