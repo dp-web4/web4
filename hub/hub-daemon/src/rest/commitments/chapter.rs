@@ -94,6 +94,15 @@ pub(crate) fn checklist_steps(state: &HubState) -> Vec<ch::ChecklistStep> {
     state.chapter.checklist.as_ref().map(|c| c.steps.clone()).unwrap_or_else(default_steps)
 }
 
+/// The checklist's revision as a planning form carries it: a digest of every step, in order, as
+/// stored. A step removed, added, reordered or repurposed under the same id (new label, date, team
+/// or optional flag) changes it, so a form rendered from an older checklist is known to be stale.
+pub(crate) fn checklist_rev(steps: &[ch::ChecklistStep]) -> String {
+    use sha2::Digest;
+    let bytes = serde_json::to_vec(steps).unwrap_or_default();
+    hex::encode(sha2::Sha256::digest(&bytes))[..16].to_string()
+}
+
 /// How a step's date reads next to it: "21 days before", "on the day", "2 days after".
 pub(crate) fn step_when(days_before: i64) -> String {
     match days_before {
@@ -703,7 +712,10 @@ pub(crate) async fn home_page(State(s): State<RestState>, Path(token): Path<Stri
         let committees: String = led.iter()
             .map(|k| format!("<option value=\"{}\">{}</option>", esc(&k.committee_id), esc(&k.name))).collect();
         // The chapter's checklist: its usual steps ticked, its optional ones there to add.
-        let checks: String = checklist_steps(&state).iter().map(|st| {
+        // The form carries the revision it was drawn from; `home_plan` refuses it once that has changed.
+        let shown = checklist_steps(&state);
+        let rev = checklist_rev(&shown);
+        let checks: String = shown.iter().map(|st| {
             let who = team_for(&state, st.team.as_deref(), "").map(|k| format!(", {}", k.name)).unwrap_or_default();
             format!("<label class=\"check\"><input type=\"checkbox\" name=\"item_{id}\"{checked}> {label} \
                 <span class=\"muted\">({when}{who}{opt})</span></label>", id = esc(&st.id),
@@ -720,6 +732,7 @@ pub(crate) async fn home_page(State(s): State<RestState>, Path(token): Path<Stri
              <label>Owner<select name=\"owner\">{owners}</select></label>\
              <label>Backup<select name=\"backup\">{backups}</select></label>\
              <fieldset><legend>Checklist</legend>{checks}</fieldset>\
+             <input type=\"hidden\" name=\"checklist_rev\" value=\"{rev}\">\
              <button>Plan it</button>\
              <p class=\"muted\">The owner and backup each get one email. After that you'll only hear about \
              an item if its date passes with nobody on it.</p></form></details>\
@@ -731,7 +744,7 @@ pub(crate) async fn home_page(State(s): State<RestState>, Path(token): Path<Stri
              <label>Owner<select name=\"owner\">{owners}</select></label>\
              <label>Backup<select name=\"backup\">{backups}</select></label>\
              <button>Add it</button></form></details>",
-            tok = esc(&claim.token),
+            tok = esc(&claim.token), rev = esc(&rev),
             owners = options(&state, &book, &people, Some(&me)),
             backups = options(&state, &book, &people, people.iter().map(|p| p.party_id.as_str()).find(|p| *p != me)),
         ));
@@ -1145,8 +1158,16 @@ pub(crate) async fn add_todo(
     Ok(serde_json::json!({ "opened": true, "commitment_id": commitment_id, "entry_index": index }))
 }
 
+/// The steps a planning form ticked: the checklist's own in its order, then any id it no longer
+/// has. Those are passed on, not dropped, so `plan_event` refuses the form instead of planning
+/// the event without a step the lead asked for.
 fn form_items(form: &std::collections::HashMap<String, String>, steps: &[ch::ChecklistStep]) -> Vec<String> {
-    steps.iter().filter(|st| form.contains_key(&format!("item_{}", st.id))).map(|st| st.id.clone()).collect()
+    let mut ids: Vec<String> = steps.iter().filter(|st| form.contains_key(&format!("item_{}", st.id))).map(|st| st.id.clone()).collect();
+    let mut unknown: Vec<String> = form.keys().filter_map(|k| k.strip_prefix("item_"))
+        .filter(|id| !steps.iter().any(|st| st.id == *id)).map(str::to_string).collect();
+    unknown.sort();
+    ids.extend(unknown);
+    ids
 }
 
 fn form_field(form: &std::collections::HashMap<String, String>, k: &str) -> String {
@@ -1177,6 +1198,14 @@ pub(crate) async fn home_plan(
         let state = s.projected(&ledger);
         (state.invites.canonical_id(&claim.party_id), checklist_steps(&state))
     };
+    // The form must be drawn from the checklist as it stands now, read under the write lock. A
+    // form from before a checklist change (or from a page too old to carry a revision) is refused
+    // before anything is recorded: its ticked ids may now name other steps, or none.
+    if form.get("checklist_rev").map(String::as_str) != Some(checklist_rev(&steps).as_str()) {
+        return form_page(StatusCode::CONFLICT, "Not saved", &claim.token,
+            "Not saved: the chapter's checklist changed after this page was opened, so nothing was planned. \
+             Please reload your chapter page and plan the event again.");
+    }
     let body = PlanBody {
         title: form_field(&form, "title"), date: form_field(&form, "date"), time: form_field(&form, "time"),
         committee_id: form_field(&form, "committee_id"), owner: form_field(&form, "owner"),
@@ -2504,6 +2533,103 @@ mod tests {
         let status = resp.status();
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// NOVA's #1091 item 3: a planning form drawn from an older checklist is refused before
+    /// anything is written. A removed id, a repurposed id and a form with no revision are each
+    /// refused with no event, no job and no ledger entry (so nothing is mailed); a fresh form plans.
+    #[tokio::test]
+    async fn a_planning_form_from_an_older_checklist_is_refused_before_any_write() {
+        use tower::ServiceExt;
+        let (_dir, s) = fresh_rest_state(None).await;
+        let (nat, yem) = (contact(&s, "Natalie Lead").await, contact(&s, "Yemaya Co").await);
+        let leads = committee(&s, "Chapter leads", vec![nat.clone(), yem.clone()], vec![], true).await;
+        let key = { let _serial = COMMITMENT_LOCK.lock().await; link_key_or_create(&s.paths.root).unwrap() };
+        let home = mint_home(&key, &nat.party_id, Utc::now());
+        let rev_on_page = |page: &str| {
+            let at = page.find("name=\"checklist_rev\" value=\"").expect("the plan form carries the checklist's revision")
+                + "name=\"checklist_rev\" value=\"".len();
+            page[at..at + 16].to_string()
+        };
+        let date = (Utc::now() + chrono::Duration::days(60)).with_timezone(&chapter_offset()).format("%Y-%m-%d").to_string();
+        let post = |rev: Option<String>, ticked: Vec<&'static str>| {
+            let mut f = vec![("title", "Spring social".to_string()), ("date", date.clone()), ("time", "18:00".to_string()),
+                ("committee_id", leads.clone()), ("owner", nat.party_id.clone()), ("backup", yem.party_id.clone())];
+            if let Some(r) = rev { f.push(("checklist_rev", r)); }
+            let mut body: Vec<String> = f.iter().map(|(k, v)| format!("{k}={}", v.replace(' ', "+"))).collect();
+            body.extend(ticked.iter().map(|id| format!("item_{id}=on")));
+            let req = axum::http::Request::builder().method("POST").uri(format!("/h/{home}/plan"))
+                .header(axum::http::header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(axum::body::Body::from(body.join("&"))).unwrap();
+            let s = s.clone();
+            async move {
+                let resp = crate::rest::router(s).oneshot(req).await.unwrap();
+                let status = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+                (status, String::from_utf8_lossy(&bytes).into_owned())
+            }
+        };
+        let set = |steps: Vec<(&'static str, &'static str, i64)>| {
+            let s = s.clone();
+            let by = nat.party_id.clone();
+            async move {
+                let _serial = COMMITMENT_LOCK.lock().await;
+                let body = ChecklistBody { steps: steps.into_iter().map(|(id, label, d)| StepBody {
+                    id: id.into(), label: label.into(), days_before: d, team: None, optional: false }).collect() };
+                assert!(matches!(set_checklist(&s, body, &by, AckVia::Link, None).await, Ok(ActOutcome::Recorded { .. })));
+            }
+        };
+        // What a refusal must leave: nothing recorded, so no event, no job and nothing to mail.
+        let untouched = |before: usize| {
+            let state = state_of(&s);
+            assert_eq!(s.ledger.try_lock().unwrap().len(), before, "a stale form records nothing");
+            assert!(state.chapter.events.is_empty(), "no event");
+            assert!(state.commitments.is_empty(), "no jobs");
+        };
+
+        // The page Natalie opened shows the built-in checklist.
+        let (st, page) = get_or_post(&s, "GET", &format!("/h/{home}")).await;
+        assert_eq!(st, StatusCode::OK, "{page}");
+        let old = rev_on_page(&page);
+        assert_eq!(old, checklist_rev(&default_steps()));
+
+        // Removed: the venue step is gone by the time she submits.
+        set(vec![("prospectus", "Prospectus written", 35), ("speakers", "Speakers confirmed", 10)]).await;
+        let before = s.ledger.try_lock().unwrap().len();
+        let (st, page) = post(Some(old.clone()), vec!["prospectus", "venue", "speakers"]).await;
+        assert_eq!(st, StatusCode::CONFLICT, "{page}");
+        assert!(page.contains("reload your chapter page"), "{page}");
+        untouched(before);
+
+        // Repurposed: the same ids, now naming other work on other dates.
+        let (_, page) = get_or_post(&s, "GET", &format!("/h/{home}")).await;
+        let shown = rev_on_page(&page);
+        set(vec![("prospectus", "Catering ordered", 3), ("speakers", "Room booked", 40)]).await;
+        let before = s.ledger.try_lock().unwrap().len();
+        let (st, page) = post(Some(shown), vec!["prospectus", "speakers"]).await;
+        assert_eq!(st, StatusCode::CONFLICT, "{page}");
+        untouched(before);
+
+        // A page too old to carry a revision at all.
+        let (st, _) = post(None, vec!["prospectus"]).await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        untouched(before);
+
+        // A form drawn from the checklist as it stands plans exactly the steps it ticked.
+        let (_, page) = get_or_post(&s, "GET", &format!("/h/{home}")).await;
+        let (st, page) = post(Some(rev_on_page(&page)), vec!["speakers"]).await;
+        assert_eq!(st, StatusCode::OK, "{page}");
+        let state = state_of(&s);
+        assert_eq!(state.chapter.events.len(), 1);
+        let titles: Vec<String> = state.commitments.values().map(|c| c.title.clone()).collect();
+        assert_eq!(titles, vec!["Spring social: Room booked".to_string()]);
+
+        // An id the checklist doesn't have is refused even with a current revision, not dropped.
+        let (_, page) = get_or_post(&s, "GET", &format!("/h/{home}")).await;
+        let before = s.ledger.try_lock().unwrap().len();
+        let (st, page) = post(Some(rev_on_page(&page)), vec!["speakers", "venue"]).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{page}");
+        assert_eq!(s.ledger.try_lock().unwrap().len(), before);
     }
 
     /// Audit SEC-02: a job link mailed before its person signed out everywhere opens nothing

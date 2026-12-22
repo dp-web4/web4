@@ -44,6 +44,13 @@ The Web4 package family currently consists of:
 
 ### hub
 
+- **A planning form from an older checklist is refused before anything is written** (#1091 item 3). The
+  "Plan an event" form now carries the checklist's revision (a digest of its steps, in order). Under the
+  write lock, `POST /h/:token/plan` re-reads the checklist and answers 409 with "reload your chapter page"
+  if the form's revision is missing or differs, so no event, job or email is created. A ticked id the
+  checklist no longer has is passed to `plan_event` and refused, where it used to be dropped silently. No
+  ledger change, nothing to migrate. A chapter page opened before the upgrade must be reloaded once before
+  planning.
 - **Chapter lead and Intake are roles** (`hub/docs/PRD_CHAPTER_ROLES_INTAKE_MEMBERSHIP.md`, slice S1). A
   hub with a committee flagged `inbox` gets both roles from it on the first sweep after upgrade, with the
   same people. After that, chapter leads are asked and accept (a second lead confirms when there is one),
