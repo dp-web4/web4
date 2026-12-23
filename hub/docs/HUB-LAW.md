@@ -8,8 +8,10 @@ Two distinct documents govern a chapter, and it's worth keeping them straight:
   prose. It says *who the chapter is*.
 - **Hub law** is a separate, signed **YAML** document with a typed schema. It
   says *what the hub will and won't do*. Unlike the charter, hub law is
-  **machine-readable and enforced**: the PolicyEntity gate evaluates every act and
-  every gated read against it before anything commits.
+  **machine-readable and enforced**: the PolicyEntity gate evaluates acts and
+  gated reads against it before anything commits. Not every act asks it yet:
+  the commitment and event acts listed under "Acts the law does not see yet"
+  are checked by fixed code, and a norm naming them has no effect today.
 
 This doc is about hub law — the enforced half.
 
@@ -170,9 +172,9 @@ etc.), so malformed law never reaches the ledger.
 The Law Oracle publishes the law; the **PolicyEntity** enforces it. This is not a
 V2 aspiration — the gate runs today.
 
-### On writes (every act)
+### On writes
 
-Every act, before it commits, is turned into an `R6Request` and run through
+A governed act, before it commits, is turned into an `R6Request` and run through
 `Law::evaluate_outcome()`. This happens in both transports:
 
 - REST: `hub-daemon/src/rest.rs` (~L1697), and on the pair endpoints too.
@@ -188,6 +190,31 @@ The decision maps directly to HTTP status:
 
 If no law is loaded, acts proceed (open-by-default) — the same behavior as before
 a chapter sets law.
+
+### Acts the law does not see yet
+
+The commitment and event routes record through `checked_witness`
+(`hub-daemon/src/rest/commitments.rs`) and `chapter_witness`
+(`rest/commitments/chapter.rs`), which both end in `witness_event` (`rest.rs`). They
+check the projection and the law's **hash** (`ensure_law_integrity_for_write`); none
+of them evaluates a norm. These acts are authorised by fixed checks (owner, backup, committee
+lead) under `COMMITMENT_LOCK`, and a `deny` or `escalate` norm naming them does
+nothing today:
+
+- opening, acknowledging, moving, escalating and resolving a commitment
+  (`CommitmentOpened`, `CommitmentAcknowledged`, `CommitmentMoved`,
+  `CommitmentEscalated`, `CommitmentResolved`), and changing its backup
+  (`CommitmentBackupChanged`);
+- planning, moving and closing a chapter event (`ChapterEventPlanned`,
+  `ChapterEventMoved`, `ChapterEventClosed`), and passing a request (`RequestPassed`);
+- delivering a nudge (`NudgeDelivered`).
+
+The chapter acts that do ask the law go through `governed_act`
+(`rest/commitments/chapter/second_hand.rs`): the checklist, committee plans and needs,
+broadcasts, role offers and holds, and intake release. `PRD_HUB_WORK_MANAGEMENT.md`
+§2.1 records this gap, and its section 9 (W0a, W0b) plans to move the remaining acts
+under the law. Until then, read a law's silence about one of the acts above as
+"the code decides", not as "allow".
 
 ### On the council path
 
