@@ -44,6 +44,13 @@ The Web4 package family currently consists of:
 
 ### hub
 
+- **A planning form from an older checklist is refused before anything is written** (#1091 item 3). The
+  "Plan an event" form now carries the checklist's revision (a digest of its steps, in order). Under the
+  write lock, `POST /h/:token/plan` re-reads the checklist and answers 409 with "reload your chapter page"
+  if the form's revision is missing or differs, so no event, job or email is created. A ticked id the
+  checklist no longer has is passed to `plan_event` and refused, where it used to be dropped silently. No
+  ledger change, nothing to migrate. A chapter page opened before the upgrade must be reloaded once before
+  planning.
 - **A moved event's jobs keep their own steps** (#1091 item 2). A checklist job now records the id of
   the step it was opened for (`CommitmentOpened.step_id`, serialized only when set, so earlier entries
   hash as before). Moving an event reads each step's current distance by that id, so a step whose label
