@@ -124,8 +124,9 @@ These are findings from reading the source, for HUB to confirm.
 ## 3. Map, don't duplicate
 
 "Status" says what it takes: **exists** (in source, usable as is), **extend** (an existing construct
-gains a field, a route or a law hook), **new** (a construct Hub doesn't have). Every row marked
-[Tristan's evidence pending] waits for section 6 to say whether the team actually used it.
+gains a field, a route or a law hook), **new** (a construct Hub doesn't have). Rows marked
+[evidence, section 6: ...] give the usage band from `WRIKE_USAGE_EVIDENCE.md` (Palatov Motorsport
+2013-2026 and ModBatt 2021-2022; LewisFab not covered).
 
 | Wrike-like capability | Hub construct | Status | Notes |
 |---|---|---|---|
@@ -133,26 +134,26 @@ gains a field, a route or a law hook), **new** (a construct Hub doesn't have). E
 | Assignee | Commitment owner + backup | exists | One owner on purpose. "Followers" become watchers (below). |
 | Reassign | `CommitmentMoved` `handoff` | exists | New owner must acknowledge (C2). |
 | Status | Commitment state: open, acknowledged, moved (`update`, `stuck`), escalated, resolved (`done`, `withdrawn`, `missed`) | exists | Custom workflow states are a separate row. |
-| Custom workflow states | A per-project list of named states, each mapped onto the commitment state it implies; a state change is `CommitmentMoved` `update` with the state name | extend [Tristan's evidence pending] | Only if the export shows custom workflows were used. |
+| Custom workflow states | A per-project list of named states, each mapped onto the commitment state it implies; a state change is `CommitmentMoved` `update` with the state name | extend [evidence, section 6: rare: 2 custom statuses, 19 events, 0.4% of tasks] | Only if the export shows custom workflows were used: it doesn't. Non-goal candidate. |
 | Due date (hard) | `due_at` | exists | Passing it resolves `missed` after grace. |
 | Target / planned date | `target_at` | exists | Soft; drives the owner's silence window on chapter jobs. |
-| Start date, duration | new optional `starts_at` on commitments | extend [Tristan's evidence pending] | Needed only for timeline views. |
+| Start date, duration | new optional `starts_at` on commitments | extend [evidence, section 6: heavy: start dates on 68% of tasks, always with a due date; 329 start-date moves] | Needed only for timeline views. |
 | Project | A **work group**: a container with owner, backup, owning role (committee), lifecycle (open, closed), its tasks as commitments with `group = project:<id>` | extend | Same pattern as `ChapterEventPlanned`/`Closed` with `group = event:<id>`. Per `PRD_HUB_V2_FEDERATED.md` R8, events and projects are one primitive by lifecycle: an event is a work group with a date. |
-| Folders / spaces | Committee (`CommitteeSet`) as the owning unit; sub-roles (`parent_role_lct_id`) for nesting | exists / extend [Tristan's evidence pending] | Nesting depth from the export decides whether committees need children. |
-| Subtasks | `group = task:<commitment_id>` on the child commitment | extend [Tristan's evidence pending] | No new event; the parent's page lists children. |
-| Dependencies (blocked by) | new optional `after: [commitment_id]` on a commitment; a task whose predecessor is open shows "waiting on X" and its silence clock starts when X closes | new [Tristan's evidence pending] | The chapter checklist already orders steps by offset from the event date. |
+| Folders / spaces | Committee (`CommitteeSet`) as the owning unit; sub-roles (`parent_role_lct_id`) for nesting | exists / extend [evidence, section 6: heavy: 184 folders, 141 holding tasks; depth median 3, max 5; 5,602 moves or re-filings] | Nesting depth from the export decides whether committees need children: it says yes, about 3 levels. Folders, not projects, were the working unit. |
+| Subtasks | `group = task:<commitment_id>` on the child commitment | extend [evidence, section 6: rare: 0.7% of tasks, 110 of 164 subtasks in one 2019 burst] | No new event; the parent's page lists children. |
+| Dependencies (blocked by) | new optional `after: [commitment_id]` on a commitment; a task whose predecessor is open shows "waiting on X" and its silence clock starts when X closes | new [evidence, section 6: regular, borderline: 182 links, 5.3% of tasks] | The chapter checklist already orders steps by offset from the event date. |
 | Templates | The event pipeline in `.../chapter.rs`, made data: a template is a named list of steps (title, owning committee, offset) stored as a rulebook or operator file | extend | Today the pipeline is hard-coded. |
-| Recurring tasks | A template plus a recurrence rule; the existing sweep opens the next instance | new [Tristan's evidence pending] | Sweep exists (`PRD_COMMITMENTS.md` section 4). |
+| Recurring tasks | A template plus a recurrence rule; the existing sweep opens the next instance | new [evidence, section 6: not in the backup; Tristan: not really used] | Sweep exists (`PRD_COMMITMENTS.md` section 4). |
 | Comments | A per-item thread: comment body off-ledger (erasable), digest + author + item on the ledger | extend | `PostAdded` keeps its body on the ledger; for work items that conflicts with C3. Email reply to a nudge becomes a comment. |
 | @mentions, notifications | Mailbox (`rest/mailbox.rs`) for members; `hub-nudge` notices by email for contacts | exists / extend | One notice per person per change, not per field. |
-| Watchers / followers | Notice subscription on a work group or item, no authority | new [Tristan's evidence pending] | A watcher can read and comment; nothing else. |
+| Watchers / followers | Notice subscription on a work group or item, no authority | new [evidence, section 6: followers not in the backup] | A watcher can read and comment; nothing else. |
 | Attachments | Small files: content-addressed store off the ledger, digest on the ledger. Versioned documents: a registered work in the forge (section 5) | new | Size cap, type list, erasure path. |
 | Approvals | Two kinds. **Approve an act** (close a project, publish, spend): law `escalate` = second hand (`second_hand.rs`). **Approve a deliverable** (a document, a design, code): `collab.review` + `collab.accept` bound to the exact revision (`PRD_COLLABORATION_PLANE.md` section 4) | exists / extend | Accept on a non-code deliverable uses the null provider (sha256 of content), as `PRD_COLLABORATION_PLANE.md` section 7 already allows. |
-| Request forms | Email intake (`RequestReceived`); committee needs; a web form posting to the same intake | exists / extend [Tristan's evidence pending] | |
-| Time tracking | none | new, probably a non-goal [Tristan's evidence pending] | Only if the export shows real use. |
+| Request forms | Email intake (`RequestReceived`); committee needs; a web form posting to the same intake | exists / extend [evidence, section 6: forms not in the backup] | |
+| Time tracking | none | new, probably a non-goal [evidence, section 6: rare: 16 entries, 37 h, one person, 2016-2017] | The export shows no real use: non-goal. |
 | Dashboards / reports | `/me`, chapter page, event recap (`ChapterRecapPublished`), operator lists; add a work-group page and an "open, late, waiting on whom" report per role | extend | Reports are read projections; reading them may itself be gated (`read:<tool>` in `HUB-LAW.md`). |
-| Calendar / timeline / Gantt | Read-only views over dates; ICS feed per person | extend [Tristan's evidence pending] | Presentation only. |
-| Custom fields, tags | Labels on a work group or item, chosen from a list the owning role keeps | new [Tristan's evidence pending] | No free-form schema builder. |
+| Calendar / timeline / Gantt | Read-only views over dates; ICS feed per person | extend [evidence, section 6: views not in the backup; Tristan: Gantt not really used] | Presentation only. |
+| Custom fields, tags | Labels on a work group or item, chosen from a list the owning role keeps | new [evidence, section 6: custom fields not in the backup (none set up); tags, i.e. one task filed in several folders, regular: 24% of tasks] | No free-form schema builder. |
 | Search | Over titles, labels, people, states the reader is allowed to see | new | Bound to read law. |
 | Guests / external collaborators | Contacts (`PartyRef` kind `contact`); outside parties through Relations | exists | A contact can own a task with no key (`PRD_CHAPTER_PRODUCT.md` section 2). |
 | Activity stream / audit | The ledger, shown as "What happened" | exists | |
@@ -298,7 +299,7 @@ One table, one row per Wrike capability (start from section 6.3's list and add a
 Plus a short method note: how the export was read, what the export does not contain (for example
 activity logs, if Wrike didn't export them), and every place a count is an estimate.
 
-### 6.3 Candidate capability list [Tristan's evidence pending]
+### 6.3 Candidate capability list (evidence: `WRIKE_USAGE_EVIDENCE.md`)
 
 Each of these is a candidate, not a claim that the team used it:
 projects and folders; tasks; subtasks; custom statuses and workflows; multiple assignees; start and
@@ -341,6 +342,36 @@ proposes must meet these constraints:
    ledger, as intake and contacts do today (C3). The ledger holds opaque ids and digests.
 6. **Dry run first, then one act.** A dry run reports what would be written; the real run is one
    approved act, resumable, and idempotent by the export's digest.
+
+**Tristan's proposal (2026-12-23): no import. Hub starts fresh.**
+
+- The full Wrike history for Palatov Motorsport and ModBatt is already kept and browsable in a separate,
+  local work archive (a small app with its own SQLite store, on our network). It stays the place to
+  look things up.
+- Nearly all of that history is closed: Palatov Motorsport was nearly idle after 2022, and ModBatt's
+  account was used in 2021-2022 only. There is little live work to carry over.
+- Importing would put years of claims from Wrike into the hub's record for little use, and would need the
+  WI slice and its six constraints above to be built and tested first.
+- So: no WI slice. Live work is created in Hub as it comes up. If a specific old item is needed, it is
+  looked up in the archive, or referred to from Hub by a link or digest, not imported.
+
+### 6.6 What the evidence says for the design
+
+From `WRIKE_USAGE_EVIDENCE.md` (counts; Palatov Motorsport unless noted). For dp to weigh, per section 6.4:
+
+- **Multiple assignees were regular: 24% of tasks had 2 or more.** Section 3 keeps one owner on purpose.
+  The evidence doesn't settle whether those were shared ownership or people kept informed, so
+  watchers may cover part of it. This is the one place the team's habit and Hub's design differ.
+- **Folders were the working unit; projects were rare.** 141 folders held tasks (median 6, p90 75), and
+  tasks were moved or re-filed 5,602 times. The 24 projects came late (2023) and held almost no tasks.
+- **One task in several folders (Wrike's tags) was regular: 24% of tasks.** Labels (section 3, custom
+  fields and tags) would cover it.
+- **Descriptions were working documents:** 10,532 description edits, 553 with 2 or more authors.
+- **Dates and status changes were heavy;** 95% of completed tasks with a due date closed after it (an upper
+  bound: tasks were often closed in bulk clean-ups). Treat due dates as targets in practice.
+- **Rare or not in the data:** subtasks, custom statuses, time tracking, importance flags; and approvals,
+  request forms, templates, recurring tasks, dashboards and views (not in the backup). Approvals in
+  section 3 are a new need, not a Wrike habit being copied.
 
 ## 7. Dogfood: our private hub on the `hub` machine
 
@@ -413,12 +444,12 @@ on the ledger, a page that shows a thing.
 | **W1** | **Projects (work groups).** `work_group_opened` / `work_group_closed` with owner, backup, owning committee; tasks are commitments with `group = project:<id>`; `/app/v1/projects` read and write. | (a) Opening a project writes one entry naming owner, backup, committee and actor. (b) A task opened in it shows on the project page and on its owner's `/me`. (c) Closing a project with open tasks waits for a second hand by default; closing an empty one doesn't. (d) A closed project's tasks keep their state; nothing is resolved by the close. (c)'s wait needs W0b; before it, closing a non-empty project is refused. | W0a (W0b for (c)) |
 | **W2** | **Views.** Project page; "open, late, waiting on whom" per committee and per person; ICS feed of a person's dated tasks. | (a) A task past its `target_at` with no movement appears under "waiting on <owner>" within one sweep interval. (b) A person sees only groups and tasks the read law allows; a `read:` deny norm hides a project from a role and the page shows nothing about it. (c) The ICS feed for a person lists exactly their open dated tasks. | W1 |
 | **W3** | **Comments.** Per-item thread; body off the ledger in an erasable file; email reply to a nudge becomes a comment. | (a) A comment writes one entry with item, author and the body's digest, and no body. (b) Replying to a nudge adds the comment and sends no extra email to the replier. (c) Erasing a person removes their comment bodies; the digests and "a comment by a former member" remain. | W1; intake (exists) |
-| **W4** | **Attachments.** Content-addressed store beside the ledger; size cap and type list in law; erasure. | (a) Attaching writes one entry with digest, size and type, and the file is served only to readers the law allows. (b) A file over the cap is refused with the cap in the message. (c) Withdrawing erases the file; the digest entry remains. | W1; size and type defaults from section 6 [Tristan's evidence pending] |
+| **W4** | **Attachments.** Content-addressed store beside the ledger; size cap and type list in law; erasure. | (a) Attaching writes one entry with digest, size and type, and the file is served only to readers the law allows. (b) A file over the cap is refused with the cap in the message. (c) Withdrawing erases the file; the digest entry remains. | W1; size and type defaults from section 6: 1,136 files; size median 199 KB, p90 3.4 MB, max 93 MB; 16 of 908 over 10 MB (Palatov Motorsport); mostly pdf, jpg, ods, docx, plus CAD (sldprt, slddrw) and ai; 11.5% of files had 2+ versions (max 30) |
 | **W5** | **Forge on the hub machine.** This is `PRD_COLLABORATION_PLANE.md` slice 1 (the tracker), not a second forge project. This PRD adds only: a work group may link a registered work. | (a) Collaboration slice 1's own "done means" (section 10a). (b) The project page shows linked works and their last recorded change in plain words. (c) The disconnected test from `PRD_REPOSITORY_PLANE.md` section 14 passes for clone, push and the hub's record of it. | Collaboration slice 1; forge install (5.4); Forgejo vs Gitea (Q3). Not #887. |
 | **W6** | **Approvals of deliverables.** A task can require an approved revision of a registered work (forge or null provider); it resolves `done` when the `collab.accept` lands. | (a) An accept by the revision's author is refused (NOT-SAME). (b) A new revision makes earlier reviews not count. (c) The task resolves `done` in the same act as the accept, naming the revision. | W5; Collaboration C1 events |
 | **W7** | **Export.** A member's own record and a project's record, as JSON plus files. | (a) The export opens with no Hub running and lists every entry the person or project appears in. (b) Exporting a project is recorded as a read act. (c) Personal data of other people appears only as the names the reader was already shown. | W1 to W4 |
 | **W8+** | **Evidence-driven.** Subtasks, dependencies, recurring tasks, templates as data, custom states, watchers, labels, start dates, timeline views, time tracking: each only if section 6 shows use. | Set per slice when proposed. | Section 6 |
-| **WI** | **Wrike import**, if Tristan proposes one. | Section 6.5 constraints, each as a test. | Section 6; dp's approval |
+| **WI** | **Wrike import**, if Tristan proposes one. **Not proposed** (section 6.5, 2026-12-23): Hub starts fresh. | Section 6.5 constraints, each as a test. | Section 6; dp's approval |
 
 **Depends on the Wrike evidence:** W4's defaults, every W8+ slice, WI, and the order of W2 to W7 if the
 evidence argues for it. **Depends on the forge decision:** W5 needs the forge installed and Q3; W6 needs
