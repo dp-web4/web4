@@ -322,7 +322,7 @@ async fn nobody_who_has_gone_stays_a_backup() {
     let (quiet, waiting) = (email(&s, "<1@x>").await, email(&s, "<2@x>").await);
     let open = |title: &str, owner: &PartyRef| HubEvent::CommitmentOpened { commitment_id: title.into(), title: title.into(),
         owner: owner.clone(), backup: b.clone(), leads_role: ch::committee_role(&events), ladder: vec![24, 24], due_at: None,
-        recorded_by: s.sovereign_lct_id, basis: Basis::NamedByOther, group: None, target_at: None };
+        recorded_by: s.sovereign_lct_id, basis: Basis::NamedByOther, group: None, target_at: None, step_id: None };
     let key = {
         let _l = COMMITMENT_LOCK.lock().await;
         checked_witness(&s, HubEvent::CommitmentEscalated { commitment_id: waiting.clone(), step: commitments::EscalationStep::Backup,
@@ -388,7 +388,7 @@ async fn nobody_leaves_a_job_without_a_backup() {
             let _l = COMMITMENT_LOCK.lock().await;
             checked_witness(&s, HubEvent::CommitmentOpened { commitment_id: "venue".into(), title: "Book the venue".into(),
                 owner: a.clone(), backup: b.clone(), leads_role: ch::committee_role(&events), ladder: vec![24, 24], due_at: None,
-                recorded_by: s.sovereign_lct_id, basis: Basis::NamedByOther, group: None, target_at: None }).await.unwrap();
+                recorded_by: s.sovereign_lct_id, basis: Basis::NamedByOther, group: None, target_at: None, step_id: None }).await.unwrap();
             let n = entries(&s);
             let e = leave(&s, &b.party_id, AckVia::Link, digest()).await.unwrap_err();
             assert_eq!(e.status, StatusCode::BAD_REQUEST);
@@ -469,7 +469,7 @@ async fn off_the_last_committee_their_backups_move() {
     let _l = COMMITMENT_LOCK.lock().await;
     checked_witness(&s, HubEvent::CommitmentOpened { commitment_id: "venue".into(), title: "Book the venue".into(),
         owner: d.clone(), backup: b.clone(), leads_role: ch::committee_role(&events), ladder: vec![24, 24], due_at: None,
-        recorded_by: s.sovereign_lct_id, basis: Basis::NamedByOther, group: None, target_at: None }).await.unwrap();
+        recorded_by: s.sovereign_lct_id, basis: Basis::NamedByOther, group: None, target_at: None, step_id: None }).await.unwrap();
 
     // Off Garden, still on Events: still in the chapter, still the backup.
     set_place(&s, &a.party_id, &b.party_id, &garden, "out", false, AckVia::Link, digest()).await.unwrap();
@@ -497,7 +497,7 @@ async fn off_the_last_committee_is_refused_with_nobody_to_back_up() {
     let _l = COMMITMENT_LOCK.lock().await;
     checked_witness(&s, HubEvent::CommitmentOpened { commitment_id: "venue".into(), title: "Book the venue".into(),
         owner: a.clone(), backup: b.clone(), leads_role: ch::committee_role(&events), ladder: vec![24, 24], due_at: None,
-        recorded_by: s.sovereign_lct_id, basis: Basis::NamedByOther, group: None, target_at: None }).await.unwrap();
+        recorded_by: s.sovereign_lct_id, basis: Basis::NamedByOther, group: None, target_at: None, step_id: None }).await.unwrap();
     let n = entries(&s);
     let e = set_place(&s, &a.party_id, &b.party_id, &events, "out", true, AckVia::Operator, None).await.unwrap_err();
     assert_eq!(e.status, StatusCode::BAD_REQUEST);

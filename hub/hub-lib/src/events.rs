@@ -1097,6 +1097,13 @@ pub enum HubEvent {
         /// as they always did.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target_at: Option<DateTime<Utc>>,
+        /// The chapter layer: the checklist step an event's job was opened for (the step's `id`).
+        /// A move reads the step's current distance from the event by this id, not by the label
+        /// at the end of the title (#1091). Absent on every commitment written before it, and on
+        /// every job that is not a checklist step, and serialized only when set, so earlier
+        /// entries hash as they always did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step_id: Option<String>,
     },
 
     /// Commitments K1: a party of the commitment acknowledged it. `via` says how the word

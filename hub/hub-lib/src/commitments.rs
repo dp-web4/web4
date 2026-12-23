@@ -258,6 +258,10 @@ pub struct Commitment {
     pub backup_changes: Vec<BackupChange>,
     /// The chapter layer's grouping (`event:<id>` or `request:<id>`), if any.
     pub group: Option<String>,
+    /// The chapter layer: the checklist step an event's job was opened for, if it was recorded
+    /// (every job opened before #1091 has none).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step_id: Option<String>,
 }
 
 impl Commitment {
@@ -642,7 +646,7 @@ pub fn rebind(commitments: &mut BTreeMap<String, Commitment>, party_id: &str, me
 pub fn fold(commitments: &mut BTreeMap<String, Commitment>, event: &HubEvent, ts: DateTime<Utc>, index: u64) {
     match event {
         HubEvent::CommitmentOpened {
-            commitment_id, title, owner, backup, leads_role, ladder, due_at, recorded_by, basis, group, target_at,
+            commitment_id, title, owner, backup, leads_role, ladder, due_at, recorded_by, basis, group, target_at, step_id,
         } => {
             commitments.entry(commitment_id.clone()).or_insert_with(|| Commitment {
                 commitment_id: commitment_id.clone(),
@@ -667,6 +671,7 @@ pub fn fold(commitments: &mut BTreeMap<String, Commitment>, event: &HubEvent, ts
                 handoffs: Vec::new(),
                 backup_changes: Vec::new(),
                 group: group.clone(),
+                step_id: step_id.clone(),
             });
         }
         HubEvent::CommitmentAcknowledged { commitment_id, party_id, via, link_digest } => {
@@ -1044,6 +1049,7 @@ mod tests {
             basis: Basis::NamedByOther,
             group: None,
             target_at: None,
+            step_id: None,
         }
     }
 
@@ -1493,7 +1499,7 @@ mod tests {
         let open = |id: &str, owner: PartyRef, backup: PartyRef| match opened(id) {
             HubEvent::CommitmentOpened { commitment_id, title, leads_role, ladder, due_at, recorded_by, basis, .. } =>
                 HubEvent::CommitmentOpened { commitment_id, title, owner, backup, leads_role, ladder, due_at,
-                    recorded_by, basis, group: None, target_at: None },
+                    recorded_by, basis, group: None, target_at: None, step_id: None },
             _ => unreachable!(),
         };
         let bound = |party: &str, member: Uuid, c: char| HubEvent::ContactBound {

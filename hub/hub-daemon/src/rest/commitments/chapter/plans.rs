@@ -111,6 +111,7 @@ pub(crate) async fn add_milestone(
         // The date the lead gave. The window above is capped, so a milestone more than a month
         // off is asked after before its date: its backup hears if a month passes in silence.
         target_at: Some(by_when),
+        step_id: None,
     }).await?;
     Ok(serde_json::json!({ "job_id": commitment_id, "period": period, "record_index": index }))
 }

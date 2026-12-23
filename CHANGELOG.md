@@ -44,6 +44,15 @@ The Web4 package family currently consists of:
 
 ### hub
 
+- **A moved event's jobs keep their own steps** (#1091 item 2). A checklist job now records the id of
+  the step it was opened for (`CommitmentOpened.step_id`, serialized only when set, so earlier entries
+  hash as before). Moving an event reads each step's current distance by that id, so a step whose label
+  ends another's ("Confirm" and "Venue: Confirm") no longer lands 19 days late, and renaming a step keeps
+  its jobs. A job opened before this has no id. A move matches its exact title, and if that is ambiguous,
+  it keeps the job's own distance from the event. Nothing to migrate. **A hub that has planned an event
+  with this binary can't go back to an older one**: the older one drops the field when it re-hashes the
+  entry. **Back up the society directory before upgrading.** A step id keeps its jobs across a rename, so
+  reusing an id for genuinely different work re-dates that id's existing jobs: give new work a fresh id.
 - **Email to the chapter is filtered before it becomes a job** (same PRD, slice S2). `hub-intake` now
   reports what the mailbox's provider said about the sender and whether the headers say newsletter or
   automatic reply; the hub applies the rules, keeps what it sets aside for 30 days, and shows it to whoever
