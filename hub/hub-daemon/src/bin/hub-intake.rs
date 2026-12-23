@@ -17,8 +17,13 @@
 //! stops the pass and the same message is tried again next pass.
 //!
 //! The hub never sees the mailbox login. The hub dedups by Message-ID, so a pass that dies
-//! half-way and runs again opens nothing twice. Auto-replies and messages from the hub's own
-//! sending address are skipped, so a nudge bounced back can't become a job.
+//! half-way and runs again opens nothing twice.
+//!
+//! **The carrier reports, the hub decides.** With each message go facts: what the mail provider
+//! said about the sender, and whether the headers say it is an automatic reply or a mailing. The
+//! hub filters on them, keeps what it filters, and shows why
+//! (`hub/docs/PRD_CHAPTER_ROLES_INTAKE_MEMBERSHIP.md` §4). A hub too old to filter is asked first;
+//! for one, auto-replies and `ignore_from` are skipped here, as they always were.
 //!
 //! Usage: `hub-intake --config intake.json [--dry-run] [--every SECS]`.
 
@@ -28,6 +33,7 @@ use std::process::Stdio;
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Utc};
 use clap::Parser;
+use hub_lib::intake_filter::{dmarc_names, read_dmarc, trusted_results, DmarcPolicy, MailFacts};
 use serde::{Deserialize, Serialize};
 
 #[derive(Parser)]
@@ -56,9 +62,25 @@ struct Config {
     /// Where the carrier remembers the last message it handed over. Messages the hub refused are
     /// recorded beside it, in the same name with the extension `.quarantine.jsonl`.
     state_file: PathBuf,
-    /// Addresses whose mail is never a request: the hub's own sender, at least.
+    /// Addresses whose mail is never a request: the hub's own sender, at least. A hub that
+    /// filters takes these into its block list once and does not read them again, even if the
+    /// chapter later empties that list. Deprecated: whoever answers the chapter's email keeps the
+    /// list on their own page.
     #[serde(default)]
     ignore_from: Vec<String>,
+    /// The name the mailbox's provider signs `Authentication-Results` with: `mx.google.com` for
+    /// Gmail. Only its headers are believed. Leave it out and every sender is unverified, which
+    /// filters nobody.
+    #[serde(default)]
+    authserv_id: Option<String>,
+    /// Mailing lists the chapter's own address is: if it is a Google Group, every email through it
+    /// carries list headers, and without this all of them would read as newsletters. The `List-Id`,
+    /// with or without its angle brackets: `chapter.example.org`.
+    #[serde(default)]
+    own_lists: Vec<String>,
+    /// The DNS server to ask for a sender's DMARC policy. Left out: the first in `/etc/resolv.conf`.
+    #[serde(default)]
+    dns_server: Option<std::net::IpAddr>,
     /// On the very first pass, how many days back to pick up. Later passes take only new mail.
     #[serde(default = "default_backfill")]
     backfill_days: i64,
@@ -123,6 +145,12 @@ struct Parsed {
     text: String,
     received_at: Option<DateTime<Utc>>,
     auto: bool,
+    bulk: bool,
+    /// `List-Id`s, without their angle brackets.
+    list_ids: Vec<String>,
+    /// `Authentication-Results`, topmost first, whoever wrote them.
+    #[serde(skip)]
+    auth_headers: Vec<String>,
 }
 
 fn split_head(raw: &str) -> (&str, &str) {
@@ -359,6 +387,10 @@ fn parse_message(raw: &str) -> Option<Parsed> {
     let auto = header(&h, "auto-submitted").is_some_and(|v| !v.eq_ignore_ascii_case("no"))
         || header(&h, "x-autoreply").is_some()
         || header(&h, "precedence").is_some_and(|v| v.eq_ignore_ascii_case("auto_reply"));
+    let all = |name: &str| h.iter().filter(|(k, _)| k == name).map(|(_, v)| v.clone()).collect::<Vec<String>>();
+    let list_ids: Vec<String> = all("list-id").iter().map(|v| bare_list_id(v)).collect();
+    let bulk = !list_ids.is_empty() || header(&h, "list-unsubscribe").is_some()
+        || header(&h, "precedence").is_some_and(|v| v.eq_ignore_ascii_case("bulk") || v.eq_ignore_ascii_case("list"));
     Some(Parsed {
         message_id,
         from_name,
@@ -367,7 +399,152 @@ fn parse_message(raw: &str) -> Option<Parsed> {
         text: body_text(&h, body, 0).map(|(_, t)| t).unwrap_or_default().trim().to_string(),
         received_at: header(&h, "date").and_then(|d| DateTime::parse_from_rfc2822(d).ok()).map(|d| d.with_timezone(&Utc)),
         auto,
+        bulk,
+        list_ids,
+        auth_headers: all("authentication-results"),
     })
+}
+
+/// `Chapter mail <chapter.example.org>` → `chapter.example.org`.
+fn bare_list_id(v: &str) -> String {
+    let v = v.trim();
+    match (v.rfind('<'), v.rfind('>')) {
+        (Some(a), Some(b)) if a < b => v[a + 1..b].trim().to_ascii_lowercase(),
+        _ => v.to_ascii_lowercase(),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// What the sender's domain asks for (DMARC), from DNS
+// ---------------------------------------------------------------------------------------------
+
+/// A TXT question for `name`, asking the server to find the answer itself.
+fn dns_question(id: u16, name: &str) -> Vec<u8> {
+    let mut q = id.to_be_bytes().to_vec();
+    q.extend([0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0]);
+    for label in name.split('.') {
+        q.push(label.len() as u8);
+        q.extend(label.as_bytes());
+    }
+    q.extend([0, 0, 16, 0, 1]);
+    q
+}
+
+/// Where a name in a DNS message ends. Only its length matters here.
+fn skip_name(m: &[u8], mut at: usize) -> Option<usize> {
+    loop {
+        match *m.get(at)? {
+            0 => return Some(at + 1),
+            l if l & 0xC0 == 0xC0 => return Some(at + 2),
+            l if l & 0xC0 == 0 => at += 1 + usize::from(l),
+            _ => return None,
+        }
+    }
+}
+
+/// The TXT records in an answer to `question`. No such name is an answer (none); anything else the
+/// server couldn't say, or that isn't a reply to this question, is `None`.
+fn dns_texts(question: &[u8], m: &[u8]) -> Option<Vec<String>> {
+    let n = |at: usize| m.get(at..at + 2).map(|b| usize::from(u16::from_be_bytes([b[0], b[1]])));
+    let (flags, questions, answers) = (n(2)?, n(4)?, n(6)?);
+    let truncated = flags & 0x0200 != 0;
+    if m.get(..2)? != question.get(..2)? || flags & 0x8000 == 0 || truncated || questions != 1 {
+        return None;
+    }
+    // The question comes back as it was asked, whatever the case of its letters.
+    if !m.get(12..question.len())?.eq_ignore_ascii_case(&question[12..]) {
+        return None;
+    }
+    match flags & 0xF {
+        0 => {}
+        3 => return Some(Vec::new()),
+        _ => return None,
+    }
+    let mut at = question.len();
+    let mut out = Vec::new();
+    for _ in 0..answers {
+        at = skip_name(m, at)?;
+        let (kind, len) = (n(at)?, n(at + 8)?);
+        let data = m.get(at + 10..at + 10 + len)?;
+        at += 10 + len;
+        if kind != 16 {
+            continue;
+        }
+        let (mut text, mut i) = (Vec::new(), 0);
+        while i < data.len() {
+            let l = usize::from(data[i]);
+            text.extend(data.get(i + 1..i + 1 + l)?);
+            i += 1 + l;
+        }
+        out.push(String::from_utf8_lossy(&text).into_owned());
+    }
+    Some(out)
+}
+
+fn system_dns() -> Option<std::net::IpAddr> {
+    std::fs::read_to_string("/etc/resolv.conf").ok()?.lines()
+        .find_map(|l| l.trim().strip_prefix("nameserver")?.trim().parse().ok())
+}
+
+/// Ask twice, three seconds each. `None`: we couldn't find out.
+async fn lookup_txt(server: std::net::SocketAddr, name: &str) -> Option<Vec<String>> {
+    let local = if server.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
+    for _ in 0..2 {
+        let question = dns_question(rand::random(), name);
+        // Connected, so a reply from anywhere else never arrives.
+        let sock = tokio::net::UdpSocket::bind(local).await.ok()?;
+        sock.connect(server).await.ok()?;
+        if sock.send(&question).await.is_err() {
+            continue;
+        }
+        let mut buf = vec![0u8; 4096];
+        if let Ok(Ok(len)) = tokio::time::timeout(std::time::Duration::from_secs(3), sock.recv(&mut buf)).await {
+            if let Some(t) = dns_texts(&question, &buf[..len]) {
+                return Some(t);
+            }
+        }
+    }
+    None
+}
+
+/// What the sender's domain asks receivers to do with mail that fails the check. Our provider said
+/// there was a policy to fail, so not finding one is our ignorance too: `Unknown`, never `None`.
+async fn dmarc_policy(server: Option<std::net::SocketAddr>, from_address: &str) -> DmarcPolicy {
+    let names = from_address.rsplit_once('@').and_then(|(_, d)| dmarc_names(d));
+    let (Some(server), Some(names)) = (server, names) else { return DmarcPolicy::Unknown };
+    for (i, name) in names.iter().enumerate() {
+        let Some(texts) = lookup_txt(server, name).await else { return DmarcPolicy::Unknown };
+        match read_dmarc(&texts, i > 0) {
+            Ok(Some(p)) => return p,
+            Ok(None) => {}
+            Err(()) => return DmarcPolicy::Unknown,
+        }
+    }
+    DmarcPolicy::Unknown
+}
+
+/// Everything the hub's filter needs to know about one message.
+async fn facts_of(cfg: &Config, p: &Parsed) -> MailFacts {
+    let auth = cfg.authserv_id.as_deref().and_then(|id| trusted_results(p.auth_headers.iter().map(String::as_str), id));
+    let failed = auth.as_ref().is_some_and(|a| a.dmarc.as_deref() == Some("fail"));
+    let policy = if failed {
+        let server = cfg.dns_server.or_else(system_dns).map(|ip| std::net::SocketAddr::new(ip, 53));
+        Some(dmarc_policy(server, &p.from_address).await)
+    } else {
+        None
+    };
+    let ours = p.list_ids.iter().any(|l| cfg.own_lists.iter().any(|o| bare_list_id(o) == *l));
+    MailFacts {
+        auth,
+        dmarc_policy: policy,
+        auto_reply: p.auto,
+        bulk: p.bulk && !ours,
+        operator_ignored: ignored(cfg, p),
+    }
+}
+
+fn ignored(cfg: &Config, p: &Parsed) -> bool {
+    cfg.ignore_from.iter().any(|a| a.eq_ignore_ascii_case(&p.from_address))
 }
 
 /// UIDs from an IMAP `* SEARCH 4 7 9` line.
@@ -467,7 +644,7 @@ fn quarantine(state_file: &Path, uid: u64, status: u16, error: &str, p: &Parsed)
 
 /// Hand one message to the hub. `Err` is a failure the next pass may not see (the link, the hub's
 /// state, the carrier's setup); `Ok(Refused)` is the hub's verdict on this message.
-async fn hand_over(cfg: &Config, operator_token: Option<&str>, p: &Parsed) -> Result<HandOver> {
+async fn hand_over(cfg: &Config, operator_token: Option<&str>, p: &Parsed, facts: &MailFacts) -> Result<HandOver> {
     let url = format!("{}/admin/api/chapter/intake", cfg.hub_admin_url.trim_end_matches('/'));
     let mut req = reqwest::Client::new().post(&url);
     if let Some(t) = operator_token {
@@ -475,7 +652,7 @@ async fn hand_over(cfg: &Config, operator_token: Option<&str>, p: &Parsed) -> Re
     }
     let resp = req.json(&serde_json::json!({
         "message_id": p.message_id, "from_name": p.from_name, "from_address": p.from_address,
-        "subject": p.subject, "text": p.text, "received_at": p.received_at,
+        "subject": p.subject, "text": p.text, "received_at": p.received_at, "facts": facts,
     })).send().await.context("reaching the hub")?;
     let status = resp.status();
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
@@ -497,7 +674,30 @@ async fn hand_over(cfg: &Config, operator_token: Option<&str>, p: &Parsed) -> Re
     bail!("the hub could not take it ({status}): {error}")
 }
 
+/// Whether the hub filters mail itself, taking `ignore_from` into its list the first time. An older
+/// hub has no such route and answers 404 (405 where the path is only posted to).
+async fn hub_filters(cfg: &Config, operator_token: Option<&str>, dry_run: bool) -> Result<bool> {
+    let url = format!("{}/admin/api/chapter/intake/filter", cfg.hub_admin_url.trim_end_matches('/'));
+    let client = reqwest::Client::new();
+    let with_token = |r: reqwest::RequestBuilder| match operator_token { Some(t) => r.header("X-Operator-Token", t), None => r };
+    let resp = with_token(client.get(&url)).send().await.context("reaching the hub")?;
+    if matches!(resp.status().as_u16(), 404 | 405) {
+        return Ok(false);
+    }
+    let status: serde_json::Value = resp.error_for_status().context("asking the hub whether it filters mail")?.json().await?;
+    if status["filters"] != true {
+        return Ok(false);
+    }
+    if status["imported"] != true && !cfg.ignore_from.is_empty() && !dry_run {
+        with_token(client.post(format!("{url}/import"))).json(&serde_json::json!({ "addresses": cfg.ignore_from }))
+            .send().await?.error_for_status().context("handing ignore_from to the hub")?;
+        tracing::info!("ignore_from is in the hub's block list now; whoever answers the chapter's email keeps it from here");
+    }
+    Ok(true)
+}
+
 async fn pass(cfg: &Config, operator_token: Option<&str>, state: &mut CarrierState, dry_run: bool) -> Result<usize> {
+    let filters = hub_filters(cfg, operator_token, dry_run).await?;
     let search = match state.last_uid {
         Some(last) => format!("UID SEARCH UID {}:*", last + 1),
         None => format!("UID SEARCH SINCE {}", imap_date(Utc::now() - chrono::Duration::days(cfg.backfill_days))),
@@ -507,7 +707,7 @@ async fn pass(cfg: &Config, operator_token: Option<&str>, state: &mut CarrierSta
     uids.retain(|u| state.last_uid.map_or(true, |last| *u > last));
     uids.sort_unstable();
     let base = cfg.imap_url.trim_end_matches('/');
-    carry(cfg, operator_token, state, uids, dry_run, |uid| {
+    carry(cfg, operator_token, state, uids, dry_run, filters, |uid| {
         let url = format!("{base};UID={uid}");
         async move { curl(cfg, &url, None).await }
     }).await
@@ -518,7 +718,7 @@ async fn pass(cfg: &Config, operator_token: Option<&str>, state: &mut CarrierSta
 /// see (fetching, reaching the hub, a hub that is not ready) stops here, so that message and every
 /// later one are tried again next pass.
 async fn carry<F, Fut>(
-    cfg: &Config, operator_token: Option<&str>, state: &mut CarrierState, uids: Vec<u64>, dry_run: bool,
+    cfg: &Config, operator_token: Option<&str>, state: &mut CarrierState, uids: Vec<u64>, dry_run: bool, filters: bool,
     mut fetch: F,
 ) -> Result<usize>
 where
@@ -530,12 +730,16 @@ where
         let raw = fetch(uid).await?;
         match parse_message(&raw) {
             None => tracing::warn!(uid, "unreadable message skipped"),
-            Some(p) if p.auto => tracing::info!(uid, "auto-reply skipped"),
-            Some(p) if cfg.ignore_from.iter().any(|a| a.eq_ignore_ascii_case(&p.from_address)) => {
+            Some(p) if p.auto && !filters => tracing::info!(uid, "auto-reply skipped"),
+            Some(p) if !filters && ignored(cfg, &p) => {
                 tracing::info!(uid, "message from an ignored sender skipped")
             }
             Some(p) if dry_run => println!("would hand over uid {uid}: \"{}\" from {}", p.subject, p.from_address),
-            Some(p) => match hand_over(cfg, operator_token, &p).await.with_context(|| format!("message uid {uid}"))? {
+            Some(p) => match hand_over(cfg, operator_token, &p, &facts_of(cfg, &p).await).await.with_context(|| format!("message uid {uid}"))? {
+                HandOver::Taken(v) if v["filtered"] == true => {
+                    tracing::info!(uid, rule = v["rule"].as_str().unwrap_or(""), "handed over, and filtered");
+                    handed += 1;
+                }
                 HandOver::Taken(v) => {
                     tracing::info!(uid, duplicate = v["duplicate"].as_bool().unwrap_or(false), "handed over");
                     handed += 1;
@@ -649,14 +853,14 @@ mod tests {
         let cfg = Config {
             hub_admin_url: format!("http://{addr}"), imap_url: "imaps://imap.example.org/INBOX".into(),
             netrc_file: "/nonexistent".into(), curl: default_curl(), state_file: "/nonexistent".into(),
-            ignore_from: Vec::new(), backfill_days: 1, operator_token_file: None,
+            ignore_from: Vec::new(), backfill_days: 1, operator_token_file: None, authserv_id: None, own_lists: Vec::new(), dns_server: None,
         };
         let p = parse_message("From: v@example.org\r\nSubject: Hi\r\nMessage-ID: <a@example.org>\r\n\r\nHello\r\n").unwrap();
-        let e = hand_over(&cfg, None, &p).await.unwrap_err();
+        let e = hand_over(&cfg, None, &p, &MailFacts::default()).await.unwrap_err();
         assert!(e.to_string().contains("403") && e.to_string().contains("operator_token_file"), "{e:#}");
-        let e = hand_over(&cfg, Some("stale"), &p).await.unwrap_err();
+        let e = hand_over(&cfg, Some("stale"), &p, &MailFacts::default()).await.unwrap_err();
         assert!(e.to_string().contains("refused the operator token"), "{e:#}");
-        let HandOver::Taken(v) = hand_over(&cfg, Some("s3cret"), &p).await.unwrap() else { panic!("not taken") };
+        let HandOver::Taken(v) = hand_over(&cfg, Some("s3cret"), &p, &MailFacts::default()).await.unwrap() else { panic!("not taken") };
         assert_eq!(v["duplicate"], false);
     }
 
@@ -715,7 +919,7 @@ mod tests {
         Config {
             hub_admin_url: hub, imap_url: "imaps://imap.example.org/INBOX".into(), netrc_file: "/nonexistent".into(),
             curl: default_curl(), state_file: dir.join("state.json"), ignore_from: Vec::new(), backfill_days: 1,
-            operator_token_file: None,
+            operator_token_file: None, authserv_id: None, own_lists: Vec::new(), dns_server: None,
         }
     }
 
@@ -737,7 +941,7 @@ mod tests {
             (7, mail("c@example.org", "<seven@example.org>")),
         ].into();
         let mut state = CarrierState { last_uid: Some(4) };
-        let n = carry(&cfg, None, &mut state, vec![5, 6, 7], false, |uid| {
+        let n = carry(&cfg, None, &mut state, vec![5, 6, 7], false, true, |uid| {
             let raw = inbox[&uid].clone();
             async move { Ok(raw) }
         }).await.expect("the pass carries on past a refusal");
@@ -774,7 +978,7 @@ mod tests {
             (7, mail("c@example.org", "<seven@example.org>")),
         ].into();
         let mut state = CarrierState { last_uid: Some(4) };
-        let e = carry(&cfg, None, &mut state, vec![5, 6, 7], false, |uid| {
+        let e = carry(&cfg, None, &mut state, vec![5, 6, 7], false, true, |uid| {
             let raw = inbox[&uid].clone();
             async move { Ok(raw) }
         }).await.unwrap_err();
@@ -792,7 +996,7 @@ mod tests {
             (6, mail("c@example.org", "<six@example.org>")),
         ].into();
         let mut state = CarrierState { last_uid: Some(4) };
-        let e = carry(&cfg, None, &mut state, vec![5, 6], false, |uid| {
+        let e = carry(&cfg, None, &mut state, vec![5, 6], false, true, |uid| {
             let raw = inbox[&uid].clone();
             async move { Ok(raw) }
         }).await.unwrap_err();
@@ -804,11 +1008,141 @@ mod tests {
         // A hub that cannot be reached at all is transient too.
         let cfg = cfg_for("http://127.0.0.1:1".into(), dir.path());
         let mut state = CarrierState { last_uid: Some(4) };
-        let r = carry(&cfg, None, &mut state, vec![5], false, |uid| {
+        let r = carry(&cfg, None, &mut state, vec![5], false, true, |uid| {
             let raw = inbox[&uid].clone();
             async move { Ok(raw) }
         }).await;
         assert!(r.is_err());
         assert_eq!(state.last_uid, Some(4));
+    }
+
+    const LIST_MAIL: &str = "Authentication-Results: mx.google.com;\r\n dmarc=fail (p=REJECT) header.from=x.example\r\n\
+        Authentication-Results: mx.google.com; dmarc=pass\r\nFrom: a@x.example\r\nSubject: Hi\r\nMessage-ID: <l@x>\r\n\
+        List-Id: Chapter mail <Chapter.Example.org>\r\nList-Unsubscribe: <mailto:u@x.example>\r\nPrecedence: list\r\n\r\nHello\r\n";
+
+    /// A chapter whose address is a Google Group gets list headers on every email, strangers' first
+    /// questions included. Naming the group keeps them from all reading as newsletters.
+    #[tokio::test]
+    async fn the_chapters_own_list_is_not_a_newsletter() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = cfg_for("http://127.0.0.1:1".into(), dir.path());
+        let p = parse_message(LIST_MAIL).unwrap();
+        assert!(facts_of(&cfg, &p).await.bulk);
+        assert_eq!(facts_of(&cfg, &p).await.auth, None, "no provider named, so nothing is believed");
+        for named in ["chapter.example.org", "<chapter.example.org>"] {
+            cfg.own_lists = vec![named.into()];
+            assert!(!facts_of(&cfg, &p).await.bulk);
+        }
+        let news = parse_message("From: n@x.example\r\nList-Id: <news.x.example>\r\n\r\nBuy\r\n").unwrap();
+        assert!(facts_of(&cfg, &news).await.bulk);
+        assert!(!facts_of(&cfg, &parse_message(&mail("a@x.example", "<1@x>")).unwrap()).await.bulk);
+    }
+
+    /// A DNS server that knows these names, refuses `_dmarc.broken.example`, and has nothing else.
+    async fn fake_dns() -> std::net::SocketAddr {
+        let sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = sock.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 600];
+            while let Ok((len, from)) = sock.recv_from(&mut buf).await {
+                let q = &buf[..len];
+                let is = |name: &str| q[2..] == dns_question(0, name)[2..];
+                let text = if is("_dmarc.bank.example") { Some("v=DMARC1; p=reject; sp=quarantine") }
+                    else if is("_dmarc.soft.example") { Some("v=DMARC1; p=none") } else { None };
+                let code = if is("_dmarc.broken.example") { 2 } else if text.is_some() { 0 } else { 3 };
+                let mut r = q.to_vec();
+                r[2] = 0x81;
+                r[3] = 0x80 | code;
+                if let Some(t) = text {
+                    r[7] = 1;
+                    // The name as a pointer, TXT, IN, a TTL; the record split in two strings.
+                    r.extend([0xC0, 12, 0, 16, 0, 1, 0, 0, 0, 60]);
+                    let (a, b) = t.split_at(5);
+                    r.extend(((t.len() + 2) as u16).to_be_bytes());
+                    for part in [a, b] {
+                        r.push(part.len() as u8);
+                        r.extend(part.as_bytes());
+                    }
+                }
+                let _ = sock.send_to(&r, from).await;
+            }
+        });
+        addr
+    }
+
+    #[tokio::test]
+    async fn the_policy_comes_from_dns_and_not_knowing_is_not_none() {
+        let dns = Some(fake_dns().await);
+        for (from, want) in [
+            ("a@bank.example", DmarcPolicy::Reject),
+            ("a@mail.bank.example", DmarcPolicy::Quarantine),
+            ("a@soft.example", DmarcPolicy::None),
+            ("a@broken.example", DmarcPolicy::Unknown),
+            ("a@nothing.example", DmarcPolicy::Unknown),
+            ("not an address", DmarcPolicy::Unknown),
+        ] {
+            assert_eq!(dmarc_policy(dns, from).await, want, "{from}");
+        }
+        assert_eq!(dmarc_policy(None, "a@bank.example").await, DmarcPolicy::Unknown);
+    }
+
+    /// Whatever a server sends back, reading it ends, and only a whole answer to this question counts.
+    #[test]
+    fn a_bad_dns_answer_is_no_answer() {
+        let q = dns_question(7, "_dmarc.x.example");
+        let mut ok = q.clone();
+        ok[2] = 0x81;
+        ok[7] = 1;
+        ok.extend([0xC0, 12, 0, 16, 0, 1, 0, 0, 0, 60, 0, 4, 3, b'a', b'b', b'c']);
+        assert_eq!(dns_texts(&q, &ok), Some(vec!["abc".to_string()]));
+        for cut in 0..ok.len() {
+            assert_eq!(dns_texts(&q, &ok[..cut]), None, "{cut}");
+        }
+        let wrong = |at: usize, v: u8| { let mut m = ok.clone(); m[at] = v; m };
+        assert_eq!(dns_texts(&q, &wrong(1, 8)), None, "another question's id");
+        assert_eq!(dns_texts(&q, &wrong(14, b'z')), None, "another name");
+        assert_eq!(dns_texts(&q, &wrong(2, 0x83)), None, "cut short by the server");
+        assert_eq!(dns_texts(&q, &wrong(2, 0x01)), None, "not a reply");
+    }
+
+    /// An older hub has no filter: what it would make a job of is still skipped here. A hub that
+    /// filters is handed everything, and the operator's list once.
+    #[tokio::test]
+    async fn auto_replies_go_to_a_hub_that_filters_and_never_to_one_that_does_not() {
+        use axum::{routing::{get, post}, Json, Router};
+        let (old, taken) = fake_hub().await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = cfg_for(old, dir.path());
+        cfg.ignore_from = vec!["hub@example.org".into()];
+        assert!(!hub_filters(&cfg, None, false).await.unwrap());
+        let inbox = [
+            "From: a@example.org\r\nMessage-ID: <auto@x>\r\nAuto-Submitted: auto-replied\r\n\r\nAway\r\n".to_string(),
+            mail("hub@example.org", "<own@x>"), mail("v@example.org", "<v@x>")];
+        for (filters, want) in [(false, vec!["<v@x>"]), (true, vec!["<auto@x>", "<own@x>", "<v@x>"])] {
+            taken.lock().unwrap().clear();
+            let mut state = CarrierState { last_uid: None };
+            carry(&cfg, None, &mut state, vec![0, 1, 2], false, filters, |uid| {
+                let raw = inbox[uid as usize].clone();
+                async move { Ok(raw) }
+            }).await.unwrap();
+            assert_eq!(*taken.lock().unwrap(), want);
+        }
+
+        let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+        let (g, done) = (got.clone(), got.clone());
+        let app = Router::new()
+            .route("/admin/api/chapter/intake/filter", get(move || { let n = done.lock().unwrap().len();
+                async move { Json(serde_json::json!({ "filters": true, "imported": n > 0 })) } }))
+            .route("/admin/api/chapter/intake/filter/import", post(move |Json(b): Json<serde_json::Value>| { g.lock().unwrap().push(b);
+                async { Json(serde_json::json!({ "imported": 1 })) } }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        cfg.hub_admin_url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        assert!(hub_filters(&cfg, None, true).await.unwrap());
+        assert!(got.lock().unwrap().is_empty(), "a dry run changes nothing");
+        for _ in 0..2 {
+            assert!(hub_filters(&cfg, None, false).await.unwrap());
+        }
+        assert_eq!(*got.lock().unwrap(), vec![serde_json::json!({ "addresses": ["hub@example.org"] })]);
     }
 }

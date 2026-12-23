@@ -46,6 +46,8 @@ mod roles;
 pub(crate) use roles::*;
 mod reports;
 pub(crate) use reports::*;
+mod filtered;
+pub(crate) use filtered::*;
 
 const HOME_LABEL: &[u8] = b"web4-hub chapter home v1\n";
 /// A chapter link minted after its person signed out everywhere: it also names their epoch.
@@ -278,6 +280,12 @@ pub(crate) struct IntakeMessage {
     pub subject: String,
     pub excerpt: String,
     pub received_at: DateTime<Utc>,
+    /// When the hub took it, by its own clock: `received_at` is whatever the sender wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken_at: Option<DateTime<Utc>>,
+    /// It failed the sender check, in a way that doesn't set it aside.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed_check: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -694,6 +702,7 @@ pub(crate) async fn home_page(State(s): State<RestState>, Path(token): Path<Stri
     html.push_str("</section>");
 
     html.push_str(&roles_section(&state, &book, &claim.token, &me, now));
+    html.push_str(&filtered_link(&s, &state, &claim.token, &me, now));
 
     // The roster: chapter leads run it; a committee lead adds to their own committee.
     let invited = load_notices(&s.paths.root).map(|f| f.invited).unwrap_or_default();
@@ -965,11 +974,9 @@ pub(crate) async fn move_event(
     if starts_at < now {
         return Err(ApiError::bad_request("that date has already passed"));
     }
-    // A step is known by its label at the end of the item's title: the chapter's steps now, then
-    // the built-in ones (an event planned before the chapter set its own).
-    let known: Vec<ch::ChecklistStep> = checklist_steps(&state).into_iter().chain(default_steps()).collect();
+    let tiers = [checklist_steps(&state), default_steps()];
     let items = items_of_event(&state, event_id).into_iter().filter(|c| c.is_open()).map(|c| {
-        let days = known.iter().find(|st| c.title.ends_with(&format!(": {}", st.label))).map(|st| st.days_before);
+        let days = step_days(c, &e.title, &tiers);
         let aim = match (days, target_of(c)) {
             (Some(days), _) => starts_at - chrono::Duration::days(days),
             (None, Some(had)) => had + (starts_at - e.starts_at),
@@ -982,6 +989,36 @@ pub(crate) async fn move_event(
         event_id: event_id.to_string(), from: e.starts_at, starts_at, items, by: me.to_string(), via, link_digest: digest,
     }).await?;
     Ok(Moved { index, starts_at, list_has_old_date: last_told_list(&state, event_id).is_some_and(|i| e.date_at(i) != starts_at) })
+}
+
+/// How many days before its event a job's step falls now, if that can be told; `None` keeps the
+/// job's own distance from the event (a move then shifts it by as much as the event moved).
+///
+/// `tiers` is the chapter's checklist, then the built-in one (an event planned before the chapter
+/// set its own). A job opened since #1091 names its step by id, and the step's current distance is
+/// read by that id, so renaming a step's label doesn't lose it. A job opened before then is known
+/// only by its title, "<event>: <label>":
+/// - a title that is exactly the event's title and a step's label is that step;
+/// - failing that, a label the title merely ends with is used only if every such label in the
+///   tier agrees on the distance. "Social: Venue: Confirm" ends with both "Confirm" and
+///   "Venue: Confirm", which used to be decided by the checklist's order, and could land the job
+///   19 days late (#1091). Where they disagree, the job keeps its own distance.
+///
+/// An id that names no step any more also keeps its own distance: the step it was opened for is
+/// gone, and a label match is not evidence of which step it was.
+fn step_days(c: &Commitment, event_title: &str, tiers: &[Vec<ch::ChecklistStep>]) -> Option<i64> {
+    if let Some(id) = &c.step_id {
+        return tiers.iter().find_map(|t| t.iter().find(|st| st.id == *id)).map(|st| st.days_before);
+    }
+    let agreed = |matches: Vec<i64>| -> Option<Option<i64>> {
+        let first = *matches.first()?;
+        Some(matches.iter().all(|d| *d == first).then_some(first))
+    };
+    let exact = |t: &Vec<ch::ChecklistStep>| agreed(t.iter()
+        .filter(|st| c.title == item_title(event_title, &st.label)).map(|st| st.days_before).collect());
+    let suffix = |t: &Vec<ch::ChecklistStep>| agreed(t.iter()
+        .filter(|st| c.title.ends_with(&format!(": {}", st.label))).map(|st| st.days_before).collect());
+    tiers.iter().find_map(exact).or_else(|| tiers.iter().find_map(suffix)).flatten()
 }
 
 /// Plan an event and open its checklist. `by` is the planner (a party, or the operator's id).
@@ -1052,6 +1089,7 @@ pub(crate) async fn plan_event(
             group: Some(ch::event_group(&event_id)),
             // The step's own date. The window above is capped, so for an event far off it ends first.
             target_at: Some(target),
+            step_id: Some(st.id.clone()),
         }).await?;
         opened.push(serde_json::json!({ "commitment_id": commitment_id, "title": label, "entry_index": index }));
     }
@@ -1154,6 +1192,7 @@ pub(crate) async fn add_todo(
         basis: if owner.party_id == by { Basis::TakenBySelf } else { Basis::NamedByOther },
         group: None,
         target_at: Some(by_when),
+        step_id: None,
     }).await?;
     Ok(serde_json::json!({ "opened": true, "commitment_id": commitment_id, "entry_index": index }))
 }
@@ -1353,6 +1392,10 @@ pub(crate) fn request_head(s: &RestState, state: &HubState, c: &Commitment, owne
         Some(m) => {
             html.push_str(&format!("<h1>{}</h1><p><b>{}</b> &lt;{}&gt;<br><span class=\"muted\">{}</span></p><pre>{}</pre>",
                 esc(&m.subject), esc(&m.from_name), esc(&m.from_address), esc(&local_time(m.received_at)), esc(&m.excerpt)));
+            if m.failed_check {
+                html.push_str("<p class=\"standing\">This failed the sender check, so it may not be from who it says. Forwarded mail \
+                    can fail it too. Be careful with links and requests for money.</p>");
+            }
             html.push_str(&format!("<p>{}</p>", esc(&who)));
             html.push_str(&format!("<p><a class=\"button\" href=\"{}\">Reply from your email</a></p>",
                 esc(&mailto(&m.from_address, &m.subject))));
@@ -1445,6 +1488,7 @@ pub(crate) async fn pass_request(
         basis: Basis::NamedByOther,
         group: Some(ch::request_group(&r.request_id)),
         target_at: None,
+        step_id: None,
     }).await?;
     let index = chapter_witness(s, passed).await?;
     Ok(serde_json::json!({ "passed": true, "to": to.name, "commitment_id": new_id, "entry_index": index }))
@@ -1610,6 +1654,9 @@ pub(crate) struct IntakeBody {
     pub text: String,
     #[serde(default)]
     pub received_at: Option<DateTime<Utc>>,
+    /// What the carrier saw about the sender and the kind of mail. An older carrier sends none.
+    #[serde(default)]
+    pub facts: Option<hub_lib::intake_filter::MailFacts>,
 }
 
 /// `POST /admin/api/chapter/intake` — one inbound email, from the intake carrier. It becomes a
@@ -1642,26 +1689,56 @@ pub(crate) async fn intake(s: &RestState, body: IntakeBody) -> Result<serde_json
         return Err(ApiError::bad_request("message_id is required"));
     }
     let from_address = check_address(&body.from_address)?;
+    let subject = clip(body.subject.lines().next().unwrap_or(""), MAX_SUBJECT_CHARS);
+    let now = Utc::now();
+    let mut mail = IntakeMessage {
+        message_id,
+        from_name: clip(&body.from_name, 80),
+        from_address,
+        subject: if subject.is_empty() { "(no subject)".to_string() } else { subject },
+        excerpt: clip(&body.text, MAX_EXCERPT_CHARS),
+        received_at: body.received_at.unwrap_or(now),
+        taken_at: Some(now),
+        failed_check: false,
+    };
     let _serial = COMMITMENT_LOCK.lock().await;
+    let requests = load_intake(&s.paths.root)?;
+    // A message already on its way to being a request was let through once. It isn't judged again.
+    if !requests.requests.values().any(|m| m.message_id == mail.message_id) {
+        let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
+        mail_route(&state)?;
+        if let Some(set_aside) = filter_mail(s, &state, &requests, &mut mail, &body.facts.unwrap_or_default(), now).await? {
+            return Ok(set_aside);
+        }
+    }
+    open_request(s, mail).await
+}
+
+/// The committee that answers the chapter's email, and who a new one goes to.
+///
+/// The chapter not being set up to take mail yet is the hub's state, not the message's fault:
+/// 503, so the carrier keeps the message and tries again. A 4xx here would tell it to quarantine
+/// every message that arrives until someone sets the inbox committee up.
+fn mail_route(state: &HubState) -> Result<(&Committee, PartyRef, PartyRef), ApiError> {
+    let not_ready = |m: &str| ApiError { status: StatusCode::SERVICE_UNAVAILABLE, message: m.to_string() };
+    let inbox = state.chapter.inbox().ok_or_else(|| not_ready("no committee answers the chapter's address yet"))?;
+    let (owner, backup) = request_pair(state, inbox).ok_or_else(|| not_ready("answering the chapter's email needs two people"))?;
+    Ok((inbox, owner, backup))
+}
+
+/// Make one email a job for whoever answers the chapter's email. The same message twice opens one
+/// job. The caller holds [`COMMITMENT_LOCK`].
+pub(crate) async fn open_request(s: &RestState, mail: IntakeMessage) -> Result<serde_json::Value, ApiError> {
     let mut file = load_intake(&s.paths.root)?;
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
     // A message is a duplicate once its request is on the record. The message is stored before
     // its job is opened, so one whose job was never recorded (the write after the save failed) is
     // still in the file: the retry finishes it under the same request, and is not a duplicate.
-    let stored = file.requests.iter().find(|(_, m)| m.message_id == message_id).map(|(rid, _)| rid.clone());
+    let stored = file.requests.iter().find(|(_, m)| m.message_id == mail.message_id).map(|(rid, _)| rid.clone());
     if let Some(rid) = stored.as_ref().filter(|rid| state.chapter.requests.contains_key(*rid)) {
         return Ok(serde_json::json!({ "received": true, "duplicate": true, "request_id": rid }));
     }
-    // The chapter not being set up to take mail yet is the hub's state, not the message's fault:
-    // 503, so the carrier keeps the message and tries again. A 4xx here would tell it to quarantine
-    // every message that arrives until someone sets the inbox committee up.
-    let not_ready = |m: &str| ApiError { status: StatusCode::SERVICE_UNAVAILABLE, message: m.to_string() };
-    let inbox = state.chapter.inbox()
-        .ok_or_else(|| not_ready("no committee answers the chapter's address yet"))?;
-    let (owner, backup) = request_pair(&state, inbox)
-        .ok_or_else(|| not_ready("answering the chapter's email needs two people"))?;
-    let subject = clip(body.subject.lines().next().unwrap_or(""), MAX_SUBJECT_CHARS);
-    let subject = if subject.is_empty() { "(no subject)".to_string() } else { subject };
+    let (inbox, owner, backup) = mail_route(&state)?;
     let resumed = stored.is_some();
     let request_id = stored.unwrap_or_else(ch::new_id);
     // The job an earlier try opened for this request, if that write landed and the next didn't.
@@ -1669,21 +1746,13 @@ pub(crate) async fn intake(s: &RestState, body: IntakeBody) -> Result<serde_json
     let opened = state.commitments.values().find(|c| c.group.as_deref() == Some(group.as_str()))
         .map(|c| c.commitment_id.clone());
     let commitment_id = opened.clone().unwrap_or_else(|| Uuid::new_v4().to_string());
-    let title: String = format!("Email: {subject}").chars().take(commitments::MAX_TITLE_LEN).collect();
+    let title: String = format!("Email: {}", mail.subject).chars().take(commitments::MAX_TITLE_LEN).collect();
     // A request finished on a retry keeps the time its message was stored with.
-    let received_at = file.requests.get(&request_id).map(|m| m.received_at)
-        .unwrap_or_else(|| body.received_at.unwrap_or_else(Utc::now));
+    let received_at = file.requests.get(&request_id).map(|m| m.received_at).unwrap_or(mail.received_at);
     // The message goes to the intake file first: a job whose message is missing is worse than a
     // stored message whose job failed to open (the carrier retries, and the retry finishes it).
     if !resumed {
-        file.requests.insert(request_id.clone(), IntakeMessage {
-            message_id,
-            from_name: clip(&body.from_name, 80),
-            from_address,
-            subject,
-            excerpt: clip(&body.text, MAX_EXCERPT_CHARS),
-            received_at,
-        });
+        file.requests.insert(request_id.clone(), mail);
         save_intake(&s.paths.root, &file)?;
     }
     if opened.is_none() {
@@ -1699,6 +1768,7 @@ pub(crate) async fn intake(s: &RestState, body: IntakeBody) -> Result<serde_json
             basis: Basis::NamedByOther,
             group: Some(group),
             target_at: None,
+            step_id: None,
         }).await?;
     }
     let index = chapter_witness(s, HubEvent::RequestReceived {
@@ -2476,7 +2546,7 @@ mod tests {
     async fn intake_says_which_refusals_are_the_message_and_which_are_the_hub() {
         let (_dir, s) = fresh_rest_state(None).await;
         let body = |id: &str, from: &str| IntakeBody { message_id: id.into(), from_name: String::new(),
-            from_address: from.into(), subject: "Hi".into(), text: String::new(), received_at: None };
+            from_address: from.into(), subject: "Hi".into(), text: String::new(), received_at: None, facts: None };
         let status = |r: Result<serde_json::Value, ApiError>| r.unwrap_err().status;
         assert_eq!(status(intake(&s, body(&"x".repeat(301), "v@example.org")).await), StatusCode::BAD_REQUEST);
         assert_eq!(status(intake(&s, body("<a@example.org>", "not an address")).await), StatusCode::BAD_REQUEST);
@@ -2494,7 +2564,7 @@ mod tests {
         let (nat, yem) = (contact(&s, "Natalie Lead").await, contact(&s, "Yemaya Co").await);
         committee(&s, "Chapter leads", vec![nat.clone(), yem.clone()], vec![], true).await;
         let body = || IntakeBody { message_id: "<half@example.org>".into(), from_name: "Venue Person".into(),
-            from_address: "venue@example.org".into(), subject: "Hosting?".into(), text: "We'd love to.".into(), received_at: None };
+            from_address: "venue@example.org".into(), subject: "Hosting?".into(), text: "We'd love to.".into(), received_at: None, facts: None };
         // The state a failed job write leaves: the message in the intake file, nothing on the record.
         let rid = ch::new_id();
         {
@@ -2502,7 +2572,7 @@ mod tests {
             let mut file = load_intake(&s.paths.root).unwrap();
             file.requests.insert(rid.clone(), IntakeMessage { message_id: "<half@example.org>".into(),
                 from_name: "Venue Person".into(), from_address: "venue@example.org".into(), subject: "Hosting?".into(),
-                excerpt: "We'd love to.".into(), received_at: Utc::now() });
+                excerpt: "We'd love to.".into(), received_at: Utc::now(), taken_at: None, failed_check: false });
             save_intake(&s.paths.root, &file).unwrap();
         }
         assert!(state_of(&s).chapter.requests.is_empty() && state_of(&s).commitments.is_empty());
@@ -2640,7 +2710,7 @@ mod tests {
         let (nat, yem) = (contact(&s, "Natalie Lead").await, contact(&s, "Yemaya Co").await);
         committee(&s, "Chapter leads", vec![nat.clone(), yem.clone()], vec![], true).await;
         let v = intake(&s, IntakeBody { message_id: "<signout@example.org>".into(), from_name: "Venue Person".into(),
-            from_address: "venue@example.org".into(), subject: "Hosting?".into(), text: "We'd love to.".into(), received_at: None })
+            from_address: "venue@example.org".into(), subject: "Hosting?".into(), text: "We'd love to.".into(), received_at: None, facts: None })
             .await.expect("intake");
         let job = v["commitment_id"].as_str().unwrap().to_string();
         let key = { let _serial = COMMITMENT_LOCK.lock().await; link_key_or_create(&s.paths.root).unwrap() };
@@ -2712,7 +2782,7 @@ mod tests {
         let partners = committee(&s, "Partnerships", vec![pat.clone()], vec![quinn.clone()], false).await;
         let body = || IntakeBody { message_id: "<abc@example.org>".into(), from_name: "Venue Person".into(),
             from_address: "venue@example.org".into(), subject: "Hosting your January event?".into(),
-            text: "We'd love to host.".into(), received_at: None };
+            text: "We'd love to host.".into(), received_at: None, facts: None };
         let first = intake(&s, body()).await.expect("intake");
         let again = intake(&s, body()).await.expect("intake again");
         assert_eq!(again["duplicate"], true);
@@ -2911,6 +2981,104 @@ mod tests {
             let item = items_of_event(&state_of(&s), &id).into_iter().find(|c| c.title.ends_with(label)).unwrap().clone();
             assert_eq!((starts - target_of(&item).unwrap()).num_days(), days, "{label}");
         }
+    }
+
+    fn step(id: &str, label: &str, days_before: i64) -> StepBody {
+        StepBody { id: id.into(), label: label.into(), days_before, team: None, optional: false }
+    }
+
+    async fn move_to(s: &RestState, event_id: &str, days: i64, by: &PartyRef) {
+        let _serial = COMMITMENT_LOCK.lock().await;
+        move_event(s, event_id, &EventMoveBody { date: in_days(days), time: String::new() }, &by.party_id, AckVia::Link, None)
+            .await.expect("move");
+    }
+
+    /// Each open job of an event, by `key`, with how many days before the event it now aims.
+    fn offsets(s: &RestState, event_id: &str, key: impl Fn(&Commitment) -> String) -> Vec<(String, i64)> {
+        let st = state_of(s);
+        let starts = st.chapter.events[event_id].starts_at;
+        let mut v: Vec<(String, i64)> = items_of_event(&st, event_id).into_iter()
+            .map(|c| (key(c), (starts - target_of(c).unwrap()).num_days())).collect();
+        v.sort();
+        v
+    }
+
+    /// #1091 (NOVA): "Social: Venue: Confirm" ends with both "Confirm" and "Venue: Confirm". A move
+    /// took whichever the checklist listed first, so with "Confirm" first the venue job landed 2
+    /// days out instead of 21. A job now names its step by id: either order, and after the step's
+    /// label is renamed, a move applies the step's current distance.
+    #[tokio::test]
+    async fn a_move_finds_each_step_by_its_id_in_either_order_and_after_a_rename() {
+        for flip in [false, true] {
+            let (_dir, s) = fresh_rest_state(None).await;
+            let (cleo, al, sam, events) = chapter_with_a_lead(&s).await;
+            let ordered = |mut v: Vec<StepBody>| { if flip { v.reverse(); } ChecklistBody { steps: v } };
+            set_steps(&s, &cleo, ordered(vec![step("confirm", "Confirm", 2), step("venue", "Venue: Confirm", 21)]))
+                .await.expect("set");
+            let planned = plan_with(&s, &cleo, &events, &al, &sam, "Social", 60, None).await.expect("plan");
+            let id = planned["event_id"].as_str().unwrap().to_string();
+            let by_step = |c: &Commitment| c.step_id.clone().expect("a planned job names its step");
+            assert_eq!(offsets(&s, &id, by_step), vec![("confirm".into(), 2), ("venue".into(), 21)], "planned, flip={flip}");
+            move_to(&s, &id, 100, &cleo).await;
+            assert_eq!(offsets(&s, &id, by_step), vec![("confirm".into(), 2), ("venue".into(), 21)], "moved, flip={flip}");
+            // The venue step renamed and re-dated: its jobs keep their old titles, and still follow it.
+            set_steps(&s, &cleo, ordered(vec![step("confirm", "Confirm", 3), step("venue", "Venue booked", 25)]))
+                .await.expect("set again");
+            move_to(&s, &id, 90, &cleo).await;
+            assert_eq!(offsets(&s, &id, by_step), vec![("confirm".into(), 3), ("venue".into(), 25)], "renamed, flip={flip}");
+            assert!(items_of_event(&state_of(&s), &id).iter().any(|c| c.title == "Social: Venue: Confirm"));
+        }
+    }
+
+    /// #1091, a job opened before jobs named their step: its title is all a move has. A title that
+    /// is exactly the event's and a step's label is that step, whichever order the checklist lists
+    /// them in. One that only ends with labels that disagree, or with no label at all, keeps its
+    /// own distance from the event. Replayed from the ledger, which is what `state_of` reads.
+    #[tokio::test]
+    async fn a_legacy_job_is_found_by_its_exact_title_and_an_ambiguous_one_keeps_its_distance() {
+        for flip in [false, true] {
+            let (_dir, s) = fresh_rest_state(None).await;
+            let (cleo, al, sam, events) = chapter_with_a_lead(&s).await;
+            let mut steps = vec![step("confirm", "Confirm", 2), step("venue", "Venue: Confirm", 21)];
+            if flip { steps.reverse(); }
+            set_steps(&s, &cleo, ChecklistBody { steps }).await.expect("set");
+            let planned = plan_with(&s, &cleo, &events, &al, &sam, "Social", 60, Some(vec![])).await.expect("plan");
+            let id = planned["event_id"].as_str().unwrap().to_string();
+            let starts = state_of(&s).chapter.events[&id].starts_at;
+            let legacy = |title: &str, days: i64| HubEvent::CommitmentOpened {
+                commitment_id: Uuid::new_v4().to_string(), title: title.into(), owner: al.clone(), backup: sam.clone(),
+                leads_role: ch::committee_role(&events), ladder: vec![48, BACKUP_WINDOW_HOURS], due_at: None,
+                recorded_by: s.sovereign_lct_id, basis: Basis::NamedByOther, group: Some(ch::event_group(&id)),
+                target_at: Some(starts - chrono::Duration::days(days)), step_id: None,
+            };
+            {
+                let _serial = COMMITMENT_LOCK.lock().await;
+                for (title, days) in [("Social: Confirm", 2), ("Social: Venue: Confirm", 21),
+                    ("Social: Old: Venue: Confirm", 30), ("Social: Doors open", 9)] {
+                    let ev = legacy(title, days);
+                    // Ledger compatibility: a job with no step serializes as it always did.
+                    let text = serde_json::to_string(&ev).unwrap();
+                    assert!(!text.contains("step_id"), "{text}");
+                    assert!(matches!(serde_json::from_str::<HubEvent>(&text).unwrap(),
+                        HubEvent::CommitmentOpened { step_id: None, .. }));
+                    checked_witness(&s, ev).await.expect("legacy job");
+                }
+            }
+            move_to(&s, &id, 100, &cleo).await;
+            assert_eq!(offsets(&s, &id, |c| c.title.clone()), vec![
+                ("Social: Confirm".into(), 2),
+                ("Social: Doors open".into(), 9),         // no step has that label: its own distance
+                ("Social: Old: Venue: Confirm".into(), 30), // ends with both labels: its own distance
+                ("Social: Venue: Confirm".into(), 21),
+            ], "flip={flip}");
+        }
+        // And a job that names its step says so on the ledger.
+        let named = HubEvent::CommitmentOpened { commitment_id: "j".into(), title: "t".into(),
+            owner: PartyRef { party_id: "a".into(), kind: PartyKind::Contact },
+            backup: PartyRef { party_id: "b".into(), kind: PartyKind::Contact }, leads_role: "r".into(), ladder: vec![1],
+            due_at: None, recorded_by: Uuid::nil(), basis: Basis::NamedByOther, group: None, target_at: None,
+            step_id: Some("venue".into()) };
+        assert!(serde_json::to_string(&named).unwrap().contains("\"step_id\":\"venue\""));
     }
 
     #[test]

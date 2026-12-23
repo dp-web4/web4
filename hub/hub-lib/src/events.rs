@@ -1097,6 +1097,13 @@ pub enum HubEvent {
         /// as they always did.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target_at: Option<DateTime<Utc>>,
+        /// The chapter layer: the checklist step an event's job was opened for (the step's `id`).
+        /// A move reads the step's current distance from the event by this id, not by the label
+        /// at the end of the title (#1091). Absent on every commitment written before it, and on
+        /// every job that is not a checklist step, and serialized only when set, so earlier
+        /// entries hash as they always did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step_id: Option<String>,
     },
 
     /// Commitments K1: a party of the commitment acknowledged it. `via` says how the word
@@ -1602,6 +1609,35 @@ pub enum HubEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         link_digest: Option<String>,
     },
+    /// An email to the chapter was set aside instead of becoming a job (chapter roles PRD §4).
+    /// `message_digest` is keyed with the hub's own key: no sender and no text is here.
+    IntakeFiltered {
+        message_digest: String,
+        rule: crate::intake_filter::FilterRule,
+        /// The chapter's assistant decided, with a reason of this digest. Never yet: S5.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        by_agent: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason_digest: Option<String>,
+    },
+    /// Whoever answers the chapter's email said a filtered message isn't spam.
+    IntakeReleased {
+        message_digest: String,
+        by: String,
+        via: crate::commitments::AckVia,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link_digest: Option<String>,
+    },
+    /// A sender was put on, or taken off, the list of who is always or never accepted.
+    IntakeListChanged {
+        list: crate::intake_filter::ListName,
+        added: bool,
+        entry_digest: String,
+        by: crate::chapter_roles::RoleActor,
+        via: crate::commitments::AckVia,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link_digest: Option<String>,
+    },
     /// The chapter's front page (`hub/docs/PRD_CHAPTER_FRONT_PAGE.md`): a chapter lead appointed
     /// a **page maintainer**, a role that lead fills with their own AI assistant. `label` is what
     /// the lead calls the assistant ("Claude"). The maintainer acts through a link minted for
@@ -1874,6 +1910,9 @@ impl HubEvent {
         "role_offer_confirmed",
         "role_offer_answered",
         "chapter_role_notice_given",
+        "intake_filtered",
+        "intake_released",
+        "intake_list_changed",
         "client_registered",
         "client_revoked",
         "client_key_set",
@@ -2015,6 +2054,9 @@ impl HubEvent {
             Self::RoleOfferConfirmed { .. } => "role_offer_confirmed",
             Self::RoleOfferAnswered { .. } => "role_offer_answered",
             Self::ChapterRoleNoticeGiven { .. } => "chapter_role_notice_given",
+            Self::IntakeFiltered { .. } => "intake_filtered",
+            Self::IntakeReleased { .. } => "intake_released",
+            Self::IntakeListChanged { .. } => "intake_list_changed",
             Self::ClientRegistered { .. } => "client_registered",
             Self::ClientRevoked { .. } => "client_revoked",
             Self::ClientKeySet { .. } => "client_key_set",

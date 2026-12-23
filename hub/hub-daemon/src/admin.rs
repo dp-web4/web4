@@ -1536,6 +1536,18 @@ fn event_summary(event: &HubEvent) -> String {
         HubEvent::ChapterActDiscarded { proposal_id, by, .. } => format!(
             "🗑 waiting act <code>{}</code> discarded by <code>{}</code>", html_escape(proposal_id), html_escape(by),
         ),
+        HubEvent::IntakeFiltered { message_digest, rule, .. } => format!(
+            "🧹 email <code>{}</code> filtered: {}", html_escape(&message_digest[..message_digest.len().min(12)]), rule.as_str(),
+        ),
+        HubEvent::IntakeReleased { message_digest, by, .. } => format!(
+            "📥 filtered email <code>{}</code> is not spam, says <code>{}</code>",
+            html_escape(&message_digest[..message_digest.len().min(12)]), html_escape(by),
+        ),
+        HubEvent::IntakeListChanged { list, added, by, .. } => format!(
+            "🧹 a sender was {} the “{}” list <span class=\"muted\">(by {})</span>", if *added { "put on" } else { "taken off" },
+            match list { hub_lib::intake_filter::ListName::Allow => "always accept", hub_lib::intake_filter::ListName::Block => "never accept" },
+            match by { hub_lib::chapter_roles::RoleActor::Party(id) => html_escape(id), hub_lib::chapter_roles::RoleActor::Sovereign => "the Sovereign".into() },
+        ),
         HubEvent::ChapterRoleHeld { role, holders, by, basis, .. } => {
             use hub_lib::chapter_roles::{HoldBasis, RoleActor};
             let who: Vec<String> = holders.all().iter().filter_map(|h| h.party()).map(party_label).collect();
