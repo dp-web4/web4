@@ -10,7 +10,7 @@ Two distinct documents govern a chapter, and it's worth keeping them straight:
   says *what the hub will and won't do*. Unlike the charter, hub law is
   **machine-readable and enforced**: the PolicyEntity gate evaluates acts and
   gated reads against it before anything commits. Not every act asks it yet:
-  the commitment and event acts listed under "Acts the law does not see yet"
+  the chapter acts listed under "Acts the law does not see yet"
   are checked by fixed code, and a norm naming them has no effect today.
 
 This doc is about hub law — the enforced half.
@@ -197,24 +197,80 @@ The commitment and event routes record through `checked_witness`
 (`hub-daemon/src/rest/commitments.rs`) and `chapter_witness`
 (`rest/commitments/chapter.rs`), which both end in `witness_event` (`rest.rs`). They
 check the projection and the law's **hash** (`ensure_law_integrity_for_write`); none
-of them evaluates a norm. These acts are authorised by fixed checks (owner, backup, committee
-lead) under `COMMITMENT_LOCK`, and a `deny` or `escalate` norm naming them does
-nothing today:
+of them evaluates a norm. A `deny` or `escalate` norm naming one of the acts below
+does nothing today.
+
+**Scope of this list.** It covers every production call to `checked_witness` and
+`chapter_witness` under `hub-daemon/src/rest/commitments/` (test modules excluded), read
+at this doc's base commit. It makes no claim about the society-level acts recorded
+elsewhere in `rest.rs`, `rest/routing.rs`, `rest/mailbox.rs` or `rest/unlock.rs`
+(members, LCTs, roles, law amendments, routers, vault unlock). Those are not chapter
+acts, and this section neither lists them nor says they are governed.
+
+*Acts a person takes, authorised by fixed checks* (owner, backup, committee lead,
+chapter lead, or the person themselves), under `COMMITMENT_LOCK`:
 
 - opening, acknowledging, moving, escalating and resolving a commitment
   (`CommitmentOpened`, `CommitmentAcknowledged`, `CommitmentMoved`,
   `CommitmentEscalated`, `CommitmentResolved`), and changing its backup
   (`CommitmentBackupChanged`);
 - planning, moving and closing a chapter event (`ChapterEventPlanned`,
-  `ChapterEventMoved`, `ChapterEventClosed`), and passing a request (`RequestPassed`);
-- delivering a nudge (`NudgeDelivered`).
+  `ChapterEventMoved`, `ChapterEventClosed`), and listing an event or publishing its
+  recap on the front door (`ChapterEventListed`, `ChapterRecapPublished`);
+- passing a request on (`RequestPassed`);
+- creating a committee, adding or removing a member, and leaving the chapter: all
+  recorded as `CommitteeSet`. This is committee **membership and creation**, and it is
+  not the same as committee **plans and needs** (`CommitteePlanSet`,
+  `CommitteeNeedPosted`, `CommitteeNeedOffered`, `CommitteeNeedClosed`), which do ask
+  the law;
+- declining a role offer (`RoleOfferAnswered` with answer `Declined`). Accepting an
+  offer and giving notice do ask the law;
+- joining or leaving the chapter as a citizen, and changing one's preferences
+  (`ChapterCitizenJoined`, `ChapterCitizenLeft`, `ChapterPrefsChanged`).
 
-The chapter acts that do ask the law go through `governed_act`
-(`rest/commitments/chapter/second_hand.rs`): the checklist, committee plans and needs,
-broadcasts, role offers and holds, and intake release. `PRD_HUB_WORK_MANAGEMENT.md`
-§2.1 records this gap, and its section 9 (W0a, W0b) plans to move the remaining acts
-under the law. Until then, read a law's silence about one of the acts above as
-"the code decides", not as "allow".
+*Acts the operator takes* (the sovereign, on the operator surfaces): setting a
+committee by operator (`CommitteeSet` with an operator `set_by`), registering,
+revoking and re-keying a client (`ClientRegistered`, `ClientRevoked`,
+`ClientKeySet`), voiding a party's credentials (`PartyCredentialsVoided`), appointing
+the page maintainer (`ChapterMaintainerAppointed`), carrying a role holding over
+(`ChapterRoleHeld` with basis `Migrated`), and carrying the operator's old sender block
+over to the chapter's list (`IntakeListChanged`, in `chapter/filtered.rs`).
+
+*Events the hub generates itself*, where no person acts:
+
+- the sweep marking an overdue commitment missed or escalating it
+  (`CommitmentResolved` and `CommitmentEscalated` with `by: SWEEP_ACTOR`,
+  `rest/commitments.rs`);
+- delivering a nudge (`NudgeDelivered`);
+- an unanswered role offer lapsing (`RoleOfferAnswered` with answer `Lapsed`), and a
+  role passing back when its notice period ends (`ChapterRoleHeld` with basis
+  `HandedBack`, via `settle` → `write_hand_back` in `chapter/roles.rs`). The notice
+  itself was given through the law; the hand-back when it comes due is not
+  re-checked;
+- receiving a request by email (`RequestReceived`) and filtering incoming mail
+  (`IntakeFiltered`);
+- the page agent's answers (`ChapterAgentAnswered`).
+
+A norm cannot sensibly *escalate* a generated event, because there is no person to
+wait on. When W0a and W0b bring these acts under the law, the generated events need
+their own answer to that.
+
+**What does ask the law.** These chapter paths evaluate a norm before they witness:
+
+- `governed_act` (`rest/commitments/chapter/second_hand.rs`): the checklist,
+  committee plans and needs, broadcasts, role offers other than a Chapter-lead offer,
+  accepting an offer, giving notice, confirming an offer, and changing the
+  chapter's own intake lists and releasing filtered mail (`IntakeListChanged`,
+  `IntakeReleased`);
+- a Chapter-lead offer (`chapter/roles.rs`), which reads `evidence_law_says` itself
+  so that a lone lead is refused rather than left waiting;
+- `governed_witness` (`chapter/front_page.rs`) for front-page parts;
+- `report_law` (`chapter/reports.rs`) for a client's signed act reports
+  (`ClientActReported`), under the role `client`.
+
+`PRD_HUB_WORK_MANAGEMENT.md` §2.1 records this gap, and its section 9 (W0a, W0b)
+plans to move the remaining acts under the law. Until then, read a law's silence about
+one of the acts above as "the code decides", not as "allow".
 
 ### On the council path
 
