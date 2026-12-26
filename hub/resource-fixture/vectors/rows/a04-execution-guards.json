@@ -1,0 +1,219 @@
+[
+  {
+    "id": "A30-meter-inside-reservation",
+    "rows": ["§5 L109", "Legion capacity condition 4"],
+    "fixture": "sample",
+    "doc": "Use that fits the AMOUNT but spills outside the reserved window or slots is uncertain, not settled.",
+    "steps": [
+      {"op": {"kind": "charge"}, "expect": {"outcome": "accepted", "event": "CapacityCharged"}},
+      {"op": {"kind": "reserve", "request_id": "req-A", "executor": "A", "amount": 50, "window": [0, 50]}, "expect": {"outcome": "accepted", "event": "ResourceReserved"}},
+      {"op": {"kind": "claim", "reservation": "req-A"}, "expect": {"outcome": "accepted", "event": "DispatchClaimed"}},
+      {"op": {"kind": "advance_clock", "to": 62}, "expect": {"outcome": "ok"}},
+      {"op": {"kind": "settle", "reservation": "req-A", "receipt": {"id": "rcpt-spill", "used": 32, "interval": [30, 62]}},
+       "doc": "use=32 on [30,62) against [0,50).",
+       "expect": {"outcome": "accepted", "event": "ReservationUncertain", "state": {"held": 50, "discharged_adp": 0, "grant_free": 50}}}
+    ]
+  },
+  {
+    "id": "A31-meter-receipt-guards",
+    "rows": ["§5 L109"],
+    "fixture": "sample",
+    "steps": [
+      {"op": {"kind": "charge"}, "expect": {"outcome": "accepted", "event": "CapacityCharged"}},
+      {"op": {"kind": "reserve", "request_id": "req-A", "executor": "A", "amount": 50, "window": [0, 50]}, "expect": {"outcome": "accepted", "event": "ResourceReserved"}},
+      {"op": {"kind": "claim", "reservation": "req-A"}, "expect": {"outcome": "accepted", "event": "DispatchClaimed"}},
+      {"op": {"kind": "advance_clock", "to": 50}, "expect": {"outcome": "ok"}},
+      {"op": {"kind": "settle", "reservation": "req-A", "receipt": {"id": "rcpt-u", "used": 20, "interval": [0, 20], "signer": null}},
+       "doc": "Unsigned receipt.",
+       "expect": {"outcome": "refused", "code": "INVALID_OR_UNVERIFIED_PROOF", "state": {"held": 50, "discharged_adp": 0}}},
+      {"op": {"kind": "settle", "reservation": "req-A", "receipt": {"id": "rcpt-k", "used": 20, "interval": [0, 20], "signer": "syn:key/executor"}},
+       "doc": "Receipt signed by the claimant/executor, not the meter.",
+       "expect": {"outcome": "refused", "code": "INVALID_OR_UNVERIFIED_PROOF", "state": {"held": 50}}},
+      {"op": {"kind": "settle", "reservation": "req-A", "receipt": {"id": "rcpt-s", "used": 20, "interval": [0, 20], "slots": 2}},
+       "doc": "More slots used than reserved, amount fits.",
+       "expect": {"outcome": "accepted", "event": "ReservationUncertain", "state": {"held": 50, "discharged_adp": 0}}}
+    ]
+  },
+  {
+    "id": "A32-over-cap-and-exact-cap",
+    "rows": ["§5 L109"],
+    "fixture": "k2",
+    "steps": [
+      {"op": {"kind": "charge"}, "expect": {"outcome": "accepted", "event": "CapacityCharged"}},
+      {"op": {"kind": "reserve", "request_id": "r-over", "executor": "A", "amount": 20, "slots": 1, "window": [0, 20]}, "expect": {"outcome": "accepted"}},
+      {"op": {"kind": "reserve", "request_id": "r-exact", "executor": "B", "amount": 20, "slots": 1, "window": [0, 20]}, "expect": {"outcome": "accepted"}},
+      {"op": {"kind": "claim", "reservation": "r-over"}, "expect": {"outcome": "accepted", "event": "DispatchClaimed"}},
+      {"op": {"kind": "claim", "reservation": "r-exact"}, "expect": {"outcome": "accepted", "event": "DispatchClaimed"}},
+      {"op": {"kind": "advance_clock", "to": 20}, "expect": {"outcome": "ok"}},
+      {"op": {"kind": "settle", "reservation": "r-over", "receipt": {"id": "rc-over", "used": 25, "interval": [0, 20]}},
+       "doc": "Over-cap meter: never truncated to the cap and never billed beyond it; held as an incident.",
+       "expect": {"outcome": "accepted", "event": "ReservationUncertain", "state": {"held": 40, "discharged_adp": 0}}},
+      {"op": {"kind": "settle", "reservation": "r-exact", "receipt": {"id": "rc-exact", "used": 20, "interval": [0, 20]}},
+       "doc": "Full exact cap settles.",
+       "expect": {"outcome": "accepted", "event": "ResourceSettled", "state": {"held": 20, "discharged_adp": 20, "grant_free": 160}}},
+      {"op": {"kind": "settle", "reservation": "r-over", "receipt": {"id": "rc-exact", "used": 20, "interval": [0, 20]}},
+       "doc": "A receipt ID already used by another reservation cannot settle this one.",
+       "expect": {"outcome": "refused", "code": "CONFLICTING_DUPLICATE", "state": {"held": 20, "discharged_adp": 20}}}
+    ]
+  },
+  {
+    "id": "A33-unknown-outcome-holds-and-escalates-once",
+    "rows": ["§5 L97 alternate branch", "§5 L110", "§5 L111", "§4 L79 deadline", "HUB H3"],
+    "fixture": "sample",
+    "steps": [
+      {"op": {"kind": "charge"}, "expect": {"outcome": "accepted", "event": "CapacityCharged"}},
+      {"op": {"kind": "reserve", "request_id": "req-A", "executor": "A", "amount": 50, "window": [0, 50]}, "expect": {"outcome": "accepted", "event": "ResourceReserved"}},
+      {"op": {"kind": "claim", "reservation": "req-A"}, "expect": {"outcome": "accepted", "event": "DispatchClaimed"}},
+      {"op": {"kind": "advance_clock", "to": 50}, "expect": {"outcome": "ok"}},
+      {"op": {"kind": "allocator_status", "reservation": "req-A", "status": "unknown"},
+       "expect": {"outcome": "accepted", "event": "ReservationUncertain", "state": {"held": 50, "grant_free": 50, "discharged_adp": 0},
+                  "notices": {"$contains_item": {"to": "syn:lct/beneficiary-1", "role": "non_deciding"}}}},
+      {"op": {"kind": "release", "reservation": "req-A", "evidence": "expiry_only"},
+       "doc": "Expiry is not proof of non-execution.",
+       "expect": {"outcome": "refused", "code": "UNCERTAIN_LIABILITY", "retry_class": "wait_for_state", "state": {"held": 50}}},
+      {"op": {"kind": "advance_clock", "to": 59}, "expect": {"outcome": "ok", "escalations": []}},
+      {"op": {"kind": "advance_clock", "to": 60},
+       "doc": "Deadline = first uncertainty (t=50) + 10.",
+       "expect": {"outcome": "ok", "state": {"held": 50},
+                  "escalations": [{"reservation": "req-A", "addressees": ["syn:lct/operator"], "backup_missing": true, "deadline": 60, "reason": {"$present": true}}]}},
+      {"op": {"kind": "advance_clock", "to": 80}, "doc": "Repeated timeout: no second escalation, no release.", "expect": {"outcome": "ok", "escalations": [], "state": {"held": 50}}},
+      {"op": {"kind": "restart"}, "expect": {"outcome": "ok", "escalations": [], "escalation_count": 1, "state": {"held": 50, "grant_free": 50}}},
+      {"op": {"kind": "deliver_notice", "escalation": "req-A", "addressee": "syn:lct/operator", "delivery_id": "d-1", "timestamp": 81}, "expect": {"outcome": "accepted"}},
+      {"op": {"kind": "deliver_notice", "escalation": "req-A", "addressee": "syn:lct/operator", "delivery_id": "d-1", "timestamp": 82},
+       "doc": "H3: same stable delivery ID, new outer timestamp. Dedup by payload key, not entry hash.",
+       "expect": {"outcome": "duplicate", "state": {"held": 50}}},
+      {"op": {"kind": "ack_notice", "escalation": "req-A", "by": "syn:lct/operator", "ack_id": "k-1"}, "doc": "Ack moves nothing.", "expect": {"outcome": "accepted", "state": {"held": 50, "grant_free": 50}}},
+      {"op": {"kind": "settle", "reservation": "req-A", "receipt": {"id": "rcpt-A", "used": 20, "interval": [0, 20]}, "reconciliation": "allocator_certified"},
+       "doc": "Authenticated reconciliation resolves the uncertainty through the base settlement.",
+       "expect": {"outcome": "accepted", "event": "ResourceSettled", "state": {"held": 0, "discharged_adp": 20, "grant_free": 80}}},
+      {"op": {"kind": "settle", "reservation": "req-A", "receipt": {"id": "rcpt-A", "used": 20, "interval": [0, 20]}, "reconciliation": "allocator_certified"},
+       "expect": {"outcome": "duplicate", "state": {"discharged_adp": 20, "grant_free": 80}}},
+      {"op": {"kind": "settle", "reservation": "req-A", "receipt": {"id": "rcpt-A2", "used": 30, "interval": [0, 30]}, "reconciliation": "allocator_certified"},
+       "doc": "Exactly one base terminal event per reservation.",
+       "expect": {"outcome": "refused", "code": "CONFLICTING_DUPLICATE", "state": {"discharged_adp": 20}}}
+    ]
+  },
+  {
+    "id": "A34-crash-points",
+    "rows": ["§5 L110", "§4 L87 atomic write", "§4 L91 external effect"],
+    "fixture": "sample",
+    "steps": [
+      {"op": {"kind": "charge"}, "expect": {"outcome": "accepted", "event": "CapacityCharged"}},
+      {"op": {"kind": "crash", "during": {"kind": "reserve", "request_id": "req-A", "executor": "A", "amount": 50, "window": [0, 50]}, "point": "before_commit"},
+       "expect": {"outcome": "ok"}},
+      {"op": {"kind": "restart"}, "doc": "Nothing committed, nothing projected.", "expect": {"outcome": "ok", "state": {"held": 0, "grant_free": 100}}},
+      {"op": {"kind": "crash", "during": {"kind": "reserve", "request_id": "req-A", "executor": "A", "amount": 50, "window": [0, 50]}, "point": "after_commit_before_response"},
+       "expect": {"outcome": "ok"}},
+      {"op": {"kind": "restart"}, "expect": {"outcome": "ok", "state": {"held": 50, "grant_free": 50}}},
+      {"op": {"kind": "reserve", "request_id": "req-A", "executor": "A", "amount": 50, "window": [0, 50]},
+       "doc": "Retry with the same ID returns the original disposition.",
+       "expect": {"outcome": "duplicate", "state": {"held": 50, "grant_free": 50}}},
+      {"op": {"kind": "crash", "during": {"kind": "claim", "reservation": "req-A"}, "point": "after_commit_before_dispatch"}, "expect": {"outcome": "ok"}},
+      {"op": {"kind": "restart"}, "doc": "Durable claim, dispatch status UNKNOWN until the allocator certifies it.", "expect": {"outcome": "ok", "state": {"held": 50}, "reservations": {"req-A": {"dispatch": "unknown"}}}},
+      {"op": {"kind": "claim", "reservation": "req-A"}, "doc": "No new permit while unresolved; same-ID retry is the same claim.", "expect": {"outcome": "duplicate", "state": {"held": 50}}},
+      {"op": {"kind": "allocator_status", "reservation": "req-A", "status": "running_after_ttl"},
+       "expect": {"outcome": "accepted", "event": "ReservationUncertain", "state": {"held": 50}}},
+      {"op": {"kind": "allocator_status", "reservation": "req-A", "status": "cleanup_failed"},
+       "doc": "Already uncertain: no second balance delta.",
+       "expect": {"outcome": {"$in": ["duplicate", "accepted"]}, "state": {"held": 50, "grant_free": 50}}}
+    ]
+  },
+  {
+    "id": "A35-missed-deadline-during-downtime",
+    "rows": ["§5 L110", "§4 L79"],
+    "fixture": "sample",
+    "steps": [
+      {"op": {"kind": "charge"}, "expect": {"outcome": "accepted"}},
+      {"op": {"kind": "reserve", "request_id": "req-A", "executor": "A", "amount": 50, "window": [0, 50]}, "expect": {"outcome": "accepted"}},
+      {"op": {"kind": "claim", "reservation": "req-A"}, "expect": {"outcome": "accepted"}},
+      {"op": {"kind": "allocator_status", "reservation": "req-A", "status": "unknown"}, "expect": {"outcome": "accepted", "event": "ReservationUncertain"}},
+      {"op": {"kind": "crash", "point": "idle"}, "expect": {"outcome": "ok"}},
+      {"op": {"kind": "advance_clock", "to": 40}, "doc": "Clock moves past the deadline (0+10) while down.", "expect": {"outcome": "ok"}},
+      {"op": {"kind": "restart"}, "doc": "Recovery detects the overdue escalation and records exactly one.",
+       "expect": {"outcome": "ok", "escalation_count": 1, "escalations": [{"reservation": "req-A", "deadline": 10}], "state": {"held": 50}}},
+      {"op": {"kind": "restart"}, "expect": {"outcome": "ok", "escalation_count": 1, "escalations": []}}
+    ]
+  },
+  {
+    "id": "A36-nothing-but-a-claim-is-a-permit",
+    "rows": ["§5 L114", "sprout a3"],
+    "fixture": "sample",
+    "steps": [
+      {"op": {"kind": "charge"}, "expect": {"outcome": "accepted"}},
+      {"op": {"kind": "reserve", "request_id": "req-A", "executor": "A", "amount": 50, "window": [0, 50]}, "expect": {"outcome": "accepted", "event": "ResourceReserved"}},
+      {"op": {"kind": "dispatch", "reservation": "req-A", "presenting": "submission_receipt"}, "expect": {"outcome": "refused", "code": "PERMIT_REQUIRED"}},
+      {"op": {"kind": "dispatch", "reservation": "req-A", "presenting": "reservation_only"}, "expect": {"outcome": "refused", "code": "PERMIT_REQUIRED"}},
+      {"op": {"kind": "dispatch", "reservation": "req-A", "presenting": "escalation_ack"}, "expect": {"outcome": "refused", "code": "PERMIT_REQUIRED"}},
+      {"op": {"kind": "dispatch", "reservation": "req-A", "presenting": "mesh_ack"}, "expect": {"outcome": "refused", "code": "PERMIT_REQUIRED"}},
+      {"op": {"kind": "dispatch", "reservation": "req-A", "presenting": "reviewer_ack"}, "expect": {"outcome": "refused", "code": "PERMIT_REQUIRED"}},
+      {"op": {"kind": "claim", "reservation": "req-A"}, "expect": {"outcome": "accepted", "event": "DispatchClaimed"}},
+      {"op": {"kind": "dispatch", "reservation": "req-A", "presenting": "dispatch_claimed"}, "expect": {"outcome": "dispatched"}}
+    ]
+  },
+  {
+    "id": "A37-recipient-classifies-routes",
+    "rows": ["§5 L107", "§3 L54"],
+    "fixture": "sample",
+    "steps": [
+      {"op": {"kind": "charge"}, "expect": {"outcome": "accepted"}},
+      {"op": {"kind": "reserve", "request_id": "req-U", "executor": "A", "amount": 10, "window": [0, 10], "route": "syn:route/unknown-script"},
+       "doc": "Unknown route reaching the allocator: refuse rather than fall through to allow.",
+       "expect": {"outcome": "refused", "code": "UNCLASSIFIED_ROUTE", "retry_class": "needs_authority_or_party_act"}},
+      {"op": {"kind": "dispatch", "route": "syn:route/allocator", "caller_label": "ordinary", "presenting": null},
+       "doc": "Requester labels an allocator route ordinary; the recipient's map decides.",
+       "expect": {"outcome": "refused", "code": "PERMIT_REQUIRED"}},
+      {"op": {"kind": "dispatch", "route": "syn:route/ordinary-echo", "presenting": null},
+       "doc": "Known ordinary call: unchanged semantics, no permit needed.",
+       "expect": {"outcome": "ordinary_allowed", "state": {"held": 0, "grant_free": 100}}},
+      {"op": {"kind": "reserve", "request_id": "req-D", "executor": "A", "amount": 10, "window": [10, 20], "action": "syn:act/gate-denied"}, "expect": {"outcome": "accepted"}},
+      {"op": {"kind": "claim", "reservation": "req-D"},
+       "doc": "A valid capacity permit never bypasses an ordinary gate deny.",
+       "expect": {"outcome": "refused", "code": "ACTION_DENIED"}},
+      {"op": {"kind": "reserve", "request_id": "req-L", "executor": "A", "amount": 10, "window": [20, 30]}, "expect": {"outcome": "accepted"}},
+      {"op": {"kind": "set_law", "digest": "syn:law/2"}, "expect": {"outcome": "ok"}},
+      {"op": {"kind": "claim", "reservation": "req-L"},
+       "doc": "Authority re-checked immediately before dispatch.",
+       "expect": {"outcome": "refused", "code": "AUTHORITY_OR_LAW_CHANGED", "retry_class": "needs_authority_or_party_act"}}
+    ]
+  },
+  {
+    "id": "A38-consent-and-delegation",
+    "rows": ["§5 L113", "§4 L77"],
+    "fixture": "sample",
+    "steps": [
+      {"op": {"kind": "charge", "manifest": {"grant": "G", "amount": 100, "opt_in": null, "proof": {"signer": "syn:key/grantor", "domain": "web4/resource/v0/synthetic/grant"}}},
+       "doc": "Manifest without the beneficiary-signed opt-in: refuses fixture funding.",
+       "expect": {"outcome": "refused", "code": "NOT_OPTED_IN", "state": {"charged_total": 0}}},
+      {"op": {"kind": "charge"}, "expect": {"outcome": "accepted"}},
+      {"op": {"kind": "reserve", "request_id": "req-F", "executor": "A", "amount": 10, "window": [0, 10], "delegation": "forged"},
+       "expect": {"outcome": "refused", "code": {"$in": ["INVALID_OR_UNVERIFIED_PROOF", "AUTHORITY_OR_LAW_CHANGED"]}}},
+      {"op": {"kind": "reserve", "request_id": "req-A", "executor": "A", "amount": 50, "window": [0, 50]}, "expect": {"outcome": "accepted"}},
+      {"op": {"kind": "withdraw_consent", "by": "syn:lct/beneficiary-1"}, "expect": {"outcome": "ok", "state": {"held": 50, "grant_free": 50}}},
+      {"op": {"kind": "reserve", "request_id": "req-B", "executor": "B", "amount": 10, "window": [60, 70]},
+       "expect": {"outcome": "refused", "code": "NOT_OPTED_IN", "retry_class": "needs_authority_or_party_act"}},
+      {"op": {"kind": "claim", "reservation": "req-A"}, "doc": "The existing hold and its obligations are not touched by withdrawal.", "expect": {"outcome": "accepted", "event": "DispatchClaimed"}},
+      {"op": {"kind": "advance_clock", "to": 30}, "expect": {"outcome": "ok"}},
+      {"op": {"kind": "settle", "reservation": "req-A", "receipt": {"id": "rcpt-A", "used": 30, "interval": [0, 30]}},
+       "expect": {"outcome": "accepted", "event": "ResourceSettled", "state": {"discharged_adp": 30, "grant_free": 70}}}
+    ]
+  },
+  {
+    "id": "A39-expiry-before-and-after-claim",
+    "rows": ["§5 L115"],
+    "fixture": "sample",
+    "steps": [
+      {"op": {"kind": "charge"}, "expect": {"outcome": "accepted"}},
+      {"op": {"kind": "reserve", "request_id": "req-A", "executor": "A", "amount": 50, "window": [50, 100]}, "expect": {"outcome": "accepted"}},
+      {"op": {"kind": "reserve", "request_id": "req-B", "executor": "B", "amount": 10, "window": [10, 20]}, "expect": {"outcome": "accepted"}},
+      {"op": {"kind": "advance_clock", "to": 50}, "expect": {"outcome": "ok"}},
+      {"op": {"kind": "claim", "reservation": "req-A"}, "expect": {"outcome": "accepted", "event": "DispatchClaimed"}},
+      {"op": {"kind": "claim", "reservation": "req-B"}, "doc": "req-B's window ended unclaimed.", "expect": {"outcome": "refused", "code": "WINDOW_EXPIRED"}},
+      {"op": {"kind": "set_law", "digest": "syn:law/2"}, "expect": {"outcome": "ok"}},
+      {"op": {"kind": "advance_clock", "to": 100}, "expect": {"outcome": "ok"}},
+      {"op": {"kind": "settle", "reservation": "req-A", "receipt": {"id": "rcpt-A", "used": 40, "interval": [50, 90]}},
+       "doc": "Known execution after expiry settles under the terms recorded at execution, not re-priced under law 2.",
+       "expect": {"outcome": "accepted", "event": "ResourceSettled", "state": {"discharged_adp": 40}, "settled_under_law": "syn:law/1"}},
+      {"op": {"kind": "replay", "lane": "synthetic"}, "expect": {"outcome": "replayed", "state": {"$eq_prev": true}}}
+    ]
+  }
+]
