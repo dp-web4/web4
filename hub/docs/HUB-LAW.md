@@ -8,8 +8,10 @@ Two distinct documents govern a chapter, and it's worth keeping them straight:
   prose. It says *who the chapter is*.
 - **Hub law** is a separate, signed **YAML** document with a typed schema. It
   says *what the hub will and won't do*. Unlike the charter, hub law is
-  **machine-readable and enforced**: the PolicyEntity gate evaluates every act and
-  every gated read against it before anything commits.
+  **machine-readable and enforced**: the PolicyEntity gate evaluates acts and
+  gated reads against it before anything commits. Not every act asks it yet:
+  the chapter acts listed under "Acts the law does not see yet"
+  are checked by fixed code, and a norm naming them has no effect today.
 
 This doc is about hub law — the enforced half.
 
@@ -170,9 +172,9 @@ etc.), so malformed law never reaches the ledger.
 The Law Oracle publishes the law; the **PolicyEntity** enforces it. This is not a
 V2 aspiration — the gate runs today.
 
-### On writes (every act)
+### On writes
 
-Every act, before it commits, is turned into an `R6Request` and run through
+A governed act, before it commits, is turned into an `R6Request` and run through
 `Law::evaluate_outcome()`. This happens in both transports:
 
 - REST: `hub-daemon/src/rest.rs` (~L1697), and on the pair endpoints too.
@@ -188,6 +190,108 @@ The decision maps directly to HTTP status:
 
 If no law is loaded, acts proceed (open-by-default) — the same behavior as before
 a chapter sets law.
+
+### Acts the law does not see yet
+
+The commitment and event routes record through `checked_witness`
+(`hub-daemon/src/rest/commitments.rs`) and `chapter_witness`
+(`rest/commitments/chapter.rs`), which both end in `witness_event` (`rest.rs`). They
+check the projection and the law's **hash** (`ensure_law_integrity_for_write`); none
+of them evaluates a norm. A `deny` or `escalate` norm naming one of the acts below
+does nothing today.
+
+**Scope of this list.** It covers every production call to `checked_witness` and
+`chapter_witness` under `hub-daemon/src/rest/commitments/` (test modules excluded), read
+at this doc's base commit. It makes no claim about the society-level acts recorded
+elsewhere in `rest.rs`, `rest/routing.rs`, `rest/mailbox.rs` or `rest/unlock.rs`
+(members, LCTs, roles, law amendments, routers, vault unlock). Those are not chapter
+acts, and this section neither lists them nor says they are governed.
+
+The list also leaves out the few paths under `commitments/` that call `witness_event`
+directly instead of going through either helper: binding and revoking a contact
+invite (`ContactBound`, `InviteRevoked`, in `commitments/invites.rs`), the sweep's
+`ObligationResolved` and `ReputationRecorded` (`commitments.rs`), and creating a
+chapter role's office the first time it is filled (`RoleCreated`, `chapter/roles.rs`).
+None of them evaluates a norm either. They are named here so the list is not read as
+the whole set.
+
+*Acts a person takes, authorised by fixed checks* (owner, backup, committee lead,
+chapter lead, or the person themselves), under `COMMITMENT_LOCK`:
+
+- opening, acknowledging, moving, escalating and resolving a commitment
+  (`CommitmentOpened`, `CommitmentAcknowledged`, `CommitmentMoved`,
+  `CommitmentEscalated`, `CommitmentResolved`), and changing its backup
+  (`CommitmentBackupChanged`);
+- planning, moving and closing a chapter event (`ChapterEventPlanned`,
+  `ChapterEventMoved`, `ChapterEventClosed`), and listing an event or publishing its
+  recap on the front door (`ChapterEventListed`, `ChapterRecapPublished`);
+- passing a request on (`RequestPassed`);
+- creating a committee, adding or removing a member, and leaving the chapter: all
+  recorded as `CommitteeSet`. This is committee **membership and creation**, and it is
+  not the same as committee **plans and needs** (`CommitteePlanSet`,
+  `CommitteeNeedPosted`, `CommitteeNeedOffered`, `CommitteeNeedClosed`), which do ask
+  the law;
+- declining a role offer (`RoleOfferAnswered` with answer `Declined`). Accepting an
+  offer and giving notice do ask the law;
+- discarding an act that is waiting for a second hand (`ChapterActDiscarded`,
+  `discard_act` in `chapter/second_hand.rs`). Whoever asked for it, anyone who could
+  have confirmed it, or a chapter lead may discard it, and no norm is read. Confirming
+  the same act does re-read the law;
+- leaving the chapter as a whole (`chapter.rs`). The leave plan hands back every role
+  the person holds (`ChapterRoleHeld` with basis `HandedBack`), declines their open
+  offers (`RoleOfferAnswered`, `Declined`) and rewrites their committees
+  (`CommitteeSet`), each step checked only against the chapter's own state. That
+  hand-back is person-triggered and not law-checked, unlike handing back one role
+  directly (`chapter/roles.rs`, through `governed_act`) and unlike the hand-back that
+  `settle` writes when a notice comes due (below);
+- joining or leaving the chapter as a citizen, and changing one's preferences
+  (`ChapterCitizenJoined`, `ChapterCitizenLeft`, `ChapterPrefsChanged`).
+
+*Acts the operator takes* (the sovereign, on the operator surfaces): setting a
+committee by operator (`CommitteeSet` with an operator `set_by`), registering,
+revoking and re-keying a client (`ClientRegistered`, `ClientRevoked`,
+`ClientKeySet`), voiding a party's credentials (`PartyCredentialsVoided`), appointing
+the page maintainer (`ChapterMaintainerAppointed`), carrying a role holding over
+(`ChapterRoleHeld` with basis `Migrated`), and carrying the operator's old sender block
+over to the chapter's list (`IntakeListChanged`, in `chapter/filtered.rs`).
+
+*Events the hub generates itself*, where no person acts:
+
+- the sweep marking an overdue commitment missed or escalating it
+  (`CommitmentResolved` and `CommitmentEscalated` with `by: SWEEP_ACTOR`,
+  `rest/commitments.rs`);
+- delivering a nudge (`NudgeDelivered`);
+- an unanswered role offer lapsing (`RoleOfferAnswered` with answer `Lapsed`), and a
+  role passing back when its notice period ends (`ChapterRoleHeld` with basis
+  `HandedBack`, via `settle` → `write_hand_back` in `chapter/roles.rs`). The notice
+  itself was given through the law; the hand-back when it comes due is not
+  re-checked;
+- receiving a request by email (`RequestReceived`) and filtering incoming mail
+  (`IntakeFiltered`);
+- the page agent's answers (`ChapterAgentAnswered`).
+
+A norm cannot sensibly *escalate* a generated event, because there is no person to
+wait on. When W0a and W0b bring these acts under the law, the generated events need
+their own answer to that.
+
+**What does ask the law.** These chapter paths evaluate a norm before they witness:
+
+- `governed_act` (`rest/commitments/chapter/second_hand.rs`): the checklist,
+  committee plans and needs, broadcasts, role offers other than a Chapter-lead offer,
+  accepting an offer, giving notice, confirming an offer, and changing the
+  chapter's own intake lists and releasing filtered mail (`IntakeListChanged`,
+  `IntakeReleased`). When the law escalates, `wait_for_second` witnesses
+  `ChapterActProposed` directly: that record is the law's answer, not an act the law
+  missed;
+- a Chapter-lead offer (`chapter/roles.rs`), which reads `evidence_law_says` itself
+  so that a lone lead is refused rather than left waiting;
+- `governed_witness` (`chapter/front_page.rs`) for front-page parts;
+- `report_law` (`chapter/reports.rs`) for a client's signed act reports
+  (`ClientActReported`), under the role `client`.
+
+`PRD_HUB_WORK_MANAGEMENT.md` §2.1 records this gap, and its section 9 (W0a, W0b)
+plans to move the remaining acts under the law. Until then, read a law's silence about
+one of the acts above as "the code decides", not as "allow".
 
 ### On the council path
 
