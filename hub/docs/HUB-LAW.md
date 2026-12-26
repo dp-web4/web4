@@ -207,6 +207,14 @@ elsewhere in `rest.rs`, `rest/routing.rs`, `rest/mailbox.rs` or `rest/unlock.rs`
 (members, LCTs, roles, law amendments, routers, vault unlock). Those are not chapter
 acts, and this section neither lists them nor says they are governed.
 
+The list also leaves out the few paths under `commitments/` that call `witness_event`
+directly instead of going through either helper: binding and revoking a contact
+invite (`ContactBound`, `InviteRevoked`, in `commitments/invites.rs`), the sweep's
+`ObligationResolved` and `ReputationRecorded` (`commitments.rs`), and creating a
+chapter role's office the first time it is filled (`RoleCreated`, `chapter/roles.rs`).
+None of them evaluates a norm either. They are named here so the list is not read as
+the whole set.
+
 *Acts a person takes, authorised by fixed checks* (owner, backup, committee lead,
 chapter lead, or the person themselves), under `COMMITMENT_LOCK`:
 
@@ -225,6 +233,17 @@ chapter lead, or the person themselves), under `COMMITMENT_LOCK`:
   the law;
 - declining a role offer (`RoleOfferAnswered` with answer `Declined`). Accepting an
   offer and giving notice do ask the law;
+- discarding an act that is waiting for a second hand (`ChapterActDiscarded`,
+  `discard_act` in `chapter/second_hand.rs`). Whoever asked for it, anyone who could
+  have confirmed it, or a chapter lead may discard it, and no norm is read. Confirming
+  the same act does re-read the law;
+- leaving the chapter as a whole (`chapter.rs`). The leave plan hands back every role
+  the person holds (`ChapterRoleHeld` with basis `HandedBack`), declines their open
+  offers (`RoleOfferAnswered`, `Declined`) and rewrites their committees
+  (`CommitteeSet`), each step checked only against the chapter's own state. That
+  hand-back is person-triggered and not law-checked, unlike handing back one role
+  directly (`chapter/roles.rs`, through `governed_act`) and unlike the hand-back that
+  `settle` writes when a notice comes due (below);
 - joining or leaving the chapter as a citizen, and changing one's preferences
   (`ChapterCitizenJoined`, `ChapterCitizenLeft`, `ChapterPrefsChanged`).
 
@@ -261,7 +280,9 @@ their own answer to that.
   committee plans and needs, broadcasts, role offers other than a Chapter-lead offer,
   accepting an offer, giving notice, confirming an offer, and changing the
   chapter's own intake lists and releasing filtered mail (`IntakeListChanged`,
-  `IntakeReleased`);
+  `IntakeReleased`). When the law escalates, `wait_for_second` witnesses
+  `ChapterActProposed` directly: that record is the law's answer, not an act the law
+  missed;
 - a Chapter-lead offer (`chapter/roles.rs`), which reads `evidence_law_says` itself
   so that a lone lead is refused rather than left waiting;
 - `governed_witness` (`chapter/front_page.rs`) for front-page parts;
