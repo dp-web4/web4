@@ -101,8 +101,15 @@ lockstep with `HubEvent::kind()` by a test that reads the function's own source.
 
 **The nine operators** (schema §2): `<=`, `>=`, `==`, `!=`, `<`, `>`, `in`,
 `not_in`, `matches`. The four comparison operators require both sides numeric.
-`==`/`!=` use deep value equality. `in`/`not_in` expect a list. (`matches` —
-regex — is reserved and currently a no-op.)
+`==`/`!=` use deep value equality. `in`/`not_in` expect a list. `matches`
+takes a regular expression (Rust `regex` syntax) and searches the actual value
+**unanchored**, so write `^…$` to match the whole value. A string, number or
+bool is matched as its text; a list, mapping or null never matches. A pattern
+that is not a string or does not compile is rejected when the law loads.
+(Before web4#988/#989, 2026-11-10, `matches` loaded but never fired, so a
+`deny` written with it failed open. A daemon built before that commit still
+behaves that way: check `query_hub`'s `build.git_sha` before relying on a
+`matches` norm.)
 
 **Decisions**: `allow`, `warn`, `deny`, `escalate`. `allow` and `warn` are
 non-blocking (the action proceeds; `warn` flags it as noteworthy — a
