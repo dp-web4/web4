@@ -23,17 +23,25 @@ Both may be true in one society. Disagreement about the response can protect the
 
 Compare [R6](../../web4-standard/core-spec/r6-framework.md) for the acts, [R7](../../web4-standard/core-spec/r7-framework.md) where consequences justify reputation feedback, [MRH](../../web4-standard/core-spec/mrh-tensors.md) for relevance and the [immune enforcement draft](../../web4-standard/proposals/W4IP-DRAFT-2026-07-13-governance-immune-enforcement.md) for recognition, response and recovery. [Society metabolic states](../../web4-standard/core-spec/SOCIETY_METABOLIC_STATES.md) offers a separate question about readiness to respond.
 
-First try joining existing records under a stable commitment reference. A minimal account for review contains:
+First try joining existing records under a stable commitment reference. The following questions define the minimum account for review.
 
 | Question | Example answer |
 |---|---|
 | What must still work, for whom? | Beneficiary can retrieve and use result C by round 6. |
-| What changed? | C has returned to the first role twice. Round 4, two rounds left. |
+| What changed? | C has returned to A with no verified progress. Round 4, two rounds left. |
 | Who observed it and how? | Authorized queue observer, two receipt references. Beneficiary status unknown. |
 | Who can change the outcome? | Designated assignment role, then independent review if conflicted or unavailable. |
 | What would show recovery? | Successful use by the beneficiary, or a previously agreed equivalent check. |
 
 These are questions to answer from existing evidence in a synthetic exercise. Adopt a new record type only if a concrete case cannot be represented. A witness to the report attests that it was made. Causation, responsibility and recovery require their own evidence.
+
+## What a Hub can already see
+
+Consider K1 in Web4 at [460c0cf115](https://github.com/dp-web4/web4/tree/460c0cf11529d1474fb21547afc25332695f0fef/hub). The [commitment projection](../../hub/hub-lib/src/commitments.rs) retains the previous owner on handoff and resets `queue_since`. The [sweep](../../hub/hub-daemon/src/rest/commitments.rs) measures silence. A and B can keep answering quickly enough that the silence ladder never climbs. The due date still applies, but finding out at the deadline plus grace leaves no time to reroute. This is a reading of the code, with no live trial.
+
+Start with a read-only replay. Reconstruct A → B → A from the existing handoffs and current owner under one commitment. Compare time remaining with the time needed to reroute. Check for progress since the last visit. A return with usable work is a control. Where progress is unobservable, mark it unknown and ask for a check. Compare when a deadline reminder alone and a reader of this history would each reach a capable role. If both arrive in time equally often, prefer the reminder.
+
+Three gaps deserve separate tests. K1's actor check includes owner, backup, lead and operator. Being the beneficiary alone gives no independent way through that check. A closer's `done` can lack a demonstration of usability. A lead implicated in the loss may also sit at the top of the ladder. Try report and dispute standing without move or close authority, an independent recovery check and an authorized alternative reviewer. Record any missing route explicitly. Do this within one Hub first. A cross-society exercise would have to establish a shared reference and disclosure rights first.
 
 ## What changes when a participant reports impairment?
 
@@ -45,7 +53,24 @@ These are questions to answer from existing evidence in a synthetic exercise. Ad
 
 ## Test the proposal before standardizing anything
 
-Replay a fictional queue with the same work, resource limit and six-round deadline. Compare individual receipts alone, an ordinary deadline or retry rule, and a continuing impairment report with a recovery check. Give each policy the same authorized view and budget. Score actual delivery independently of what the policy records.
+In the [companion SAGE replay](https://github.com/dp-web4/SAGE/pull/1046), dp suggests using SNARC's **Conflict** for the gap between required and available function and **Reward** for verified improvement. A society can act on the scoped evidence of that gap without collecting anyone's internal scores. Acknowledgment alone earns no relief signal. Count a verified gain once, leave any residual impairment open and keep the participant's assessment separate. This proposal introduces no reputation or payment for creating a loss and repairing it.
+
+Use one fictional commitment. A hands it to B in round 1, B returns it in round 2, the referral repeats as a distraction arrives in round 3, and a new engagement receives the permitted context in round 4. A responder claims success in round 5. In round 6 test usable, still impaired and unverifiable outcomes.
+
+Use four matched conditions in the [Web4](https://github.com/dp-web4/web4/pull/1105) and [SAGE](https://github.com/dp-web4/SAGE/pull/1046) replays. Record the version, configuration and signals that actually reach the decision in each run.
+
+| Condition | What the participant gets |
+|---|---|
+| 1. Current behavior | The selected system as it runs today, including any reminders, checks or memory it already uses. |
+| 2. Reminders and receipts | Start from 1. Supply deadline reminders, bounded retries and receipts for actions. |
+| 3. Actionable help and verification | Keep 2. Give a feasible next step or identify the missing capability. Check restored function independently of the closer. |
+| 4. Persistent attention | Keep 3, including the same help and check. Carry the unresolved impairment across handoffs and let it compete for attention as novelty fades. |
+
+Pair runs by seed, external events, distractors, deadline, allowed operations, access and budget. Charge checks, reminders and interruptions to that budget. Let actions change the outcome. An independent fixture scores usability in **all four** conditions. Keep its answers hidden from the policies. In 3 and 4 the participant can use a separate scoped check agreed in advance, on the current version of C under the beneficiary's constraints. Record unknown when that check is unavailable. Preserve a conflicting report even when a test passes.
+
+Compare 2 with 1 for reminders and receipts. **3 versus 2 bundles two changes.** To separate them, replay the same round-five closure decisions from 2 with only the independent check added. Score how many false closures that alone prevents. **4 versus 3 is the test of persistent attention.** Keep the simpler policy if it restores function just as well at lower cost.
+
+In conditions 3 and 4 every decline or claim of completion must give a self-contained reason and a way for the recipient to proceed or check. Verify the operation exists with that recipient's tools, permissions and environment. If it doesn't, identify an authorized helper or record the gap. Repeated identical requests warrant examining the answer. They carry no automatic escalation, blame or extra authority. In 4 use the same history to prioritize a threatened commitment across changes of owner. Cap interruptions and preserve room for other urgent work.
 
 | Variation | Result to look for |
 |---|---|
@@ -54,9 +79,11 @@ Replay a fictional queue with the same work, resource limit and six-round deadli
 | Observer sees a loop but beneficiary reports success | Check for stale evidence and preserve both accounts. |
 | Group recovers by repeatedly overloading one member | A group-level pass cannot silently close that member's impairment. |
 | Local responder is also the source of the loss | Review can proceed without giving the reporter new powers. |
-| Beneficiary exits | Stop contact, retain only permitted evidence and distinguish exit from relief. |
+| Advice requires an unavailable operation | Route the capability gap and measure time to the first feasible remedy. |
+| A substitute supplies equivalent service | Match content, authorized history, capability, latency and cost. Track continuing preference separately from functional loss. |
+| Participant exits | Stop contact. Return open work to the beneficiary or assigning authority as unresolved without penalty. Keep only permitted evidence, including any independent finding about the process. |
 
-Compare time without function, false closures, avoidable interruptions, duplicate work, resource cost, and disclosure beyond the authorized scope. A quieter queue with more unresolved losses is a failure. If ordinary deadline tracking and scoped receipts do as well, document that result and keep the simpler design.
+Compare rounds without function, false closures, unverified closures, time left to reroute, avoidable interruptions, missed emergencies, duplicate work, resource cost and disclosure beyond the authorized scope. Report paired differences. Separate missing evidence from failure and cases where no authorized action could help. A quieter queue with more unresolved losses is a failure. If ordinary deadline tracking and scoped receipts do as well, document that result and keep the simpler design.
 
 ## Questions for independent review
 
