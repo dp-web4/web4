@@ -16,6 +16,8 @@ For the acting entity, the same machinery can provide durable identity, explicit
 
 **Status:** research-stage, but no longer only a specification. Core packages are published. The [Hub](hub/) and [Hestia](https://github.com/dp-web4/hestia) reference deployments are running on the live fleet. Higher-assurance enforcement, broader standards interoperability and conformance remain active work. Read [STATUS.md](STATUS.md) for the calibrated split between shipped, implemented, specified and aspirational.
 
+**[December 27 evidence guide](STATUS.md)** · [Web4 and Standard Credentials](docs/whitepapers/web4-and-standard-credentials.md) · [Hub law coverage and work management](hub/STATUS.md)
+
 ## The stack
 
 | Layer | Role | Current state |
@@ -93,13 +95,13 @@ web4-trust-core = "0.3"
 web4-policy = "0.1"
 ```
 
-Current published versions:
+Versions recorded in the October 2026 publication survey:
 
 - `web4-core` 0.4.0 on crates.io (2026-10-15); 0.3.0 on PyPI
 - `web4-trust-core` 0.3.0 on crates.io (2026-10-15); 0.2.0 on npm
 - `web4-policy` 0.1.0 on crates.io (2026-10-15, first publish)
 - `web4-trust` 0.2.0 on PyPI
-- Python wheels, the npm package and the hub crates at the new versions are still to publish ([#904](https://github.com/dp-web4/web4/issues/904))
+- Python wheels, the npm package and the hub crates at the new versions were pending in that survey ([#904](https://github.com/dp-web4/web4/issues/904))
 
 See [docs/proof/PUBLISHED.md](docs/proof/PUBLISHED.md) for the publication trail.
 
@@ -119,7 +121,7 @@ A standalone mirror is published at [dp-web4/4-hub](https://github.com/dp-web4/4
 
 ### Hestia: one local law across agent vendors
 
-[Hestia](https://github.com/dp-web4/hestia) is the open local governance layer. Claude Code, Codex, Kimi, Gemini, Cursor and other agents can transit one policy/witness surface on the same machine.
+[Hestia](https://github.com/dp-web4/hestia) is the open local governance layer. Participating agents can share a policy and witness surface. Check [Hestia status](https://github.com/dp-web4/hestia/blob/main/STATUS.md) for adapter changes and host evidence.
 
 The running layer includes:
 
@@ -197,7 +199,7 @@ If you want to decide quickly whether this is real, read these in order:
 
 A spring-2026 SAGE/ARC harness produced a published **94.85%** scorecard using Claude Opus 4.6. The artifact is preserved in [docs/proof/ARC-AGI-3.md](docs/proof/ARC-AGI-3.md) and [ARC-SAGE](https://github.com/dp-web4/ARC-SAGE) because it is part of the research history.
 
-It is **not a current competitive claim and no longer serves as Web4's primary proof point**. The run used a frontier model and engine-level/public-game affordances outside strict competition play. Current competition-legal local-model work is well behind the leaders.
+It is **not a current competitive claim and no longer serves as Web4's primary proof point**. The run used a frontier model and engine-level/public-game affordances outside strict competition play. The historical result establishes no present leaderboard position.
 
 The enduring lesson was narrower and more useful: the structure around a model can materially change behavior. Current work is about making that structure persistent, governable, learnable and trustworthy under real operational constraints.
 

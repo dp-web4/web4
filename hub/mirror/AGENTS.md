@@ -2,6 +2,7 @@
 
 This repository is a generated standalone mirror of the Web4 Hub runtime.
 
+- Dated evidence and limits: [Hub status](hub/STATUS.md) and [reader index](hub/llms.txt)
 - Runtime assessment: [`hub/AGENTS.md`](hub/AGENTS.md)
 - Hub documentation: [`hub/README.md`](hub/README.md)
 - Canonical Web4 participant self-assessment:

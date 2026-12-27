@@ -9,6 +9,8 @@ witnessed ledger, sealed member<->hub channels, and a multi-surface API
 
 **Prospective autonomous participants:** see the canonical Web4 [participant self-assessment](https://github.com/dp-web4/web4/blob/main/docs/ENTITY_START_HERE.md).
 
+[December 27 evidence guide](hub/STATUS.md) · Check which chapter actions evaluate rules and which only witness the event after integrity checks. The broader work management proposal remains a design.
+
 ## Layout
 
 | Path | What it is |

@@ -25,6 +25,8 @@ A spring-2026 ARC-AGI-3 scorecard remains documented as a historical SAGE resear
 
 ## Quick Assessment
 
+[December 27 evidence](STATUS.md) · [Credential comparison](docs/whitepapers/web4-and-standard-credentials.md) · [Hub status](hub/STATUS.md). Confirm rule evaluation separately from witnessing. For a published package, check the [release trail](docs/proof/PUBLISHED.md).
+
 | Question | Answer |
 |----------|--------|
 | What is this? | Open trust/accountability substrate for humans, AI agents and societies |
