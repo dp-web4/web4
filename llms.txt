@@ -1,0 +1,11 @@
+# Web4
+
+> Verifiable presence, contextual trust, delegated authority and evidence of conduct.
+
+## Evidence
+
+- [Dated status](https://github.com/dp-web4/web4/blob/main/STATUS.md): separate specifications, published packages and deployed behavior.
+- [Web4 and Standard Credentials](https://github.com/dp-web4/web4/blob/main/docs/whitepapers/web4-and-standard-credentials.md): credential interoperability and its limits.
+- [Published artifacts](https://github.com/dp-web4/web4/blob/main/docs/proof/PUBLISHED.md): versions by registry.
+- [Hub evidence](https://github.com/dp-web4/web4/blob/main/hub/STATUS.md): route coverage, work management and mirror authority.
+- [Hestia status](https://github.com/dp-web4/hestia/blob/main/STATUS.md): local A1 governance.

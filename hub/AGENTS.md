@@ -16,15 +16,17 @@ how the society relates to other societies**.
 
 Start with:
 
-1. [Web4 participant self-assessment](../docs/ENTITY_START_HERE.md) - benefits, obligations and
+1. [Web4 participant self-assessment](https://github.com/dp-web4/web4/blob/main/docs/ENTITY_START_HERE.md) - benefits, obligations and
    questions to ask before participating.
 2. [Hub README](README.md) - current runtime, law and deployment status.
 3. [Hub law](docs/HUB-LAW.md) - how signed machine-readable law is represented and changed.
 4. [Federated Hub PRD](docs/PRD_HUB_V2_FEDERATED.md) - future direction; do not mistake it for shipped
    federation.
-5. [Web4 STATUS](../STATUS.md) - current implementation/assurance calibration.
+5. [Web4 STATUS](https://github.com/dp-web4/web4/blob/main/STATUS.md) - current implementation/assurance calibration.
 
 ## Current reality
+
+[December 27 evidence](STATUS.md) separates witnessing from rule evaluation and merged chapter features from proposed project management.
 
 - Hub is a running reference society daemon.
 - Law is explicit and inspectable; governed amendments are witnessed.

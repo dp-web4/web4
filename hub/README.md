@@ -2,7 +2,7 @@
 
 > **Hub turns a community or organization into a self-governing Web4 society with member-owned identity, roles, law and a witnessed ledger.** Minimum-viable Web4 society for a community chapter.
 >
-> A prospective member should be able to inspect that society as a governed relationship rather than trust an opaque platform operator: current law, authority, evidence, recourse and exit all matter. See the Web4 [participant self-assessment](../docs/ENTITY_START_HERE.md).
+> A prospective member should be able to inspect that society as a governed relationship rather than trust an opaque platform operator: current law, authority, evidence, recourse and exit all matter. See the Web4 [participant self-assessment](https://github.com/dp-web4/web4/blob/main/docs/ENTITY_START_HERE.md).
 
 ## What a chapter gets
 
@@ -42,9 +42,9 @@ A single-binary Rust daemon (~6 MB) that turns a community chapter into a sovere
 
 ## Witnessed law
 
-The hub does **not** dictate how a society runs — it makes *whatever law the society adopts* auditable, and enforces adherence to it. This is the Web4 posture (see the [root README](../README.md), "Law is witnessed, not dictated") at society scale:
+A society chooses its law. Hub makes that law inspectable. To establish whether a particular rule applied, check the route that recorded the act.
 
-- **Signed, machine-readable law.** A society's rules — admission, role authority, thresholds, what escalates — are a law the PolicyEntity gate evaluates before every consequential act. It is **inspectable by anyone** (`GET /v1/hubs/:id/law`), *including while the hub's vault is locked*: the rules are public even when the hub can't yet act on them.
+- **Signed, machine-readable law.** The PolicyEntity gate evaluates rules on covered paths. Some [chapter actions](docs/HUB-LAW.md#acts-the-law-does-not-see-yet) check law integrity and record a witness without evaluating individual rules. A ledger entry alone cannot establish that a rule allowed the action. The law is **inspectable by anyone** (`GET /v1/hubs/:id/law`), *including while the hub's vault is locked*: the rules are public even when the hub can't yet act on them.
 - **Changeable only with authority, and witnessed.** Amending the law requires unlock + signing and lands as a `LawAmended` event on the **append-only, hash-chained, witnessed ledger** — alongside every membership, role, skill, and intro act. You cannot quietly change the rules.
 - **Fail-closed secrets.** The Sovereign key is encrypted at rest; the daemon never silently writes a plaintext key (an empty passphrase is allowed but must be *explicit*). A hub whose vault is locked **degrades to a read-only no-LCT surface** rather than running ungoverned.
 - **Governed startup (shipped).** Unlocking a hub is itself an auditable, governed act — always recorded. Locked-mode ships today. **Ignition is tier-1 only: a human-supplied passphrase every boot** (`hub unlock`, or a loopback `POST /v1/hubs/:id/unlock`); hands-off ignition (hardware-bound / M-of-N-at-boot) is *not* shipped. What also ships is the **generic tier-2 M-of-N quorum seam** (`POST /v1/hubs/:id/unlock/challenge` + `/unlock/attest`), which **requires an already-ignited hub** — it is a witnessed quorum gate on *releasing the protected tier*, not a second way in. The hub opens a release intent (secret, operation, destination, council policy, expiry, nonce), issues each council member a single-use challenge, VERIFIES every approval and decline against the key the ledger pins for that member (a verified decline vetoes, terminally), and ledgers each verified step; at the threshold it records the intent consumed — at most once — and then opens the Sealed protected item with a credential the hub has held since ignition — into hub memory, the destination the intent signs; the attest response reports status only, never the payload. `/unlock/challenge` is loopback; `/unlock/attest` is network-reachable by design, and the verified approval signature is its only authority. The decision is the built-in quorum verifier's (`hub_lib::unlock_quorum`; `hub attest-unlock` is the approver's client), enabled with `HUB_TIER2_UNLOCK=quorum`. Not enabled, tier-2 reports N/A (501) and the hub runs unaffected — the novel quorum logic is pluggable, the seam is public. *Convenience is policy; the audit trail is not.*
@@ -52,6 +52,8 @@ The hub does **not** dictate how a society runs — it makes *whatever law the s
 We don't mandate the policy. We insist that whatever the policy is, is followed verifiably.
 
 ## Current status
+
+**[December 27 evidence guide](STATUS.md)** · Check law coverage, implemented chapter checklists, proposed work management and the distinction between source and release.
 
 **MVP complete (Sprints 0-6).** Buildable, runnable, documented for chapter organizers. Pilot-ready.
 
@@ -429,4 +431,4 @@ applies to every channel tool.
 
 AGPL-3.0-or-later. See [`LICENSE`](../LICENSE) at the web4 root.
 
-The Web4 root [patent notice](../PATENTS.md) describes AGPL Section 11 rights, including permitted commercial use. See the [legal and patent scope guide](../docs/LEGAL_AND_PATENT_SCOPE.md) for independent implementation and bridging boundaries; it does not create a new grant. Commercial licensing is available from Metalinxx Inc. for uses needing separate rights — inquire via the [project repository](https://github.com/dp-web4/web4).
+The Web4 root [patent notice](../PATENTS.md) describes AGPL Section 11 rights, including permitted commercial use. See the [legal and patent scope guide](https://github.com/dp-web4/web4/blob/main/docs/LEGAL_AND_PATENT_SCOPE.md) for independent implementation and bridging boundaries; it does not create a new grant. Commercial licensing is available from Metalinxx Inc. for uses needing separate rights — inquire via the [project repository](https://github.com/dp-web4/web4).

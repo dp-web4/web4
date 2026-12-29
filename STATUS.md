@@ -1,6 +1,19 @@
 # Web4 Implementation Status
 
-**Last updated:** October 15, 2026 (published artifacts only; other sections as of September 8)
+## Public evidence · 2026-12-27
+
+Reviewed [source 460c0cf11](https://github.com/dp-web4/web4/tree/460c0cf11529d1474fb21547afc25332695f0fef). Web4 describes how participants establish identity, delegate authority and evaluate witnessed conduct in context.
+
+| Question | Where to check |
+| --- | --- |
+| What does a credential establish? | [Web4 and Standard Credentials](docs/whitepapers/web4-and-standard-credentials.md) compares credential verification with a relying party’s contextual decision. The paper discusses both implementation and future work. |
+| What has shipped? | The [publication record](docs/proof/PUBLISHED.md) gives dates and versions per package. A source manifest cannot establish registry availability. |
+| What does a Hub witness prove? | [Hub evidence](hub/STATUS.md) separates recording an event from evaluating a rule. Check route coverage and the deployed revision. |
+| What is operational locally? | [Hestia evidence](https://github.com/dp-web4/hestia/blob/main/STATUS.md) separates the release from later adapters and host configuration. Open assurance remains A1. |
+
+## Earlier implementation survey
+
+The following survey dates to September 8, 2026 with package updates on October 15. Read deployment and activity statements below in that period.
 
 ---
 

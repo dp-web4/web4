@@ -1,0 +1,10 @@
+# Web4 Hub
+
+> Society runtime. The standalone 4-hub repository mirrors Web4 development.
+
+## Evidence
+
+- [Dated status](https://github.com/dp-web4/web4/blob/main/hub/STATUS.md): implementation, proposals and release checks.
+- [Law coverage](https://github.com/dp-web4/web4/blob/main/hub/docs/HUB-LAW.md#acts-the-law-does-not-see-yet): a witnessed event alone cannot establish rule evaluation.
+- [Work management design](https://github.com/dp-web4/web4/blob/main/hub/docs/PRD_HUB_WORK_MANAGEMENT.md): distinguish proposed capabilities from chapter checklists.
+- [Participant assessment](https://github.com/dp-web4/web4/blob/main/docs/ENTITY_START_HERE.md): authority, obligations and recourse.

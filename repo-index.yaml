@@ -14,7 +14,7 @@ metadata:
     - ai-governance
     - federation
   license: AGPL-3.0
-  last_updated: "2026-10-03"
+  last_updated: "2026-12-27"
 
 status:
   phase: research-prototype
@@ -56,6 +56,9 @@ entry_points:
   entity_self_assessment: "docs/ENTITY_START_HERE.md"
   identity_continuity: "docs/IDENTITY_CONTINUITY.md"
   status: "STATUS.md"
+  standard_credentials: "docs/whitepapers/web4-and-standard-credentials.md"
+  hub_evidence: "hub/STATUS.md"
+  publication_record: "docs/proof/PUBLISHED.md"
   concepts: "docs/reference/GLOSSARY.md"
   quick_start: "README.md#quick-start"
   specifications: "web4-standard/core-spec/"
