@@ -77,7 +77,7 @@ A live Web4 community hub (a "society" — it has members, roles, a signed chart
 
 1. A member — over an end-to-end-encrypted, authenticated channel to their hub — requests a credential offer. The hub mints a single-use, short-lived pre-authorized code bound to that member's LCT.
 2. The member's wallet redeems the code at the hub's standard OID4VCI endpoint (`/.well-known/openid-credential-issuer` advertises it), supplying a **holder-key proof** so the credential is bound to the wallet's key.
-3. The hub issues an **SD-JWT-VC** (`vct: web4:hub:membership`), signed by the society's sovereign key: membership claims in clear; name and skills as **selectively-disclosable** claims. The member can prove membership while revealing nothing else — or reveal their skill profile when that's the point.
+3. The hub issues an **SD-JWT-VC** (`vct: Web4Membership`), signed by the society's sovereign key: membership claims in clear; name and skills as **selectively-disclosable** claims. The member can prove membership while revealing nothing else — or reveal their skill profile when that's the point.
 4. Any standards-based verifier checks the issuer signature against the hub's published key and the holder binding against the presenter — *no Web4 software required.*
 
 The issuance is **lossy by design**. Inside the hub, that membership is a living thing: ledger-witnessed admission, skill declarations, role assignments, channel activity, multi-device assurance. The credential is a faithful snapshot of selected facts at issuance — the *projection* of rich state into a portable, standards-readable artifact. That is the correct direction of flow: project out freely, never pretend a snapshot is the living state.
