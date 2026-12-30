@@ -116,6 +116,20 @@ The first content that needs scoping is already here. The Portland chapter's par
 - **Visibility follows R3 and R6.** A person's addresses and channels are theirs. Other members never see them: the Contact button (R8) is how you reach someone. Chapter leads see them only where a role's MRH needs them, such as Membership for admissions.
 - **Where it lands:** the site keeps the verified list under row-level security, and the sign-in service's link and Google identity matching map every verified address to the one account. Hub keeps the same verified set on the person's member record, so intake and notices use it.
 
+**R10. Link lifetimes are contextual, set by law, and inspectable.** (dp, 2026-12-29)
+
+> link expiration should be context-relevant. for example, when we ping someone because something needs their attention, the link should persist until used or superseded by a subsequent ping. a login request link should expire in a time set by role law, default to 15 minutes. some others may vary. it should be contextual, inspectable, and settable.
+
+- **Every link the hub mails has a kind,** and each kind's lifetime is a rule in the chapter's law, not a constant in code.
+- **Attention links** (a nudge or notice because something needs you: a job, a request, a confirm, a role offer) have no clock. Each one stays valid until it is used, meaning the act it asks for is done, or until a newer ping for the same item supersedes it. A superseded link says so and points to the current one.
+- **Sign-in links and codes** expire after a time set by the role's law. The default is **15 minutes**, counted from the request. A role's law may set a different value, for example a shorter one for chapter leads.
+- **Other kinds** vary, each with a default in the law. They include an address confirmation (R9), an invite, the leave link, the preferences link, the chapter-page link, and the cross-device code.
+- **Inspectable:**
+  - Every mail and page states its link's lifetime as the law sets it ("works for 15 minutes", "works until you answer or we send a newer reminder").
+  - The chapter's law page lists every kind with its current value.
+  - An expired or superseded link says which, and why, and offers the way forward.
+- **Settable:** the role the law names sets the values. That's chapter leads by default, and maintainers for operator-level kinds. A change is a recorded law act. Values have sane bounds; for example, sign-in can't be set above a day.
+
 ## 3. Amendment to the chapter product, for joined sites
 
 On a joined site, `PRD_CHAPTER_PRODUCT.md`'s "Anyone in the chapter … who does what" becomes **"who does what, as far as your role may see"**.
@@ -147,6 +161,12 @@ A hub that people reach directly, with no joined site, keeps today's open view u
 - **S7. Role assignment lists.** The R7 dropdown or checkbox list for chapter leads, then for committee leads over their sub-roles. It needs committees as roles on the site side (§4, point 3).
 - **S8. Committee directory and Contact.** The R8 list for member-and-up, the Contact button as an internal message that becomes a committee job, and the external form only for users. It depends on S2 (active role) for the member-and-up check, and on R1 (through the site).
 - **S9. Several addresses per account.** The site gains an "Email addresses" list in Account settings: add an address, verify it by link, choose the primary and per-kind routing, remove one. Sign-in by any verified address reaches the same account. Hub's member record carries the verified set, and intake matches on all of them. Other channels follow the same model later.
+- **S10. Link lifetimes in law.** List every mailed link kind and its current lifetime in code. Move each to a law rule with a default:
+  - attention links: until used or superseded;
+  - sign-in: 15 minutes, by role;
+  - the rest: as listed in R10.
+
+  Then show the value in each mail and page, and in the law page. Make expired and superseded pages say which. A changed value is a recorded act. Note that the sign-in default moves from today's 30 minutes to 15.
 - **S6. Data homes.** Give the volunteer roster, partner recap and budget fields their role-scoped tables on the site, and link them from their jobs (R6).
 
 S1 can start now. S5 waits for S3 and S4. Without them, the new steps would be visible to the whole chapter, which is what this PRD exists to prevent.
@@ -188,6 +208,7 @@ Hub tracks that each step was done, by whom and when.
 - **Q4 (role names): fractal.** "a committee is a role, within it are sub roles. chapter team members can fill whatever roles they're authorized for. it should be a dropdown or checkbox list for chapter leads (and fractally down)." Applied in R2 and R7, and in slice S7.
 - **Q5 (public front page): the chapter hub is only accessible through the chapter site.** Other hubs, such as the fleet's, are separate. Applied in R1.
 - **Q6 (debrief): optional but encouraged.** It opens on every event with a Skip button, and a skip is a recorded act. Applied in §6, with a `skippable` step flag in S4.
+- **Link lifetimes (new):** contextual, set by law, inspectable. Attention links last until used or superseded, sign-in defaults to 15 minutes by role law, and others vary. Applied as R10 and slice S10.
 - **Several addresses per account (new):** "we also need multiple emails (and later other channels) per account." Applied as R9 and slice S9.
 - **Committee directory and contact (new):** all chapter roles see the committees, with a Contact button on each, the chapter leads included as a committee of two. Hidden from plain users, who get the external contact path only. Applied as R8 and slice S8.
 
