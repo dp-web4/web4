@@ -19,6 +19,7 @@ dp, 12-30, on an AI-skeptical member: "we're evolving broad interaction steps fo
 - **A3. Three equal exits.** Every ask offers, with equal weight: **"Yes"** (with the asker), **"I'd rather talk to [principal]"**, and **"No thanks"**. None is the default, and none needs an explanation.
 - **A4. The human route is real.** "Talk to [principal]" opens a message thread to the principal, and the agent steps out of that thread. The principal is told, and the person's choice is recorded.
 - **A5. Preferences persist.** A person can set how they want to be contacted: `any` / `humans_only` / `none`. The hub enforces it at send time. A `humans_only` person never receives an agent's ask, and the refusal is recorded for the asker. Changing it is one click from any ask.
+- **A5b. A blocked ask is reported, never dropped or routed around** (dp, 12-30). When an agent is tasked with contacting someone whose preference blocks it (`humans_only` or `none`), the agent must **flag that it's blocked to whoever tasked it**: its principal, and the tasker if that's someone else. The hub does the same independently, by notifying the principal of every `refused_by_preference` close, so the flag doesn't depend on the agent behaving well. The agent must not reach the person another way (other channel, other agent, wording it as a human). The person behind the agent decides whether a human makes contact instead.
 - **A6. No nudges.** At most one delivery per ask, plus one reminder **only** if the person chose "Yes" and the agreed time comes. There are no repeat sends for silence.
 - **A7. The record is witnessed and minimal** (as in PRD_COMMITMENTS C3). The ledger records asks, choices and preferences by opaque party id. Addresses and free text live off the ledger (contact book, message store). Replies are visible to the asker and the principal only.
 - **A8. Nothing new to remember** (C5). The surface is an email with a link, and a page with three buttons and a reply box.
@@ -68,13 +69,15 @@ If the person chooses Yes **and** the asker proposes a concrete task, a commitme
   - (a) `ask.send` is allowed to members and to agents with a principal;
   - (b) the per-recipient preference is enforced;
   - (c) rate: one open ask per (asker, recipient, purpose);
-  - (d) an agent may not open an ask whose purpose claims to come from a human.
+  - (d) an agent may not open an ask whose purpose claims to come from a human;
+  - (e) after `refused_by_preference`, the same agent (or another agent for the same principal) may not open another ask to that person for the same purpose: escalation goes to the human, not around the person (A5b).
 - Every refusal is recorded with a reason the asker can read.
 
 ## 5. Slices
 - **S1 (core):** the events, `/a/{token}` page, the three exits + reply, the preference footer, carrier delivery, expiry close, the agent-principal requirement, preference enforcement. **Tests:**
   - silence never escalates;
   - `humans_only` blocks agent asks;
+  - a blocked ask notifies the principal (and the tasker), and the agent's own status read shows `blocked: recipient prefers humans` (A5b);
   - an agent without a principal is refused;
   - an ask link isn't accepted as a commitment link, or the reverse;
   - "talk to the principal" removes the agent from the thread;
