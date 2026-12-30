@@ -50,11 +50,12 @@ The first content that needs scoping is already here. The Portland chapter's par
 - Every member-facing surface Hub offers is shown inside the site: My tasks, the whole-chapter view, committee pages, checklists, the chapter record. Hub links in mail (nudges, notices, "your part of this event") open the matching site page, not a Hub page.
 - The one-time "Connect my membership" check may pass through Hub's sign-in, but it returns to the site. No member ever needs a Hub address, and none is published to members.
 - Operator and maintainer access is separate, and stays as it is (the operator plane never exposed; maintainer per §R2).
-- Whether Hub's public front page stays a Hub-served page or moves into the site is open (Q5).
+- **The chapter's hub is reached only through the chapter site** (dp, Q5, 2026-12-29). That includes its public front page: whatever the public may see is served through the site. Other hubs, such as the fleet's own hub, are separate and unaffected.
 
 **R2. The ladder, and the active role.** As dp's 12-25 spec:
 
 - Inside one chapter, from least to most privilege: **user** (any account, the default, not a member) → **member** (always granted) → **core team** → **chapter team roles** (named: site admin, Partnerships, Lead Support, Membership, Relations, Intake, committee roles and their sub-roles) → **chapter leads**.
+- **Roles are fractal** (dp, Q4, 2026-12-29). A committee is a role, and inside it are sub-roles, which may have sub-roles of their own. Lead Support and Partnerships are therefore sub-roles of the committee they serve, granted by that committee's lead. Chapter team members fill whatever roles they're authorized for, and one person may hold several.
 - **Maintainer** sits outside the ladder: it runs the site and the hub and holds no chapter role or power to grant one.
 - One account holds many roles. Grants delegate down, inside the granter's scope, and each one records who gave it under which role (`PRD_ROLE_ENTITIES_AND_SUBROLES.md`).
 - A signed-in person **picks the role they're acting as**. The site carries that active role in the session and sends it with every Hub call. Hub checks that the account really holds it (occupancy), then answers as that role. Acting as a lower role shows less, never more.
@@ -65,13 +66,13 @@ The first content that needs scoping is already here. The Portland chapter's par
 - **Always visible to the person themselves:** their own jobs, as owner or backup, and anything addressed to them.
 - **Everything else** carries an **audience**, the set of roles that may see it. A role sees what its audience includes, plus what roles below it on the same branch may see.
 - **Branch** means the ladder plus the delegation tree. Inheritance runs up the ladder and up the delegation tree, never sideways between sibling team roles. So a committee lead sees what that committee's sub-roles see; Partnerships does not inherit Lead Support's view; and a sub-role does not inherit its committee's view.
-- **Defaults** (the chapter leads may change them):
-  - a checklist job: the event's team (owner, backup, named helpers), core team and chapter leads;
-  - a committee's jobs and needs: that committee, core team and chapter leads;
-  - the chapter record: chapter leads, plus each entry's own actors.
+- **The audience is the item's MRH** (dp, Q1–Q3, 2026-12-29: "scoped by role. that's our mrh in practice"). An item is visible to the roles it is relevant to, and to roles up their own branch, and to no one else. Rank alone grants nothing: core team does not see an item because it is core team, and sees partner items only through a role whose MRH includes them. So there are no chapter-wide defaults that widen an audience. The audience is set where the item is made:
+  - a checklist job: the event's team (owner, backup, named helpers) plus the roles its step names (R5);
+  - a committee's jobs and needs: that committee's roles;
+  - the chapter record: each entry's own actors and the roles whose MRH the act falls in. Chapter leads see the chapter's, as the top of every branch.
+- **Outside its audience, an item does not exist** (Q2): no title, no owner, no count. Seeing that something exists is itself visibility.
 - **A member** sees the chapter's public events, their own jobs, and posted needs they may help with ("I can help"). They don't see other people's jobs.
 - **A plain user** sees only what's public.
-- **Q2 is open:** may someone see that a job exists (its title) without being able to open it?
 
 **R4. Enforced at the source, not in the interface.**
 
@@ -93,6 +94,12 @@ The first content that needs scoping is already here. The Portland chapter's par
 - Hub jobs say **what** and **who**: "Send partner activation recap", owner, backup, due date and status.
 - The content stays where its role-scoped home is: volunteer contact details and food-handler card status, sponsor terms and KPI values, budget figures, survey answers. That home is the site's tables under row-level security, or the chapter's own documents. A job may link to it, and the link opens only for roles that may see it.
 
+**R7. Assigning roles: a list, at every level.** (dp, Q4, 2026-12-29)
+
+- A chapter lead sees, for each person on the chapter team, a dropdown or checkbox list of the roles they may grant, and ticks the ones that person fills. Granting a committee role gives its holder the same kind of list for that committee's sub-roles, and so on down.
+- The list shows only roles inside the granter's own scope. Nobody can tick a role above or beside their own. Each tick and untick is a recorded grant or revoke, with who gave it under which role (R2).
+- The role picker (R2) then offers each person exactly the roles they've been ticked for.
+
 ## 3. Amendment to the chapter product, for joined sites
 
 On a joined site, `PRD_CHAPTER_PRODUCT.md`'s "Anyone in the chapter … who does what" becomes **"who does what, as far as your role may see"**.
@@ -109,7 +116,7 @@ A hub that people reach directly, with no joined site, keeps today's open view u
 | Many roles per account (point 2) | Partly. The site's grants table holds many grants. Membership still lives in a roster level, not a grant. |
 | Delegable grants (point 3) | Partly. Roles are a fixed list. There are no committees or sub-roles on the site side. Hub's role entities are specified (`PRD_ROLE_ENTITIES_AND_SUBROLES.md`). |
 | Timed sessions (point 4) | Missing. Refresh tokens renew without limit. |
-| Role picker, active role (point 5) | **Missing.** |
+| Role picker, active role (point 5) | **In progress.** An interface-only picker is on a branch, S2's first part, not deployed. Database and Hub enforcement are still missing. |
 | Role-scoped visibility (point 6) | **Missing in Hub; partial on the site.** Hub's chapter views are open to the whole chapter. The site's row-level security checks the union of all grants. |
 | One way in (R1) | Partly. My tasks and its connect step run through the site. Hub's own pages and mail links still exist, and are addressed directly. |
 | Checklist | 34 of 40 steps used. No `audience` field yet. |
@@ -118,9 +125,10 @@ A hub that people reach directly, with no joined site, keeps today's open view u
 
 - **S1. One way in.** List every Hub surface and mail link a member can meet. Route each one to its site page, or retire it. Stop publishing the Hub address to members. *Done when* a member following any chapter mail lands on the site.
 - **S2. The active role.** Add a role picker to the site. Carry the active role in the session, and send it to Hub on every call. Hub verifies occupancy against the person's credential (R2). Add timed sessions (spec point 4) in the same slice. *Done when*, besides the positive case, a negative test claims a role the account doesn't hold through the page, the API and the counts, and is refused on each.
-- **S3. Audience and enforcement.** Hub stores an audience on jobs, needs and committee items, applies the R3 defaults, and filters every read by the active role. The site's row-level security moves from the union of grants to the active role. *Done when* a test shows each rung, acting as itself, sees exactly its R3 set through the page, the API and counts.
+- **S3. Audience and enforcement.** Hub stores an audience on jobs, needs and committee items, set by each item's MRH (R3), and filters every read by the active role. Items outside a role's audience are absent, not just closed. The site's row-level security moves from the union of grants to the active role. *Done when* a test shows each rung, acting as itself, sees exactly its R3 set through the page, the API and counts.
 - **S4. Checklist `audience`.** Ship the schema field (R5) in a hub version, with the deploy-order note.
 - **S5. Load the chapter's SOP steps.** A chapter lead sets the checklist in §6. A second lead confirms, if the chapter's law asks for one.
+- **S7. Role assignment lists.** The R7 dropdown or checkbox list for chapter leads, then for committee leads over their sub-roles. It needs committees as roles on the site side (§4, point 3).
 - **S6. Data homes.** Give the volunteer roster, partner recap and budget fields their role-scoped tables on the site, and link them from their jobs (R6).
 
 S1 can start now. S5 waits for S3 and S4. Without them, the new steps would be visible to the whole chapter, which is what this PRD exists to prevent.
@@ -135,12 +143,12 @@ The SOPs add six steps. With them the checklist has 40 steps, which is the limit
 |---|---|---|---|---|---|
 | `photographer` | Book event photographer | 28 | partnership | partnership, chapter-leads | yes (flagship) |
 | `partner-kpis` | Agree partner KPIs | 14 | partnership | partnership, chapter-leads | yes (sponsored) |
-| `volunteer-signup` | Open volunteer sign-up | 21 | (event owner) | event-team, lead-support, core-team | yes |
-| `debrief` | Volunteer and lead debrief | -2 | (event owner) | event-team, core-team | no (see Q1) |
+| `volunteer-signup` | Open volunteer sign-up | 21 | (event owner) | event-team, lead-support | yes |
+| `debrief` | Volunteer and lead debrief | -2 | (event owner) | event-team | no (see Q6) |
 | `volunteer-log` | Log volunteer hours and status | -5 | (event owner) | lead-support, chapter-leads | yes |
 | `partner-recap` | Send partner activation recap | -5 | partnership | partnership, chapter-leads | yes (sponsored) |
 
-Every audience entry is an exact role id, or the reserved `event-team` (R5). The role ids `partnership` and `lead-support` depend on Q4.
+Every audience entry is an exact role id, or the reserved `event-team` (R5). Per Q4, `partnership` and `lead-support` name sub-roles of the committee they serve. Core team appears in no audience: it sees these steps only through a role whose MRH includes them (R3).
 
 SOP-PDX-PTR-001 asks for the recap within five business days. The checklist counts calendar days, and five business days is +7 calendar days after a weekday event but only +6 after a Saturday and +5 after a Sunday. Chapter events are often on weekends, so the step is due at −5, which is never later than the SOP for any event day. The cost is up to two days' earlier nudges after a weekday event. `volunteer-log` is set the same way, in case SOP-PDX-OPS-002 also counts business days; if it counts calendar days, −7 is fine.
 
@@ -152,15 +160,14 @@ SOP-PDX-PTR-001 asks for the recap within five business days. The checklist coun
 
 Hub tracks that each step was done, by whom and when.
 
-**Later, as law rather than a step:** SOP-PDX-OPS-002's gate, "no event advances past the prospectus stage until the Event Lead and Lead Support are named". It becomes a rule in the chapter's law that refuses the stage change until both are named. It needs Lead Support as a role (Q4).
+**Later, as law rather than a step:** SOP-PDX-OPS-002's gate, "no event advances past the prospectus stage until the Event Lead and Lead Support are named". It becomes a rule in the chapter's law that refuses the stage change until both are named. It needs Lead Support as a sub-role on the site (S7).
 
-## 7. Open questions for dp
+## 7. Rulings (dp, 2026-12-29) and what's still open
 
-- **Q1. Checklist job default.** Is "event team + core team + chapter leads" the right default audience for a checklist job? And should `debrief` be required on every event, small socials included, or optional?
-- **Q2. Existence versus content.** May a role see that a job exists (title, owner) without opening it? Or does scoping hide its existence too? The recommendation: hide both by default, and let an audience include a "titles" level later if the chapter wants it.
-- **Q3. Core team and partner items.** Should core team see partner steps? The table says no, Partnerships and leads only.
-- **Q4. Role names.** Should Lead Support and Partnerships be chapter team roles, or sub-roles of an events or partnerships committee? The second fits fractal delegation: the committee lead grants them.
-- **Q5. Hub's public front page.** Should it move into the site, so there is literally one address? Or stay as Hub's public page, linked from the site?
+- **Q1–Q3 (audiences, existence, core team): scoped by role, "that's our mrh in practice".** Each item's audience is its MRH. There are no rank-based defaults. Outside its audience an item does not exist, and core team sees only what its roles' MRH includes. Applied in R3 and §6.
+- **Q4 (role names): fractal.** "a committee is a role, within it are sub roles. chapter team members can fill whatever roles they're authorized for. it should be a dropdown or checkbox list for chapter leads (and fractally down)." Applied in R2 and R7, and in slice S7.
+- **Q5 (public front page): the chapter hub is only accessible through the chapter site.** Other hubs, such as the fleet's, are separate. Applied in R1.
+- **Still open, Q6:** should `debrief` be required on every event, small socials included, or optional?
 
 ## 8. Not in scope
 
