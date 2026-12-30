@@ -146,7 +146,7 @@ async fn view_for(s: &RestState, member: Uuid, now: DateTime<Utc>) -> Result<ser
     let row = |c: &Commitment| {
         let role = if c.owner.party_id == me { LinkRole::Owner } else { LinkRole::Backup };
         let backup_name = name(&c.backup).as_str().unwrap_or("your backup").to_string();
-        let acts: Vec<_> = acts_for(c, role, &me, None).into_iter()
+        let acts: Vec<_> = acts_for(c, role, &me, None, job_skippable(&state, c)).into_iter()
             .map(|a| serde_json::json!({ "act": a.path(), "label": act_label(a, role, &backup_name) }))
             .collect();
         let waiting = match c.queue {
@@ -206,7 +206,7 @@ pub(in crate::rest) async fn me_act(
         .ok_or_else(|| ApiError::bad_request(format!("{k} is required")));
     let commitment_id = field("commitment_id")?;
     let act = LinkAct::parse(field("act")?)
-        .ok_or_else(|| ApiError::bad_request("act is one of acknowledge, update, done, stuck, handoff, take"))?;
+        .ok_or_else(|| ApiError::bad_request("act is one of acknowledge, update, done, stuck, handoff, take, skip"))?;
     // act_as checks that the signer is a member, under the commitments lock.
     act_as(&s, commitment_id, &envelope.signer_lct_id.to_string(), act, AckVia::MemberAct, None).await.map(Json)
 }

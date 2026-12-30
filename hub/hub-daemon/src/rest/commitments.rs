@@ -360,6 +360,10 @@ async fn resolve_commitment(s: &RestState, id: &str, body: ResolveBody) -> Resul
         return Err(ApiError::bad_request(
             "`missed` is recorded by the sweep against a deadline, never by hand".to_string()));
     }
+    if body.outcome == Outcome::Skipped {
+        return Err(ApiError::bad_request(
+            "`skipped` is said by someone named on a skippable step's job, from the job itself".to_string()));
+    }
     let _serial = COMMITMENT_LOCK.lock().await;
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
     let c = projected_commitment(&state, id)?;
@@ -377,7 +381,7 @@ async fn witness_resolution(
         by: body.by,
         resolved_at: Utc::now(),
         owner_acknowledged: c.owner_acknowledged(),
-        link_digest,
+        link_digest, reason: None, as_role: None
     }).await?;
     Ok(serde_json::json!({ "resolved": true, "outcome": commitments::outcome_str(body.outcome),
         "entry_index": entry_index }))
@@ -1014,11 +1018,14 @@ pub(crate) enum LinkAct {
     Stuck,
     Handoff,
     Take,
+    /// Close a skippable step's job without doing it ([`job_skippable`]). Recorded as `skipped`,
+    /// never as done.
+    Skip,
 }
 
 impl LinkAct {
-    const ALL: [LinkAct; 6] =
-        [LinkAct::Ack, LinkAct::Update, LinkAct::Done, LinkAct::Stuck, LinkAct::Handoff, LinkAct::Take];
+    const ALL: [LinkAct; 7] =
+        [LinkAct::Ack, LinkAct::Update, LinkAct::Done, LinkAct::Stuck, LinkAct::Handoff, LinkAct::Take, LinkAct::Skip];
 
     fn path(self) -> &'static str {
         match self {
@@ -1028,6 +1035,7 @@ impl LinkAct {
             LinkAct::Stuck => "stuck",
             LinkAct::Handoff => "handoff",
             LinkAct::Take => "take",
+            LinkAct::Skip => "skip",
         }
     }
 
@@ -1043,7 +1051,8 @@ impl LinkAct {
 /// acknowledgement: the ledger would refuse it (Legion, #957). The new owner of a handoff is sent
 /// a fresh link (K4b), and that one can acknowledge.
 /// `digest` is the link's, when the answer comes through one; a member's signed answer has none.
-fn acts_for(c: &Commitment, role: LinkRole, party_id: &str, digest: Option<&str>) -> Vec<LinkAct> {
+/// `skippable` is [`job_skippable`]: such a job also offers Skip, to everyone named on it.
+fn acts_for(c: &Commitment, role: LinkRole, party_id: &str, digest: Option<&str>, skippable: bool) -> Vec<LinkAct> {
     let own_word = matches!(c.acknowledged.get(party_id), Some(AckVia::MemberAct | AckVia::Link));
     let mut acts = Vec::new();
     if role != LinkRole::Lead && !own_word && !digest.is_some_and(|d| c.link_acks.contains(d)) {
@@ -1053,6 +1062,9 @@ fn acts_for(c: &Commitment, role: LinkRole, party_id: &str, digest: Option<&str>
     match role {
         LinkRole::Owner => acts.extend([LinkAct::Stuck, LinkAct::Handoff]),
         LinkRole::Backup | LinkRole::Lead => acts.push(LinkAct::Take),
+    }
+    if skippable {
+        acts.push(LinkAct::Skip);
     }
     acts
 }
@@ -1066,6 +1078,7 @@ fn act_label(act: LinkAct, role: LinkRole, backup: &str) -> String {
         (LinkAct::Stuck, _) => "I'm stuck and need help".to_string(),
         (LinkAct::Handoff, _) => format!("Hand it to {backup}"),
         (LinkAct::Take, _) => "I'll take it over".to_string(),
+        (LinkAct::Skip, _) => "Skip this step".to_string(),
     }
 }
 
@@ -1081,6 +1094,14 @@ async fn act_by_link(s: &RestState, claim: &LinkClaim, act: LinkAct) -> Result<s
 pub(crate) async fn act_as(
     s: &RestState, commitment_id: &str, party_id: &str, act: LinkAct, via: AckVia, digest: Option<String>,
 ) -> Result<serde_json::Value, ApiError> {
+    act_as_with(s, commitment_id, party_id, act, via, digest, None).await
+}
+
+/// [`act_as`], with the reason a skip may carry (ignored by every other act).
+pub(crate) async fn act_as_with(
+    s: &RestState, commitment_id: &str, party_id: &str, act: LinkAct, via: AckVia, digest: Option<String>,
+    reason: Option<String>,
+) -> Result<serde_json::Value, ApiError> {
     let _serial = COMMITMENT_LOCK.lock().await;
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
     // A member's own word needs a member, checked under the lock so a removal can't land between
@@ -1090,11 +1111,18 @@ pub(crate) async fn act_as(
     }
     let party_id = state.invites.canonical_id(party_id);
     let c = projected_commitment(&state, commitment_id)?;
-    let role = role_of(&state, &c, &party_id).ok_or_else(|| ApiError {
+    // A chapter lead may skip any skippable step's job, named on it or not.
+    let chapter_lead = act == LinkAct::Skip && role_of(&state, &c, &party_id).is_none() && is_chapter_lead(&state, &party_id);
+    let role = role_of(&state, &c, &party_id).or(chapter_lead.then_some(LinkRole::Lead)).ok_or_else(|| ApiError {
         status: StatusCode::FORBIDDEN,
         message: "you're no longer named on this job".to_string(),
     })?;
-    if !acts_for(&c, role, &party_id, digest.as_deref()).contains(&act) {
+    let skippable = job_skippable(&state, &c);
+    if act == LinkAct::Skip && !skippable {
+        return Err(ApiError { status: StatusCode::CONFLICT,
+            message: "this step can't be skipped: the chapter's checklist doesn't mark it skippable. Mark it done, or hand it on".to_string() });
+    }
+    if !acts_for(&c, role, &party_id, digest.as_deref(), skippable).contains(&act) {
         return Err(ApiError { status: StatusCode::CONFLICT, message: "that answer isn't open to you now".to_string() });
     }
     let by = party_id.clone();
@@ -1125,7 +1153,36 @@ pub(crate) async fn act_as(
             witness_move(s, &c, moved(MoveKind::Handoff, Some(me)), via, digest).await
         }
         LinkAct::Done => witness_resolution(s, &c, ResolveBody { outcome: Outcome::Done, by }, digest).await,
+        LinkAct::Skip => {
+            let as_role = match role {
+                LinkRole::Owner => "owner",
+                LinkRole::Backup => "backup",
+                LinkRole::Lead if chapter_lead => "chapter-lead",
+                LinkRole::Lead => "committee-lead",
+            };
+            let entry_index = checked_witness(s, HubEvent::CommitmentResolved {
+                commitment_id: c.commitment_id.clone(),
+                outcome: Outcome::Skipped,
+                by,
+                resolved_at: Utc::now(),
+                owner_acknowledged: c.owner_acknowledged(),
+                link_digest: digest,
+                reason: skip_reason(reason)?,
+                as_role: Some(as_role.to_string()),
+            }).await?;
+            Ok(serde_json::json!({ "resolved": true, "outcome": "skipped", "entry_index": entry_index }))
+        }
     }
+}
+
+/// A skip's reason as the ledger keeps it: trimmed, empty is none, at most
+/// [`commitments::MAX_SKIP_REASON`] characters.
+pub(crate) fn skip_reason(reason: Option<String>) -> Result<Option<String>, ApiError> {
+    let Some(r) = reason.map(|r| r.trim().to_string()).filter(|r| !r.is_empty()) else { return Ok(None) };
+    if r.chars().count() > commitments::MAX_SKIP_REASON {
+        return Err(ApiError::bad_request(format!("keep the reason to {} characters", commitments::MAX_SKIP_REASON)));
+    }
+    Ok(Some(r))
 }
 
 const LINK_PAGE_CSS: &str = "body{font:17px/1.5 system-ui,sans-serif;max-width:32rem;margin:2rem auto;padding:0 1rem}\
@@ -1275,7 +1332,7 @@ pub(super) async fn link_page(
             html.push_str(&format!("<p class=\"muted\">Due {}.</p>", due.format("%Y-%m-%d %H:%M UTC")));
         }
     }
-    for act in acts_for(c, role, &claim.party_id, Some(&claim.digest)) {
+    for act in acts_for(c, role, &claim.party_id, Some(&claim.digest), job_skippable(&state, c)) {
         if request && matches!(act, LinkAct::Update | LinkAct::Stuck) {
             continue;
         }
@@ -1331,6 +1388,7 @@ pub(super) async fn link_act(
                 LinkAct::Stuck => "Recorded. Your backup has been asked to help.",
                 LinkAct::Handoff => "Recorded. It's with your backup now.",
                 LinkAct::Take => "Recorded. It's yours now.",
+                LinkAct::Skip => "Recorded as skipped. Nobody will be reminded about it again.",
             };
             link_page_response(StatusCode::OK, "Recorded", &format!("<h1>{said}</h1>{back}"))
         }
@@ -1438,7 +1496,7 @@ pub(crate) async fn sweep_once(s: &RestState, now: DateTime<Utc>) -> Result<Swee
                 by: SWEEP_ACTOR.to_string(),
                 resolved_at: now,
                 owner_acknowledged,
-                link_digest: None,
+                link_digest: None, reason: None, as_role: None
             }).await?;
             report.commitments_missed += 1;
             // W: a named owner who never acknowledged is not debited for the operator's claim.

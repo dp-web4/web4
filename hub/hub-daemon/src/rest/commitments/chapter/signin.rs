@@ -31,14 +31,20 @@ const SIGNIN_LABEL: &[u8] = b"web4-hub sign-in v1\n";
 const CONSENT_LABEL: &[u8] = b"web4-hub consent v1\n";
 pub(crate) const ACCESS_TTL_SECS: i64 = 3600;
 const REFRESH_TTL_DAYS: i64 = 30;
-/// How long a started sign-in lives. The mail can take a carrier pass (five minutes) to leave.
+/// How long a started sign-in lives, counted from `GET /oauth/authorize`, not from the mail.
 const PENDING_TTL_MINS: i64 = 30;
 /// Sign-ins one source may have started and not finished. Without it, a loop of requests would
 /// push everyone else's started sign-ins out of the table.
 const MAX_PENDING_PER_SOURCE: usize = 20;
 const CODE_TTL_SECS: i64 = 60;
 /// Sign-in mails one address may be sent in an hour.
-const MAILS_PER_ADDRESS_PER_HOUR: usize = 3;
+const MAILS_PER_ADDRESS_PER_HOUR: usize = 5;
+/// Wrong codes one started sign-in may be shown before its codes stop working. Six digits and
+/// five tries: one chance in two hundred thousand of guessing.
+const MAX_CODE_TRIES: u32 = 5;
+/// The file the hub touches when a sign-in mail is waiting, so the carrier can send it now
+/// instead of at its next timed pass. In the hub's directory; see `examples/chapter/README.md`.
+pub(crate) const CARRIER_WAKE_FILE: &str = "carrier.wake";
 /// Requests waiting at once. Beyond it, the oldest go: nobody can fill memory by asking.
 const MAX_PENDING: usize = 2000;
 
@@ -270,6 +276,8 @@ struct Pending {
     state: String,
     source: String,
     expires: DateTime<Utc>,
+    /// Wrong codes shown so far.
+    tries: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -286,8 +294,12 @@ struct Code {
 #[derive(Clone, Debug)]
 struct Mail {
     id: String,
+    pending_id: String,
     party_id: String,
     token: String,
+    /// The six digits for the page where the sign-in started, for a mail read on another
+    /// device. Emptied once used.
+    code: String,
     client_name: String,
     expires: DateTime<Utc>,
 }
@@ -296,6 +308,42 @@ static PENDING: LazyLock<Mutex<HashMap<String, Pending>>> = LazyLock::new(Defaul
 static CODES: LazyLock<Mutex<HashMap<String, Code>>> = LazyLock::new(Default::default);
 static MAILS: LazyLock<Mutex<Vec<Mail>>> = LazyLock::new(Default::default);
 static MAILED: LazyLock<Mutex<HashMap<String, Vec<DateTime<Utc>>>>> = LazyLock::new(Default::default);
+
+fn six_digits() -> String {
+    let n = rand::RngCore::next_u64(&mut rand::rngs::OsRng) % 1_000_000;
+    format!("{n:06}")
+}
+
+/// Tell the carrier a mail is waiting: touch `<hub dir>/carrier.wake`. Best effort; without it
+/// the mail leaves at the carrier's next timed pass.
+fn wake_carrier(root: &std::path::Path) {
+    if let Err(e) = std::fs::write(root.join(CARRIER_WAKE_FILE), Utc::now().to_rfc3339()) {
+        tracing::debug!("couldn't touch {CARRIER_WAKE_FILE}: {e}");
+    }
+}
+
+/// A plausible email address, for prefilling a form. It proves nothing: the mailed link does.
+fn plausible_address(a: &str) -> bool {
+    let Some((local, domain)) = a.split_once('@') else { return false };
+    a.len() <= 254 && !local.is_empty() && local.len() <= 64 && domain.contains('.')
+        && !domain.starts_with('.') && !domain.ends_with('.') && !domain.contains('@')
+        && a.chars().all(|c| c.is_ascii_graphic() && !matches!(c, '<' | '>' | '"' | '\'' | '(' | ')' | ',' | ';' | ':' | '[' | ']' | '\\'))
+}
+
+/// The cookie that marks the browser a sign-in started in. Named per sign-in, so two started
+/// in one browser don't clobber each other. It holds nothing secret: it only tells the hub
+/// whether a mailed link was opened where the app can finish.
+fn started_here_cookie(pending_id: &str) -> String {
+    format!("w4signin_{}", &pending_id[..pending_id.len().min(16)])
+}
+
+fn started_here(headers: &axum::http::HeaderMap, pending_id: &str) -> bool {
+    let name = started_here_cookie(pending_id);
+    headers.get_all(axum::http::header::COOKIE).iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .any(|c| c.trim().split_once('=').is_some_and(|(k, _)| k == name))
+}
 
 fn random_id() -> String {
     let mut b = [0u8; 32];
@@ -504,22 +552,47 @@ async fn authorize_as(
         pending.insert(id.clone(), Pending {
             client_id: client.client_id.clone(), redirect_uri: get("redirect_uri").to_string(),
             challenge: get("code_challenge").to_string(), state: get("state").to_string(), source: source.to_string(),
-            expires: now + chrono::Duration::minutes(PENDING_TTL_MINS),
+            expires: now + chrono::Duration::minutes(PENDING_TTL_MINS), tries: 0,
         });
     }
-    signin_page(StatusCode::OK, "Sign in", &format!(
+    // A hint from the app (OpenID's `login_hint`): the address it knows the person by. It only
+    // fills the field; the mailed link is still the proof.
+    let hint = q.get("login_hint").map(|h| h.trim().to_lowercase()).filter(|h| plausible_address(h)).unwrap_or_default();
+    let mut page = signin_page(StatusCode::OK, "Sign in", &format!(
         "<p class=\"muted\">{chapter}</p><h1>{app} wants to show you your chapter</h1>\
-         <p>First, show {chapter} it's you. Nothing is shared with {app} until you say so on the next page.</p>\
-         <form method=\"post\" action=\"/oauth/authorize/{id}/mail\" class=\"stack\">\
-         <label>The email address the chapter has for you<input type=\"email\" name=\"address\" required autocomplete=\"email\"></label>\
-         <button>Email me a sign-in link</button></form>\
+         <p>First, show {chapter} it's you. Nothing is shared with {app} until you say so on the next page.</p>{forms}",
+        chapter = esc(&s.hub_name), app = esc(&client.name), forms = signin_forms(&id, &hint, "Email me a sign-in link")));
+    let secure = if link_base().is_some_and(|b| b.starts_with("https://")) { "; Secure" } else { "" };
+    if let Ok(v) = format!("{}=1; Path=/oauth; Max-Age={}; HttpOnly; SameSite=Lax{secure}",
+        started_here_cookie(&id), PENDING_TTL_MINS * 60).parse() {
+        page.headers_mut().append(axum::http::header::SET_COOKIE, v);
+    }
+    page
+}
+
+/// The two ways to show who you are: an address to mail, or a chapter link.
+fn signin_forms(id: &str, address: &str, button: &str) -> String {
+    format!(
+        "<form method=\"post\" action=\"/oauth/authorize/{id}/mail\" class=\"stack\">\
+         <label>The email address the chapter has for you\
+         <input type=\"email\" name=\"address\" required autocomplete=\"email\" value=\"{address}\"></label>\
+         <button>{button}</button></form>\
          <details><summary>Or use your chapter link</summary>\
          <form method=\"post\" action=\"/oauth/authorize/{id}/link\" class=\"stack\">\
          <label>Paste the link from your latest chapter email<input name=\"link\" required autocomplete=\"off\"></label>\
          <button>Continue</button>\
          <p class=\"muted\">A link shows less than an email you just opened, so a few things may then need a second lead.</p>\
          </form></details>",
-        chapter = esc(&s.hub_name), app = esc(&client.name), id = esc(&id)))
+        id = esc(id), address = esc(address), button = esc(button))
+}
+
+/// The form for the six digits in the sign-in mail.
+fn code_form(id: &str) -> String {
+    format!(
+        "<form method=\"post\" action=\"/oauth/authorize/{id}/code\" class=\"stack\">\
+         <label>Got the email on another device? Enter the code from it\
+         <input name=\"code\" required inputmode=\"numeric\" pattern=\"[0-9]{{6}}\" maxlength=\"6\" autocomplete=\"one-time-code\"></label>\
+         <button>Continue with the code</button></form>", id = esc(id))
 }
 
 fn pending_of(id: &str, now: DateTime<Utc>) -> Option<Pending> {
@@ -527,8 +600,16 @@ fn pending_of(id: &str, now: DateTime<Utc>) -> Option<Pending> {
 }
 
 const EXPIRED_PAGE: &str = "<h1>That sign-in took too long</h1><p>Go back to the app and start again.</p>";
-const MAIL_SENT_PAGE: &str = "<h1>Check your email</h1><p>If the chapter has that address, a sign-in link is on its way. \
-    It works for 15 minutes. You can close this page.</p>";
+/// What anyone sees after asking for a mail, known address or not: it never says which.
+fn mail_sent_page(id: &str) -> axum::response::Response {
+    signin_page(StatusCode::OK, "Check your email", &format!(
+        "<h1>Check your email</h1>\
+         <p>If this is the address the chapter has for you, the link arrives within a minute or two. \
+         It works until {PENDING_TTL_MINS} minutes after you opened this sign-in. Check spam too.</p>\
+         <p>Not there? Try the address the chapter's emails come to, or use your chapter link. \
+         If you've asked several times, wait a few minutes: we limit how many links we send.</p>\
+         {code}{forms}", code = code_form(id), forms = signin_forms(id, "", "Email me a link at this address")))
+}
 
 /// `POST /oauth/authorize/:id/mail`: mail a one-time sign-in link to an address the chapter
 /// already holds. The answer is the same whether or not the address is known.
@@ -568,12 +649,57 @@ pub(crate) async fn oauth_mail(
         if allowed {
             let expires = now + chrono::Duration::minutes(PENDING_TTL_MINS);
             let token = mint_token(SIGNIN_LABEL, &key, &[&id, &party.party_id], expires);
-            let mut mails = MAILS.lock().expect("mails");
-            mails.retain(|m| m.expires > now);
-            mails.push(Mail { id: format!("signin:{}", random_id()), party_id: party.party_id, token, client_name, expires });
+            {
+                let mut mails = MAILS.lock().expect("mails");
+                mails.retain(|m| m.expires > now);
+                mails.push(Mail { id: format!("signin:{}", random_id()), pending_id: id.clone(), party_id: party.party_id,
+                    token, code: six_digits(), client_name, expires });
+            }
+            wake_carrier(&s.paths.root);
         }
     }
-    signin_page(StatusCode::OK, "Check your email", MAIL_SENT_PAGE)
+    mail_sent_page(&id)
+}
+
+/// `POST /oauth/authorize/:id/code`: the six digits from the sign-in mail, typed on the page
+/// where the sign-in started, for a mail read on another device.
+///
+/// surface: signin_code   act: none (shows the consent page, as opening the mailed link does)
+/// S: low/reversible   R: n/a
+/// W: pass [construct: the code was mailed only to an address the chapter holds, for this started sign-in;
+///    it is used once; MAX_CODE_TRIES wrong codes end every code for the sign-in]
+/// O: n/a   A: n/a   V: n/a
+/// verdict: PASS
+pub(crate) async fn oauth_code(
+    State(s): State<RestState>, Path(id): Path<String>,
+    axum::extract::Form(form): axum::extract::Form<HashMap<String, String>>,
+) -> axum::response::Response {
+    let now = Utc::now();
+    let Some(p) = pending_of(&id, now) else { return signin_page(StatusCode::GONE, "Start again", EXPIRED_PAGE) };
+    let typed: String = form.get("code").map(|c| c.chars().filter(|c| !c.is_whitespace()).collect()).unwrap_or_default();
+    let too_many = || signin_page(StatusCode::TOO_MANY_REQUESTS, "Start again",
+        "<h1>Too many wrong codes</h1><p>Go back to the app and start again.</p>");
+    if p.tries >= MAX_CODE_TRIES {
+        return too_many();
+    }
+    let party = (typed.len() == 6).then(|| {
+        let mut mails = MAILS.lock().expect("mails");
+        mails.iter_mut().find(|m| m.pending_id == id && m.expires > now && !m.code.is_empty() && m.code == typed)
+            .map(|m| { m.code.clear(); m.party_id.clone() })
+    }).flatten();
+    let Some(party_id) = party else {
+        let tries = {
+            let mut pending = PENDING.lock().expect("pending");
+            pending.get_mut(&id).map(|p| { p.tries += 1; p.tries }).unwrap_or(MAX_CODE_TRIES)
+        };
+        if tries >= MAX_CODE_TRIES {
+            return too_many();
+        }
+        return signin_page(StatusCode::BAD_REQUEST, "Check the code", &format!(
+            "<h1>That code doesn't match</h1><p>Use the six digits from the newest sign-in email.</p>{}", code_form(&id)));
+    };
+    let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
+    consent_page(&s, &state, &load_book(&s).unwrap_or_default(), &p, &id, &party_id, SignInBasis::Email)
 }
 
 /// The sign-in mails the carrier should send now, as `due_notices` rows.
@@ -583,9 +709,11 @@ pub(crate) fn signin_notices(base: Option<&str>, now: DateTime<Utc>) -> Vec<(Str
         m.id.clone(), m.party_id.clone(),
         format!("Your sign-in link for {}", m.client_name),
         format!("Someone, probably you, asked to sign in to {} with this address.\n\n\
-            Open this link in the same browser to continue:\n\n  {base}/oauth/continue/{}\n\n\
-            It works for {PENDING_TTL_MINS} minutes. If it wasn't you, ignore this email: nothing happens without the link.",
-            m.client_name, m.token),
+            Open this link in the browser where you asked for it:\n\n  {base}/oauth/continue/{}\n\n\
+            Reading this on another device? Enter this code on the page where you asked instead: {}\n\n\
+            Both work until {PENDING_TTL_MINS} minutes after you started signing in. If it wasn't you, ignore this email: \
+            nothing happens without the link or the code.",
+            m.client_name, m.token, m.code),
     )).collect()
 }
 
@@ -617,7 +745,14 @@ fn consent_page(s: &RestState, state: &HubState, book: &ContactBook, p: &Pending
 
 /// `GET /oauth/continue/:token`: the link from the sign-in mail. Opening it shows the consent
 /// page and changes nothing, so a mail scanner that fetches the link signs nobody in.
-pub(crate) async fn oauth_continue(State(s): State<RestState>, Path(token): Path<String>) -> axum::response::Response {
+///
+/// Opened in a browser other than the one that started the sign-in, the app couldn't finish
+/// there (its PKCE verifier is in the first browser), so the page says so and shows the code to
+/// type there instead. "This is the device I started on" goes on, for a browser that drops cookies.
+pub(crate) async fn oauth_continue(
+    State(s): State<RestState>, Path(token): Path<String>, headers: axum::http::HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> axum::response::Response {
     let now = Utc::now();
     let Ok(Some(key)) = read_link_key(&s.paths.root) else { return link_error_page(LinkError::Invalid) };
     let (f, _) = match read_token(SIGNIN_LABEL, &key, &token, 2, now) {
@@ -625,6 +760,18 @@ pub(crate) async fn oauth_continue(State(s): State<RestState>, Path(token): Path
         Err(e) => return link_error_page(e),
     };
     let Some(p) = pending_of(&f[0], now) else { return signin_page(StatusCode::GONE, "Start again", EXPIRED_PAGE) };
+    if !started_here(&headers, &f[0]) && !q.contains_key("here") {
+        let code = MAILS.lock().expect("mails").iter().find(|m| m.token == token && !m.code.is_empty()).map(|m| m.code.clone());
+        if let Some(code) = code {
+            return signin_page(StatusCode::OK, "Finish where you started", &format!(
+                "<h1>Finish on the device where you started</h1>\
+                 <p>The app is waiting in the browser where you asked for this email, and it can only finish there. \
+                 On that page, enter this code:</p><p class=\"code\"><strong>{code}</strong></p>\
+                 <p class=\"muted\">It works until {PENDING_TTL_MINS} minutes after you started signing in.</p>\
+                 <p class=\"muted\"><a href=\"/oauth/continue/{token}?here=1\">This is the device I started on</a></p>",
+                code = esc(&code), token = esc(&token)));
+        }
+    }
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
     consent_page(&s, &state, &load_book(&s).unwrap_or_default(), &p, &f[0], &f[1], SignInBasis::Email)
 }
@@ -905,6 +1052,13 @@ mod tests {
         h
     }
 
+    /// The browser the sign-in started in: it carries the cookie the authorize page set.
+    fn started_in(pending: &str) -> axum::http::HeaderMap {
+        let mut h = axum::http::HeaderMap::new();
+        h.insert(axum::http::header::COOKIE, format!("other=1; {}=1", started_here_cookie(pending)).parse().unwrap());
+        h
+    }
+
     const VERIFIER: &str = "a-verifier-that-is-long-enough-to-be-a-real-one-0123456789";
     const REDIRECT: &str = "https://site.example.org/auth/callback";
 
@@ -1036,6 +1190,7 @@ mod tests {
         // An address the chapter doesn't hold: the same page, and no mail.
         let unknown = body_text(oauth_mail(State(s.clone()), Path(pending.clone()), form(&[("address", "stranger@example.org")])).await).await;
         assert!(unknown.contains("Check your email"));
+        // (Other tests share the in-memory queue, so look only at this chapter's people.)
         assert!(signin_notices(Some("https://hub.example"), Utc::now()).iter().all(|m| m.1 != nat.party_id && m.1 != yem.party_id));
         // The address it does hold: the same page, and one mail for the carrier.
         let known = body_text(oauth_mail(State(s.clone()), Path(pending.clone()), form(&[("address", " Natalie.Lead@example.org ")])).await).await;
@@ -1053,7 +1208,7 @@ mod tests {
             MAILS_PER_ADDRESS_PER_HOUR);
 
         // Opening the mailed link shows the consent page and issues nothing.
-        let consent = body_text(oauth_continue(State(s.clone()), Path(mailed.clone())).await).await;
+        let consent = body_text(oauth_continue(State(s.clone()), Path(mailed.clone()), started_in(&pending), query(&[])).await).await;
         assert!(consent.contains("Hi Natalie") && consent.contains("Allow Chapter site"));
         assert!(CODES.lock().unwrap().values().all(|c| c.party_id != nat.party_id), "a mail scanner signs nobody in");
         let consent_token = between(&consent, "/oauth/consent/", "/allow").to_string();
@@ -1141,5 +1296,86 @@ mod tests {
         let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
         assert_eq!(caller_of(&s, &state, &bearer(&nat_access)).err().map(|e| e.status), Some(StatusCode::UNAUTHORIZED));
         assert_eq!(authorize_as("t", State(s.clone()), ask(&client_id, REDIRECT)).await.status(), StatusCode::BAD_REQUEST);
+    }
+
+    /// Tonight's connect fixes: the app's hint fills the address; the carrier is woken at once;
+    /// a mail read on another device gets a code to type where the sign-in started.
+    #[tokio::test]
+    async fn a_hinted_address_is_prefilled_the_carrier_is_woken_and_a_code_finishes_on_the_first_device() {
+        let (_dir, s) = fresh_rest_state(None).await;
+        let rae = contact(&s, "Rae Member").await;
+        committee(&s, "Outreach", vec![rae.clone()], vec![], false).await;
+        let client_id = { let _serial = COMMITMENT_LOCK.lock().await;
+            register_client(&s, ClientBody { name: "Chapter site".into(), redirect_uris: vec![REDIRECT.into()], origins: vec![] })
+                .await.unwrap()["client_id"].as_str().unwrap().to_string() };
+        let challenge = pkce_challenge(VERIFIER);
+        let ask = |hint: &str| query(&[("response_type", "code"), ("client_id", &client_id), ("redirect_uri", REDIRECT),
+            ("code_challenge", &challenge), ("code_challenge_method", "S256"), ("state", "s"), ("login_hint", hint)]);
+
+        // The hint fills the field, lowercased; it is escaped, and anything not an address is dropped.
+        let r = authorize_as("hint", State(s.clone()), ask(" Rae.Member@Example.org ")).await;
+        let cookie = r.headers().get(axum::http::header::SET_COOKIE).expect("a started-here cookie").to_str().unwrap().to_string();
+        assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Lax") && cookie.contains("Path=/oauth"), "{cookie}");
+        let page = body_text(r).await;
+        assert!(page.contains("value=\"rae.member@example.org\""), "{page}");
+        let pending = between(&page, "/oauth/authorize/", "/mail").to_string();
+        assert!(cookie.starts_with(&format!("{}=1", started_here_cookie(&pending))));
+        for bad in ["\"><script>x</script>@e.org", "not-an-address", "a@b", "a b@example.org"] {
+            let page = body_text(authorize_as("hint", State(s.clone()), ask(bad)).await).await;
+            assert!(page.contains("value=\"\"") && !page.contains("<script>x"), "{bad}: {page}");
+        }
+
+        // Asking touches the carrier's wake file, and only when a mail is really queued.
+        let wake = s.paths.root.join(CARRIER_WAKE_FILE);
+        let unknown = body_text(oauth_mail(State(s.clone()), Path(pending.clone()), form(&[("address", "nobody@example.org")])).await).await;
+        assert!(!wake.exists(), "no mail, no wake");
+        let known = body_text(oauth_mail(State(s.clone()), Path(pending.clone()), form(&[("address", "rae.member@example.org")])).await).await;
+        assert!(wake.exists(), "a sign-in mail wakes the carrier");
+        // The page is the same either way, says the real lifetime, and says why a mail may not come.
+        assert_eq!(known, unknown);
+        assert!(known.contains("arrives within a minute or two") && known.contains(&format!("{PENDING_TTL_MINS} minutes")));
+        assert!(!known.contains("15 minutes") && known.contains("we limit how many links we send"));
+        assert!(known.contains(&format!("/oauth/authorize/{pending}/code")));
+
+        let mail = signin_notices(Some("https://hub.example"), Utc::now()).into_iter().find(|m| m.1 == rae.party_id).expect("mail");
+        let code = between(&mail.3, "where you asked instead: ", "\n").to_string();
+        assert_eq!(code.len(), 6);
+        assert!(code.bytes().all(|b| b.is_ascii_digit()));
+        let link = between(&mail.3, "https://hub.example/oauth/continue/", "\n").to_string();
+
+        // Opened on a phone, the link says where to finish and shows the code; it changes nothing.
+        let phone = body_text(oauth_continue(State(s.clone()), Path(link.clone()), axum::http::HeaderMap::new(), query(&[])).await).await;
+        assert!(phone.contains("Finish on the device where you started") && phone.contains(&code), "{phone}");
+        assert!(phone.contains("?here=1"));
+        // "This is the device I started on" goes on to the consent page, as does the first browser.
+        let here = body_text(oauth_continue(State(s.clone()), Path(link.clone()), axum::http::HeaderMap::new(), query(&[("here", "1")])).await).await;
+        assert!(here.contains("Allow Chapter site"));
+        let first = body_text(oauth_continue(State(s.clone()), Path(link.clone()), started_in(&pending), query(&[])).await).await;
+        assert!(first.contains("Allow Chapter site"));
+
+        // On the first device, the code goes to the consent page, once.
+        let wrong = if code == "000000" { "111111" } else { "000000" };
+        let r = oauth_code(State(s.clone()), Path(pending.clone()), form(&[("code", wrong)])).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        let consent = body_text(oauth_code(State(s.clone()), Path(pending.clone()), form(&[("code", &format!(" {code} "))])).await).await;
+        assert!(consent.contains("Hi Rae") && consent.contains("Allow Chapter site"), "{consent}");
+        assert_eq!(oauth_code(State(s.clone()), Path(pending.clone()), form(&[("code", &code)])).await.status(), StatusCode::BAD_REQUEST,
+            "a code is used once");
+        // Allowing from there hands the code back to the browser that holds the verifier.
+        let done = body_text(oauth_allow(State(s.clone()), Path(between(&consent, "/oauth/consent/", "/allow").to_string())).await).await;
+        assert!(done.contains(REDIRECT));
+
+        // Guessing: a few wrong codes end every code for that sign-in, even the right one.
+        let page = body_text(authorize_as("guess", State(s.clone()), ask("")).await).await;
+        let pending = between(&page, "/oauth/authorize/", "/mail").to_string();
+        oauth_mail(State(s.clone()), Path(pending.clone()), form(&[("address", "rae.member@example.org")])).await;
+        let code = signin_notices(Some("https://hub.example"), Utc::now()).into_iter()
+            .filter(|m| m.1 == rae.party_id).map(|m| between(&m.3, "where you asked instead: ", "\n").to_string())
+            .find(|c| !c.is_empty()).expect("a fresh code");
+        let wrong = if code == "000000" { "111111" } else { "000000" };
+        for _ in 0..MAX_CODE_TRIES {
+            oauth_code(State(s.clone()), Path(pending.clone()), form(&[("code", wrong)])).await;
+        }
+        assert_eq!(oauth_code(State(s.clone()), Path(pending), form(&[("code", &code)])).await.status(), StatusCode::TOO_MANY_REQUESTS);
     }
 }

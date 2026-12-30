@@ -215,7 +215,11 @@ async fn job_law(s: &RestState, job_id: &str, act: LinkAct, a: &Acting) -> Resul
         LinkAct::Ack => HubEvent::CommitmentAcknowledged { commitment_id: job_id.to_string(), party_id: a.me.clone(),
             via: a.ev.via, link_digest: None },
         LinkAct::Done => HubEvent::CommitmentResolved { commitment_id: job_id.to_string(), outcome: Outcome::Done,
-            by: a.me.clone(), resolved_at: Utc::now(), owner_acknowledged: true, link_digest: None },
+            by: a.me.clone(), resolved_at: Utc::now(), owner_acknowledged: true, link_digest: None, reason: None, as_role: None },
+        // Law sees a skip as the resolution it is; act_as names the capacity and checks the step.
+        LinkAct::Skip => HubEvent::CommitmentResolved { commitment_id: job_id.to_string(), outcome: Outcome::Skipped,
+            by: a.me.clone(), resolved_at: Utc::now(), owner_acknowledged: true, link_digest: None, reason: None,
+            as_role: Some("owner".into()) },
         other => HubEvent::CommitmentMoved { commitment_id: job_id.to_string(), by: a.me.clone(), via: a.ev.via,
             move_kind: match other {
                 LinkAct::Stuck => MoveKind::Stuck,
@@ -231,7 +235,8 @@ async fn job_law(s: &RestState, job_id: &str, act: LinkAct, a: &Acting) -> Resul
 }
 
 /// `POST /app/v1/jobs/:job_id/:act`: the answers a job's own link gives: `ack`, `update`,
-/// `done`, `stuck`, `handoff`, `take`.
+/// `done`, `stuck`, `handoff`, `take`, and `skip` for a skippable step's job ([`job_skippable`]),
+/// which alone reads a body: an optional [`SkipBody`].
 ///
 /// surface: app job answer   act: a person named on a job says where it stands, hands it on or takes it
 /// S: low/reversible [construct: the same acts the job's link gives; audited there]
@@ -242,8 +247,22 @@ async fn job_law(s: &RestState, job_id: &str, act: LinkAct, a: &Acting) -> Resul
 /// verdict: PASS
 pub(crate) async fn app_job_act(
     State(s): State<RestState>, Path((job_id, act)): Path<(String, String)>, headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
 ) -> axum::response::Response {
     write(s, headers, false, |s, a| async move {
+        if act == "skip" {
+            let reason = if body.iter().all(u8::is_ascii_whitespace) {
+                None
+            } else {
+                serde_json::from_slice::<SkipBody>(&body)
+                    .map_err(|e| ApiError::bad_request(format!("the body didn't read: {e}")))?.reason
+            };
+            let reason = super::super::skip_reason(reason)?;
+            job_law(&s, &job_id, LinkAct::Skip, &a).await?;
+            let v = act_as_with(&s, &job_id, &a.me, LinkAct::Skip, a.ev.via, None, reason).await?;
+            return Ok(recorded(v["entry_index"].as_u64().unwrap_or_default(),
+                serde_json::json!({ "job_id": job_id, "state": "skipped" })));
+        }
         let act = match act.as_str() {
             "ack" => LinkAct::Ack,
             "update" => LinkAct::Update,
@@ -257,6 +276,29 @@ pub(crate) async fn app_job_act(
         let v = act_as(&s, &job_id, &a.me, act, a.ev.via, None).await?;
         Ok(recorded(v["entry_index"].as_u64().unwrap_or_default(), serde_json::json!({ "job_id": job_id })))
     }).await
+}
+
+/// `POST /app/v1/jobs/:job_id/skip`: skip a skippable step's job, with an optional [`SkipBody`].
+/// Its own route so the contract can describe its body; it is [`app_job_act`]'s `skip`.
+///
+/// surface: app job skip   act: a person named on a job, or a chapter lead, closes a skippable step's job as skipped
+/// S: med/irreversible [construct: the job closes for good, as skipped; never as done]
+/// R: n/a   W: pass [construct: act_as_with re-reads the role and job_skippable under COMMITMENT_LOCK; law sees it first]
+/// O: pass [construct: act_as checks before checked_witness]   A: pass [construct: the entry carries by, as_role, reason]
+/// V: n/a
+/// verdict: PASS
+pub(crate) async fn app_job_skip(
+    State(s): State<RestState>, Path(job_id): Path<String>, headers: axum::http::HeaderMap, body: axum::body::Bytes,
+) -> axum::response::Response {
+    app_job_act(State(s), Path((job_id, "skip".to_string())), headers, body).await
+}
+
+/// What a skip may say: why, in the skipper's words. The body itself may be left out.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SkipBody {
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 /// `POST /app/v1/events`: plan an event (a lead of its committee). The chapter's checklist
@@ -592,8 +634,12 @@ pub(crate) async fn app_address_remove(
 
 /// The contract's writes, as OpenAPI names them: path, operation id, what it does, and the
 /// schema of its body (empty: no body).
-pub(crate) const APP_WRITES: [(&str, &str, &str, &str); 22] = [
+pub(crate) const APP_WRITES: [(&str, &str, &str, &str); 23] = [
     ("/app/v1/jobs/{job_id}/{act}", "JobAnswer", "Say where a job stands: ack, update, done, stuck, handoff or take.", ""),
+    (SKIP_PATH, "SkipJob", "Skip a job opened from a checklist step the chapter marks skippable (the job's `skippable`). \
+        Its owner, its backup, a lead of its committee, or a chapter lead. The job closes as skipped, not done; nobody is \
+        reminded about it again, and the record keeps who skipped it, in what capacity, when, and why. A job whose step \
+        isn't skippable is refused (409). The body may be left out.", "SkipBody"),
     ("/app/v1/events", "PlanEvent", "Plan an event. A lead of its committee.", "PlanEventBody"),
     ("/app/v1/checklist", "SetChecklist", "Set the chapter's own event checklist, whole. A chapter lead; the chapter's rules \
         may send it to a second lead. Events planned after it use it; events already planned keep their items.", "ChecklistBody"),
@@ -628,6 +674,9 @@ pub(crate) const APP_WRITES: [(&str, &str, &str, &str); 22] = [
         no person's session. The hub keeps it as the client's claim, and it changes nothing else. The same report sent again \
         answers with the first record_index and records nothing new.", "ReportBody"),
 ];
+
+/// The skip route, as the contract names it. A site lights its Skip button up when this is listed.
+pub(crate) const SKIP_PATH: &str = "/app/v1/jobs/{job_id}/skip";
 
 /// The schemas of the write bodies and of the answer, for the contract's description.
 pub(crate) fn write_schemas() -> serde_json::Value {
@@ -699,6 +748,10 @@ pub(crate) fn write_schemas() -> serde_json::Value {
         "MessageBody": { "type": "object", "required": ["text"], "additionalProperties": false, "properties": {
             "text": { "type": "string", "minLength": 1, "maxLength": MAX_MESSAGE_CHARS,
                 "description": "What to say. Blank, or longer than this, is refused (400)." },
+        } },
+        "SkipBody": { "type": "object", "additionalProperties": false, "properties": {
+            "reason": { "type": "string", "maxLength": hub_lib::commitments::MAX_SKIP_REASON,
+                "description": "Why it was skipped. Kept on the job's record. Blank is no reason." },
         } },
         "NeedCloseBody": { "type": "object", "required": ["outcome"], "properties": {
             "outcome": { "type": "string", "enum": ["filled", "withdrawn"] },
@@ -843,15 +896,15 @@ mod tests {
         assert_eq!(v["result"], "recorded");
 
         // A job: its owner says yes, then done. Someone not named on it can't.
-        let (st, _) = json_of(app_job_act(State(s.clone()), Path((job.clone(), "done".into())), as_nat.clone()).await).await;
+        let (st, _) = json_of(app_job_act(State(s.clone()), Path((job.clone(), "done".into())), as_nat.clone(), Default::default()).await).await;
         assert_eq!(st, StatusCode::FORBIDDEN);
-        let (st, v) = json_of(app_job_act(State(s.clone()), Path((job.clone(), "ack".into())), as_quinn.clone()).await).await;
+        let (st, v) = json_of(app_job_act(State(s.clone()), Path((job.clone(), "ack".into())), as_quinn.clone(), Default::default()).await).await;
         assert_eq!((st, v["result"].as_str()), (StatusCode::OK, Some("recorded")), "{v}");
         assert!(state_of(&s).commitments[&job].owner_acknowledged(), "a session is the owner's own word");
-        let (_, v) = json_of(app_job_act(State(s.clone()), Path((job.clone(), "done".into())), as_quinn.clone()).await).await;
+        let (_, v) = json_of(app_job_act(State(s.clone()), Path((job.clone(), "done".into())), as_quinn.clone(), Default::default()).await).await;
         assert_eq!(v["result"], "recorded");
         assert_eq!(state_of(&s).commitments[&job].resolved.as_ref().map(|r| r.outcome), Some(Outcome::Done));
-        assert_eq!(json_of(app_job_act(State(s.clone()), Path((job.clone(), "shout".into())), as_quinn.clone()).await).await.0,
+        assert_eq!(json_of(app_job_act(State(s.clone()), Path((job.clone(), "shout".into())), as_quinn.clone(), Default::default()).await).await.0,
             StatusCode::NOT_FOUND);
 
         // An event: planned, then closed.
@@ -1185,5 +1238,122 @@ mod tests {
         // Paths outside the contract never get a CORS answer, even for the registered origin.
         let r = call(Method::GET, "/c.css", Some("https://site.example.org")).await.unwrap();
         assert_eq!(acao(&r), None);
+    }
+    /// PRD_JOINED_SITE_ROLE_SCOPED_VISIBILITY §7 Q6, through the real router: a job opened from a
+    /// skippable step can be skipped by its owner, backup, a committee lead or a chapter lead, as a
+    /// recorded act with who, the capacity, when and why. It closes as skipped, not done; any
+    /// other job is refused with a 409 that says why. The job read says which jobs may be skipped,
+    /// and the contract lists the route.
+    #[tokio::test]
+    async fn a_skippable_step_s_job_is_skipped_as_a_recorded_act() {
+        use axum::http::{header, Method, Request};
+        use tower::ServiceExt;
+        let (_dir, s) = fresh_rest_state(None).await;
+        let (nat, yem, pat, quinn, olu) = (contact(&s, "Natalie Lead").await, contact(&s, "Yemaya Co").await,
+            contact(&s, "Pat Partner").await, contact(&s, "Quinn Q").await, contact(&s, "Olu Other").await);
+        committee(&s, "Chapter leads", vec![nat.clone(), yem.clone()], vec![], true).await;
+        let partners = committee(&s, "Partnerships", vec![pat.clone()], vec![quinn.clone(), olu.clone()], false).await;
+        let key = link_key_or_create(&s.paths.root).unwrap();
+        let app = crate::rest::router(s.clone());
+        let call = |method: Method, path: String, who: &PartyRef, body: Option<String>, idem: Option<&str>| {
+            let mut req = Request::builder().method(method).uri(path)
+                .header(header::AUTHORIZATION, format!("Bearer {}", mint_home(&key, &who.party_id, Utc::now())));
+            if let Some(k) = idem {
+                req = req.header("idempotency-key", k);
+            }
+            let req = match body {
+                Some(b) => req.header(header::CONTENT_TYPE, "application/json").body(axum::body::Body::from(b)),
+                None => req.body(axum::body::Body::empty()),
+            }.unwrap();
+            let app = app.clone();
+            async move {
+                let r = app.oneshot(req).await.unwrap();
+                let st = r.status();
+                let bytes = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+                (st, serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null))
+            }
+        };
+        let steps = r#"{ "steps": [ { "id": "venue", "label": "Book the venue", "days_before": 21 },
+            { "id": "debrief", "label": "Debrief", "days_before": -3, "skippable": true },
+            { "id": "photos", "label": "Photos", "days_before": -1, "skippable": true } ] }"#.to_string();
+        let (st, v) = call(Method::POST, "/app/v1/checklist".into(), &nat, Some(steps), None).await;
+        assert_eq!((st, v["result"].as_str()), (StatusCode::OK, Some("recorded")), "{v}");
+        let plan = serde_json::json!({ "title": "Winter social", "date": day(30), "time": "18:00", "committee_id": partners,
+            "owner": quinn.party_id, "backup": pat.party_id }).to_string();
+        let (st, v) = call(Method::POST, "/app/v1/events".into(), &pat, Some(plan), None).await;
+        assert_eq!((st, v["result"].as_str()), (StatusCode::OK, Some("recorded")), "{v}");
+        let event = v["event_id"].as_str().unwrap().to_string();
+        let job = |step: &str| state_of(&s).commitments.values()
+            .find(|c| c.step_id.as_deref() == Some(step)).map(|c| c.commitment_id.clone()).expect("a job per step");
+        let (venue, debrief, photos) = (job("venue"), job("debrief"), job("photos"));
+
+        // The job read says which ones may be skipped.
+        let (_, me) = call(Method::GET, "/app/v1/me".into(), &quinn, None, None).await;
+        let listed: Vec<serde_json::Value> = ["needs_me", "mine", "backing"].iter()
+            .flat_map(|k| me[*k].as_array().cloned().unwrap_or_default()).collect();
+        let skippable_of = |id: &str| listed.iter().find(|j| j["job_id"] == id).map(|j| j["skippable"].clone());
+        assert_eq!(skippable_of(&debrief), Some(serde_json::json!(true)), "{me}");
+        assert_eq!(skippable_of(&venue), Some(serde_json::json!(false)), "{me}");
+
+        // A step that isn't skippable: refused, with why, and nothing recorded.
+        let skip = |id: &str| format!("/app/v1/jobs/{id}/skip");
+        let (st, v) = call(Method::POST, skip(&venue), &quinn, None, None).await;
+        assert_eq!((st, v["result"].as_str()), (StatusCode::CONFLICT, Some("refused")), "{v}");
+        assert!(v["error"].as_str().unwrap().contains("can't be skipped"), "{v}");
+        assert!(state_of(&s).commitments[&venue].is_open());
+        // Someone not named on it, and no chapter lead: refused.
+        let (st, _) = call(Method::POST, skip(&debrief), &olu, None, None).await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        // A reason too long, or a field the hub doesn't know: refused.
+        let long = serde_json::json!({ "reason": "x".repeat(501) }).to_string();
+        assert_eq!(call(Method::POST, skip(&debrief), &quinn, Some(long), None).await.0, StatusCode::BAD_REQUEST);
+        assert!(call(Method::POST, skip(&debrief), &quinn, Some(r#"{ "why": "no" }"#.into()), None).await.0.is_client_error());
+        assert!(state_of(&s).commitments[&debrief].is_open());
+
+        // The owner skips it, with a reason, under a key: recorded once.
+        let body = serde_json::json!({ "reason": "  Small turnout, nothing to debrief.  " }).to_string();
+        let (st, first) = call(Method::POST, skip(&debrief), &quinn, Some(body.clone()), Some("skip-1")).await;
+        assert_eq!((st, first["result"].as_str(), first["state"].as_str()), (StatusCode::OK, Some("recorded"), Some("skipped")), "{first}");
+        let (_, again) = call(Method::POST, skip(&debrief), &quinn, Some(body), Some("skip-1")).await;
+        assert_eq!(again, first, "a repeat under the same key records nothing new");
+        let c = state_of(&s).commitments[&debrief].clone();
+        let r = c.resolved.as_ref().expect("closed");
+        assert!(!c.is_open(), "closed, so no nudge goes out for it again");
+        assert_eq!((r.outcome, r.by.as_str(), r.reason.as_deref(), r.as_role.as_deref()),
+            (Outcome::Skipped, quinn.party_id.as_str(), Some("Small turnout, nothing to debrief."), Some("owner")));
+        {
+            let l = s.ledger.lock().await;
+            let skips = l.entries().iter().filter(|e| matches!(&e.event,
+                HubEvent::CommitmentResolved { outcome: Outcome::Skipped, .. })).count();
+            assert_eq!(skips, 1, "one act on the record");
+        }
+        // Once skipped, it takes no more answers.
+        assert_eq!(call(Method::POST, skip(&debrief), &quinn, None, Some("skip-2")).await.0, StatusCode::CONFLICT);
+        assert_eq!(call(Method::POST, format!("/app/v1/jobs/{debrief}/done"), &quinn, None, None).await.0, StatusCode::CONFLICT);
+
+        // A chapter lead who isn't named on the job may skip one too, with no body at all.
+        let (st, v) = call(Method::POST, skip(&photos), &nat, None, None).await;
+        assert_eq!((st, v["result"].as_str()), (StatusCode::OK, Some("recorded")), "{v}");
+        assert_eq!(state_of(&s).commitments[&photos].resolved.as_ref().and_then(|r| r.as_role.clone()).as_deref(), Some("chapter-lead"));
+
+        // The event's checklist shows them as skipped, distinct from done, and the record says who and why.
+        let (st, ev) = call(Method::GET, format!("/app/v1/events/{event}"), &pat, None, None).await;
+        assert_eq!(st, StatusCode::OK, "{ev}");
+        let state_of_item = |id: &str| ev["items"].as_array().unwrap().iter().find(|i| i["job_id"] == id).map(|i| i["state"].clone());
+        assert_eq!(state_of_item(&debrief), Some(serde_json::json!("skipped")));
+        assert_eq!(state_of_item(&venue), Some(serde_json::json!("on_track")));
+        assert_eq!(ev["counts"]["done"], 0, "a skip is not done");
+        let record = ev["record"].to_string();
+        assert!(record.contains("Debrief: Skipped by Quinn: Small turnout, nothing to debrief."), "{record}");
+        assert!(record.contains("Photos: Skipped by Natalie."), "{record}");
+
+        // The contract lists the route, with its optional body, and the job's flag and state.
+        let (_, api) = call(Method::GET, "/app/v1/openapi.json".into(), &pat, None, None).await;
+        let op = &api["paths"]["/app/v1/jobs/{job_id}/skip"]["post"];
+        assert_eq!(op["operationId"], "postSkipJob", "{op}");
+        assert_eq!(op["requestBody"]["required"], false);
+        assert!(api["components"]["schemas"]["SkipBody"]["properties"]["reason"].is_object());
+        assert!(api.to_string().contains("\"skipped\""));
+        assert!(api["components"]["schemas"]["Job"]["properties"]["skippable"].is_object(), "{}", api["components"]["schemas"]["Job"]);
     }
 }

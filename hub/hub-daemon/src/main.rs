@@ -3615,6 +3615,7 @@ mod tests {
             // tests in rest/commitments/chapter/signin.rs.
             // (`/oauth/authorize` takes a query naming a registered client; without one it answers 400.)
             "/oauth/authorize",
+            "/oauth/authorize/:id/code",
             "/oauth/authorize/:id/link",
             "/oauth/authorize/:id/mail",
             "/oauth/token",

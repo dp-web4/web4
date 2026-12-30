@@ -471,6 +471,10 @@ pub(crate) fn job_story(state: &HubState, book: &ContactBook, c: &Commitment) ->
             Outcome::Done => format!("Done, marked by {}.", by(&r.by)),
             Outcome::Withdrawn => format!("Closed without doing it, by {}.", by(&r.by)),
             Outcome::Missed => "The date passed with nobody on it.".to_string(),
+            Outcome::Skipped => match &r.reason {
+                Some(why) => format!("Skipped by {}: {why}", by(&r.by)),
+                None => format!("Skipped by {}.", by(&r.by)),
+            },
         };
         lines.push((r.index, r.at, what));
     }
@@ -485,6 +489,7 @@ fn job_status(state: &HubState, book: &ContactBook, c: &Commitment) -> String {
             Outcome::Done => format!("done ({})", local_day(r.at)),
             Outcome::Withdrawn => "closed".to_string(),
             Outcome::Missed => "missed".to_string(),
+            Outcome::Skipped => "skipped".to_string(),
         };
     }
     let owner = first_name(&name_of(state, book, &c.owner));
@@ -1463,6 +1468,7 @@ pub(crate) fn request_act_label(act: LinkAct, backup: &str) -> String {
         LinkAct::Take => "I'll answer it instead".to_string(),
         LinkAct::Update => "Still on it".to_string(),
         LinkAct::Stuck => "I need help".to_string(),
+        LinkAct::Skip => "Skip it".to_string(),
     }
 }
 
@@ -2110,6 +2116,15 @@ pub(crate) async fn admin_notice_sent(
 // The roster, run by the chapter itself: chapter leads add, move and invite people; a committee
 // lead adds people to their own committee; anyone can leave. No operator in the loop.
 // ---------------------------------------------------------------------------------------------
+
+/// Whether a job may be skipped, as a recorded act, rather than done: it was opened for a step
+/// of the chapter's checklist that is marked `skippable` (PRD_JOINED_SITE_ROLE_SCOPED_VISIBILITY
+/// §6, §7 Q6). The step is read by the id the job names, in the checklist as it stands now, so a
+/// lead who unmarks a step closes the door on its open jobs too. A job opened before steps had
+/// ids, or for no step at all, is never skippable.
+pub(crate) fn job_skippable(state: &HubState, c: &Commitment) -> bool {
+    c.is_open() && c.step_id.as_ref().is_some_and(|id| checklist_steps(state).iter().any(|st| st.id == *id && st.skippable))
+}
 
 /// Whether someone holds the Chapter-lead role now (`roles.rs`).
 pub(crate) fn is_chapter_lead(state: &HubState, party_id: &str) -> bool {

@@ -153,6 +153,8 @@ pub(crate) enum ItemState {
     Closed,
     /// Its date passed with nobody on it, and the job ended that way.
     Missed,
+    /// A skippable step, closed without doing it by someone who could (a recorded act).
+    Skipped,
 }
 
 impl ItemState {
@@ -165,6 +167,7 @@ impl ItemState {
             ItemState::Done => "done",
             ItemState::Closed => "closed",
             ItemState::Missed => "missed",
+            ItemState::Skipped => "skipped",
         }
     }
 }
@@ -190,6 +193,9 @@ pub(crate) struct ItemView {
     pub mine: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub done_at: Option<DateTime<Utc>>,
+    /// Open, and opened from a checklist step marked skippable: it may be skipped
+    /// (`POST /app/v1/jobs/{job_id}/skip`).
+    pub skippable: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -241,6 +247,7 @@ fn item_state(c: &Commitment) -> ItemState {
         Some(Outcome::Done) => ItemState::Done,
         Some(Outcome::Withdrawn) => ItemState::Closed,
         Some(Outcome::Missed) => ItemState::Missed,
+        Some(Outcome::Skipped) => ItemState::Skipped,
         None => match c.queue {
             commitments::QueuePos::Owner => ItemState::OnTrack,
             commitments::QueuePos::Backup => ItemState::WithBackup,
@@ -266,6 +273,7 @@ fn item_view(state: &HubState, book: &ContactBook, c: &Commitment, me: Option<&s
         handed_on: !c.handoffs.is_empty(),
         mine,
         done_at: c.resolved.as_ref().map(|r| r.at),
+        skippable: job_skippable(state, c),
     }
 }
 
@@ -1069,7 +1077,7 @@ fn openapi() -> serde_json::Value {
             },
         });
         if !body.is_empty() {
-            op["requestBody"] = json!({ "required": true, "content": { "application/json": { "schema": r(body) } } });
+            op["requestBody"] = json!({ "required": body != "SkipBody", "content": { "application/json": { "schema": r(body) } } });
         }
         op["parameters"].as_array_mut().expect("parameters").push(json!({ "name": "Idempotency-Key", "in": "header",
             "required": false, "schema": s(), "description": "A repeat with the same key returns the first answer and records nothing new." }));
@@ -1082,14 +1090,16 @@ fn openapi() -> serde_json::Value {
     let person = obj(&["id", "name"], json!({ "id": s(), "name": s() }));
     let committee_ref = obj(&["id", "name"], json!({ "id": s(), "name": s() }));
     let counts = obj(&["late", "on_track", "done", "total"], json!({ "late": n(), "on_track": n(), "done": n(), "total": n() }));
-    let state = json!({ "type": "string", "enum": ["with_leads", "with_backup", "on_track", "done", "closed", "missed"],
-        "description": "Where the job stands. with_backup and with_leads mean the people before went quiet." });
+    let state = json!({ "type": "string", "enum": ["with_leads", "with_backup", "on_track", "done", "closed", "missed", "skipped"],
+        "description": "Where the job stands. with_backup and with_leads mean the people before went quiet. skipped: a \
+        skippable step, closed without doing it." });
     let item_props = json!({
         "job_id": s(), "title": s(), "owner": r("Person"), "backup": r("Person"),
         "target_at": t(), "target_day": { "type": "string", "description": "target_at in the chapter's own time, as people read it" },
         "state": r("JobState"), "late": { "type": "boolean", "description": "Past its date and not done." },
         "handed_on": b(), "mine": { "type": "boolean", "description": "The caller is its owner, its backup, or a lead of its committee." },
         "done_at": t(),
+        "skippable": { "type": "boolean", "description": "Open, and its checklist step may be skipped: POST /app/v1/jobs/{job_id}/skip." },
     });
     let item_required = ["job_id", "title", "owner", "backup", "state", "late", "handed_on", "mine"];
     let mut job_props = item_props.clone();

@@ -1176,6 +1176,14 @@ pub enum HubEvent {
         /// `by` is then the party the link was minted for: possession of the link, nothing more.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         link_digest: Option<String>,
+        /// Why, in the words of whoever skipped it: only on a `skipped` outcome, at most
+        /// [`crate::commitments::MAX_SKIP_REASON`] characters.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        /// The capacity `by` skipped in: `owner`, `backup`, `committee-lead` or `chapter-lead`.
+        /// Only on a `skipped` outcome.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        as_role: Option<String>,
     },
 
     /// Commitments, K3: the off-hub carrier's report of one nudge attempt (C4). `about_index` is

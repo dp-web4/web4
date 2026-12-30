@@ -78,7 +78,13 @@ pub enum Outcome {
     Done,
     Withdrawn,
     Missed,
+    /// Closed without doing it, as the step allowed: a checklist step marked `skippable`, skipped
+    /// by someone named on its job. Distinct from done, and from withdrawn (a mistaken open).
+    Skipped,
 }
+
+/// The longest reason a skip may carry, in characters.
+pub const MAX_SKIP_REASON: usize = 500;
 
 /// How an acknowledgement reached the ledger. `operator` is the K1 route: the operator relays
 /// what a party said. A reader weighs it as the operator's word, and it never counts as the
@@ -221,6 +227,12 @@ pub struct Resolution {
     pub at: DateTime<Utc>,
     pub owner_acknowledged: bool,
     pub index: u64,
+    /// A skip's reason, when one was given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// A skip's capacity: `owner`, `backup`, `committee-lead` or `chapter-lead`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub as_role: Option<String>,
 }
 
 /// One commitment as the ledger leaves it. Resolved commitments stay in the map, so a late
@@ -345,6 +357,7 @@ pub fn outcome_str(o: Outcome) -> &'static str {
         Outcome::Done => "done",
         Outcome::Withdrawn => "withdrawn",
         Outcome::Missed => "missed",
+        Outcome::Skipped => "skipped",
     }
 }
 
@@ -438,6 +451,18 @@ pub fn check(commitments: &BTreeMap<String, Commitment>, event: &HubEvent) -> Re
             }
             _ => {}
         },
+        HubEvent::CommitmentResolved { outcome, reason, as_role, .. } => {
+            if *outcome != Outcome::Skipped && (reason.is_some() || as_role.is_some()) {
+                return Err(Refusal::Invalid("only a skip carries a reason or a capacity".into()));
+            }
+            if reason.as_ref().is_some_and(|r| r.trim().is_empty() || r.chars().count() > MAX_SKIP_REASON) {
+                return Err(Refusal::Invalid(format!("a skip's reason is 1 to {MAX_SKIP_REASON} characters")));
+            }
+            if *outcome == Outcome::Skipped
+                && !as_role.as_deref().is_some_and(|r| ["owner", "backup", "committee-lead", "chapter-lead"].contains(&r)) {
+                return Err(Refusal::Invalid("a skip names the capacity it was made in".into()));
+            }
+        }
         HubEvent::CommitmentEscalated { step, cause, silent_since, window_hours, .. } => {
             if (*cause == EscalationCause::Silence) != (silent_since.is_some() && window_hours.is_some()) {
                 return Err(Refusal::Invalid(
@@ -774,7 +799,7 @@ pub fn fold(commitments: &mut BTreeMap<String, Commitment>, event: &HubEvent, ts
                 about_index: *about_index, party_id: party_id.clone(), channel: channel.clone(), ok: *ok, at: ts,
             });
         }
-        HubEvent::CommitmentResolved { commitment_id, outcome, by, resolved_at, owner_acknowledged, .. } => {
+        HubEvent::CommitmentResolved { commitment_id, outcome, by, resolved_at, owner_acknowledged, reason, as_role, .. } => {
             let Some(c) = open_mut(commitments, commitment_id) else { return };
             c.resolved = Some(Resolution {
                 outcome: *outcome,
@@ -782,6 +807,8 @@ pub fn fold(commitments: &mut BTreeMap<String, Commitment>, event: &HubEvent, ts
                 at: *resolved_at,
                 owner_acknowledged: *owner_acknowledged,
                 index,
+                reason: reason.clone(),
+                as_role: as_role.clone(),
             });
         }
         _ => {}
@@ -1226,10 +1253,10 @@ mod tests {
         apply(&mut m, opened("c"), 0);
         apply(&mut m, HubEvent::CommitmentResolved {
             commitment_id: "c".into(), outcome: Outcome::Missed, by: "hub".into(),
-            resolved_at: at(5), owner_acknowledged: false, link_digest: None }, 5);
+            resolved_at: at(5), owner_acknowledged: false, link_digest: None, reason: None, as_role: None }, 5);
         let late = HubEvent::CommitmentResolved {
             commitment_id: "c".into(), outcome: Outcome::Done, by: "alex".into(),
-            resolved_at: at(6), owner_acknowledged: false, link_digest: None };
+            resolved_at: at(6), owner_acknowledged: false, link_digest: None, reason: None, as_role: None };
         let e = check(&m, &late).unwrap_err();
         assert_eq!(e.to_string(), format!("already resolved: commitment c was missed at {}", at(5).to_rfc3339()));
         // The fold backstop: a resolution that got past the check still changes nothing.
@@ -1288,10 +1315,33 @@ mod tests {
         assert_eq!(check(&m, &mv), Ok(()));
         let done = |link_digest: Option<&str>| HubEvent::CommitmentResolved { commitment_id: "c".into(),
             outcome: Outcome::Done, by: "alex".into(), resolved_at: at(2), owner_acknowledged: true,
-            link_digest: link_digest.map(str::to_string) };
+            link_digest: link_digest.map(str::to_string), reason: None, as_role: None };
         assert!(matches!(check(&m, &done(Some("xyz"))), Err(Refusal::Invalid(_))));
         assert_eq!(check(&m, &done(Some(d))), Ok(()));
         assert_eq!(check(&m, &done(None)), Ok(()));
+    }
+
+    /// A skip carries its reason and capacity; nothing else carries either, and both are bounded.
+    #[test]
+    fn only_a_skip_carries_a_reason_and_a_capacity() {
+        let mut m = BTreeMap::new();
+        apply(&mut m, opened("c"), 0);
+        let resolve = |outcome, reason: Option<&str>, as_role: Option<&str>| HubEvent::CommitmentResolved {
+            commitment_id: "c".into(), outcome, by: "alex".into(), resolved_at: at(2), owner_acknowledged: true,
+            link_digest: None, reason: reason.map(str::to_string), as_role: as_role.map(str::to_string) };
+        assert_eq!(check(&m, &resolve(Outcome::Skipped, Some("No turnout"), Some("owner"))), Ok(()));
+        assert_eq!(check(&m, &resolve(Outcome::Skipped, None, Some("chapter-lead"))), Ok(()));
+        let long = "x".repeat(MAX_SKIP_REASON + 1);
+        for bad in [resolve(Outcome::Done, Some("why"), None), resolve(Outcome::Done, None, Some("owner")),
+            resolve(Outcome::Skipped, None, None), resolve(Outcome::Skipped, None, Some("mayor")),
+            resolve(Outcome::Skipped, Some(" "), Some("owner")), resolve(Outcome::Skipped, Some(&long), Some("owner"))] {
+            assert!(matches!(check(&m, &bad), Err(Refusal::Invalid(_))), "{bad:?}");
+        }
+        apply(&mut m, resolve(Outcome::Skipped, Some("No turnout"), Some("backup")), 3);
+        let r = m["c"].resolved.as_ref().unwrap();
+        assert_eq!((r.outcome, r.reason.as_deref(), r.as_role.as_deref()), (Outcome::Skipped, Some("No turnout"), Some("backup")));
+        assert!(!m["c"].is_open());
+        assert_eq!(serde_json::to_value(Outcome::Skipped).unwrap(), serde_json::json!("skipped"));
     }
 
     /// Legion, #957 finding 3: an operator relay must not replace the owner's own word.
@@ -1463,7 +1513,7 @@ mod tests {
 
         apply(&mut m, HubEvent::CommitmentResolved {
             commitment_id: "c".into(), outcome: Outcome::Done, by: "alex".into(), resolved_at: at(3),
-            owner_acknowledged: false, link_digest: None }, 3);
+            owner_acknowledged: false, link_digest: None, reason: None, as_role: None }, 3);
         apply(&mut m, delivered(0, "alex", "email", true), 4);
         assert_eq!(m["c"].deliveries.len(), 3, "a send that raced the resolution is still on the record");
         assert!(m["c"].nudge_targets(&[]).is_empty(), "nothing is owed on a resolved commitment");
@@ -1605,11 +1655,11 @@ mod tests {
         assert_eq!((st.invites.clone(), st.commitments["k"].backup.clone()), before);
         // Once that job is closed, nothing stands in the way.
         apply(&mut st, HubEvent::CommitmentResolved { commitment_id: "k".into(), outcome: Outcome::Withdrawn,
-            by: op.to_string(), resolved_at: at(0), owner_acknowledged: false, link_digest: None });
+            by: op.to_string(), resolved_at: at(0), owner_acknowledged: false, link_digest: None, reason: None, as_role: None });
         assert!(bind_conflict(&st.commitments, "kim", &kim_m.to_string()).is_none());
         assert_eq!(st.invites.contact_of(&robin_s), Some("robin"));
         apply(&mut st, HubEvent::CommitmentResolved { commitment_id: "c".into(), outcome: Outcome::Done,
-            by: "robin".into(), resolved_at: at(0), owner_acknowledged: true, link_digest: None });
+            by: "robin".into(), resolved_at: at(0), owner_acknowledged: true, link_digest: None, reason: None, as_role: None });
         assert_eq!(st.commitments["c"].resolved.as_ref().map(|r| r.by.as_str()), Some(robin_s.as_str()));
     }
 
