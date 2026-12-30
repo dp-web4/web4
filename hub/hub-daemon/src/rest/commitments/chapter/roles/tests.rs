@@ -405,7 +405,7 @@ async fn nobody_leaves_a_job_without_a_backup() {
             assert!(knows(&state_of(&s), &b.party_id) && load_book(&s).unwrap().contacts.contains_key(&b.party_id));
             if !someone_joins {
                 checked_witness(&s, HubEvent::CommitmentResolved { commitment_id: "venue".into(), outcome: commitments::Outcome::Done,
-                    by: a.party_id.clone(), resolved_at: Utc::now(), owner_acknowledged: false, link_digest: None }).await.unwrap();
+                    by: a.party_id.clone(), resolved_at: Utc::now(), owner_acknowledged: false, link_digest: None, reason: None, as_role: None }).await.unwrap();
             }
         }
         if someone_joins {

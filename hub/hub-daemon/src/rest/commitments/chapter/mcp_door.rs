@@ -121,8 +121,10 @@ fn tools() -> Vec<Tool> {
         read("member_people", Role::Member, "People", "Who is in the chapter and on which committees. Names only.", none()),
         read("member_waiting", Role::Member, "Waiting for a second person", "What is waiting for a second person: what the caller asked for, and what they can confirm themselves.", none()),
         write("member_job_answer", Role::Member, "Answer a job",
-            "Say where one of the caller's jobs stands: ack, update, done, stuck, handoff or take.",
-            obj(&["job_id", "act"], json!({ "job_id": s(), "act": { "type": "string", "enum": ["ack", "update", "done", "stuck", "handoff", "take"] } })), None),
+            "Say where one of the caller's jobs stands: ack, update, done, stuck, handoff or take; or skip a job whose \
+            step is skippable, with an optional reason.",
+            obj(&["job_id", "act"], json!({ "job_id": s(), "act": { "type": "string", "enum": ["ack", "update", "done", "stuck", "handoff", "take", "skip"] },
+                "reason": { "type": "string", "maxLength": hub_lib::commitments::MAX_SKIP_REASON } })), None),
         write("member_need_offer", Role::Member, "Offer to help", "Say \"I can help\" on a committee's need. It assigns nothing; the committee's leads are told.",
             obj(&["need_id"], json!({ "need_id": s() })), Some("committee_need_offered")),
         write("lead_goal_set", Role::Lead, "Set a committee's goal", "Set a committee's goal for a quarter (the current one unless period is given, like 2027-Q1).",
@@ -277,7 +279,13 @@ async fn call(s: &RestState, peer: SocketAddr, h: axum::http::HeaderMap, name: &
                 event: args.get("event").and_then(Value::as_str).map(str::to_string), from: None, to: None };
             read(app_jobs(st(), axum::extract::Query(q), h).await).await
         }
-        "member_job_answer" => body_of(app_job_act(st(), Path((arg(&args, "job_id")?, arg(&args, "act")?)), h).await).await,
+        "member_job_answer" => {
+            let body = match args.get("reason").and_then(Value::as_str) {
+                Some(r) => axum::body::Bytes::from(json!({ "reason": r }).to_string()),
+                None => axum::body::Bytes::new(),
+            };
+            body_of(app_job_act(st(), Path((arg(&args, "job_id")?, arg(&args, "act")?)), h, body).await).await
+        }
         "member_need_offer" => body_of(app_need_offer(st(), Path(arg(&args, "need_id")?), h).await).await,
         "lead_goal_set" => body_of(app_plan_set(st(), Path(arg(&args, "committee_id")?), h,
             Json(from_args(without(args, &["committee_id"]))?)).await).await,
