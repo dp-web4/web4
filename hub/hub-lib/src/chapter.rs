@@ -192,6 +192,9 @@ pub fn next_period(period: &str) -> Option<String> {
     Some(if q == 4 { format!("{}-Q1", year + 1) } else { format!("{year}-Q{}", q + 1) })
 }
 
+/// The channel of a request a chapter person sent with a committee's Contact button (R8).
+pub const MESSAGE_CHANNEL: &str = "member";
+
 pub fn request_group(request_id: &str) -> String {
     format!("{REQUEST_GROUP_PREFIX}{request_id}")
 }
@@ -576,6 +579,13 @@ pub struct Request {
     pub received_at: DateTime<Utc>,
     pub index: u64,
     pub passes: Vec<Pass>,
+    /// Who sent it, when a chapter person did, with a committee's Contact button: the requester.
+    /// `None` for an email, whose sender stays in the intake file (C3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// It was addressed to the chapter leads, not to a committee.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub to_leads: bool,
 }
 
 /// A page maintainer: a role a chapter lead filled with their own AI assistant
@@ -1393,6 +1403,16 @@ pub fn check(chapter: &Chapter, event: &HubEvent) -> Result<(), Refusal> {
             }
             live_committee(chapter, committee_id).map(|_| ())
         }
+        HubEvent::CommitteeMessaged { request_id, committee_id, to_leads, .. } => {
+            if chapter.requests.contains_key(request_id) {
+                return Err(Refusal::Conflict(format!("request {request_id} already exists")));
+            }
+            let k = live_committee(chapter, committee_id)?;
+            if *to_leads && !k.inbox {
+                return Err(Refusal::Invalid("a message to the chapter leads goes to the committee that answers the chapter's email".into()));
+            }
+            Ok(())
+        }
         HubEvent::RequestPassed { request_id, from_commitment_id, to_committee_id, .. } => {
             let r = chapter.requests.get(request_id)
                 .ok_or_else(|| Refusal::Unknown(format!("no request {request_id}")))?;
@@ -1568,6 +1588,21 @@ pub fn fold(chapter: &mut Chapter, event: &HubEvent, ts: DateTime<Utc>, index: u
                 received_at: *received_at,
                 index,
                 passes: Vec::new(),
+                from: None,
+                to_leads: false,
+            });
+        }
+        HubEvent::CommitteeMessaged { request_id, commitment_id, committee_id, to_leads, by, .. } => {
+            chapter.requests.insert(request_id.clone(), Request {
+                request_id: request_id.clone(),
+                committee_id: committee_id.clone(),
+                commitment_id: commitment_id.clone(),
+                channel: MESSAGE_CHANNEL.to_string(),
+                received_at: ts,
+                index,
+                passes: Vec::new(),
+                from: Some(by.clone()),
+                to_leads: *to_leads,
             });
         }
         HubEvent::ChapterMaintainerAppointed { maintainer_id, role, label, appointed_by, expires_at, .. } => {

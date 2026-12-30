@@ -1605,6 +1605,11 @@ fn event_summary(event: &HubEvent) -> String {
             "📥 request <code>{}</code> received by {} as commitment <code>{}</code>",
             html_escape(request_id), html_escape(channel), html_escape(commitment_id),
         ),
+        HubEvent::CommitteeMessaged { request_id, commitment_id, committee_id, to_leads, by, via, .. } => format!(
+            "✉ <code>{}</code> messaged {} <code>{}</code>: request <code>{}</code>, commitment <code>{}</code> <span class=\"muted\">(via {:?})</span>",
+            html_escape(by), if *to_leads { "the chapter leads, through committee" } else { "committee" },
+            html_escape(committee_id), html_escape(request_id), html_escape(commitment_id), via,
+        ),
         HubEvent::RequestPassed { request_id, to_committee_id, by, via, .. } => format!(
             "↪ request <code>{}</code> passed to committee <code>{}</code> by <code>{}</code> <span class=\"muted\">(via {:?})</span>",
             html_escape(request_id), html_escape(to_committee_id), html_escape(by), via,

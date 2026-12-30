@@ -2632,6 +2632,8 @@ pub fn router(state: RestState) -> Router {
         .route("/app/v1/committees/:id/plan", post(commitments::app_plan_set))
         .route("/app/v1/committees/:id/milestones", post(commitments::app_milestone_add))
         .route("/app/v1/committees/:id/needs", post(commitments::app_need_post))
+        .route("/app/v1/committees/:id/messages", post(commitments::app_committee_message))
+        .route("/app/v1/leads/messages", post(commitments::app_leads_message))
         .route("/app/v1/needs/:need_id/offer", post(commitments::app_need_offer))
         .route("/app/v1/needs/:need_id/close", post(commitments::app_need_close))
         .route("/app/v1/proposals/:proposal_id/:what", post(commitments::app_proposal_act))

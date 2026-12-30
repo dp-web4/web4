@@ -1675,6 +1675,7 @@ impl HubState {
             | HubEvent::ChapterChecklistSet { .. }
             | HubEvent::RequestReceived { .. }
             | HubEvent::RequestPassed { .. }
+            | HubEvent::CommitteeMessaged { .. }
             | HubEvent::CommitteePlanSet { .. }
             | HubEvent::CommitteeNeedPosted { .. }
             | HubEvent::CommitteeNeedOffered { .. }
