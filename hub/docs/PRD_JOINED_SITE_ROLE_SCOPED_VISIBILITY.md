@@ -167,6 +167,8 @@ A hub that people reach directly, with no joined site, keeps today's open view u
   - the rest: as listed in R10.
 
   Then show the value in each mail and page, and in the law page. Make expired and superseded pages say which. A changed value is a recorded act. Note that the sign-in default moves from today's 30 minutes to 15.
+
+  *Built* (2026-12-30): the `link_lifetimes` law section (`HUB-LAW.md`, "Link lifetimes"), supersession of a reminder's link by a newer delivered reminder, `GET /app/v1/link-lifetimes`, the law page's table, and `POST /admin/api/link-lifetimes` on the operator plane. Setting a value from a chapter lead's own page is not built: today a change is the operator's law amendment.
 - **S6. Data homes.** Give the volunteer roster, partner recap and budget fields their role-scoped tables on the site, and link them from their jobs (R6).
 
 S1 can start now. S5 waits for S3 and S4. Without them, the new steps would be visible to the whole chapter, which is what this PRD exists to prevent.

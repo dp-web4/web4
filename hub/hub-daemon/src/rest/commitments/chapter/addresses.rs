@@ -24,7 +24,6 @@ use std::sync::{LazyLock, Mutex};
 
 const VERIFY_LABEL: &[u8] = b"web4-hub address verify v1\n";
 const ADDRESS_DIGEST_LABEL: &[u8] = b"web4-hub address digest v1\n";
-const VERIFY_TTL_HOURS: i64 = 24;
 /// Waiting checks per person at once: a signed-in person can't use the hub to mail strangers.
 const MAX_WAITING_PER_PERSON: usize = 3;
 /// Extra addresses per person.
@@ -34,6 +33,8 @@ struct PendingAddress {
     party_id: String,
     address: String,
     expires: DateTime<Utc>,
+    /// How long its link works, as the law said when it was asked for (R10).
+    lifetime: Lifetime,
 }
 
 static PENDING: LazyLock<Mutex<HashMap<String, PendingAddress>>> = LazyLock::new(Default::default);
@@ -218,6 +219,7 @@ pub(crate) fn roster_addresses_html(state: &HubState, book: &ContactBook, tok: &
 /// whether or not someone else in the chapter has it already, and then no mail is sent.
 pub(crate) async fn ask_to_add(s: &RestState, me: &str, address: &str) -> Result<serde_json::Value, ApiError> {
     let address = check_address(address)?;
+    let rules = link_rules(s).await;
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
     if !knows(&state, me) {
         return Err(ApiError { status: StatusCode::FORBIDDEN, message: "only someone on a committee can add an address".into() });
@@ -238,7 +240,8 @@ pub(crate) async fn ask_to_add(s: &RestState, me: &str, address: &str) -> Result
                 message: format!("you have {MAX_WAITING_PER_PERSON} links waiting already: open one, or wait a day") });
         }
         pending.insert(Uuid::new_v4().simple().to_string(), PendingAddress {
-            party_id: me.to_string(), address, expires: now + chrono::Duration::hours(VERIFY_TTL_HOURS) });
+            party_id: me.to_string(), address, expires: clock_of(&rules, LinkKind::AddressConfirm, now),
+            lifetime: rules.of(LinkKind::AddressConfirm) });
     }
     Ok(serde_json::json!({ "result": "mailed" }))
 }
@@ -254,15 +257,16 @@ pub(crate) fn address_notices(hub_name: &str, base: Option<&str>, key: Option<&[
             "subject": format!("Confirm this address for {hub_name}"),
             "body": format!("Hello,\n\nSomeone in {hub_name}, probably you, asked to add this address to their account.\n\n\
                 To confirm, open this link and press the button:\n\n  {base}/addresses/confirm/{token}\n\n\
-                If it wasn't you, do nothing. The request is dropped in {VERIFY_TTL_HOURS} hours."),
+                If it wasn't you, do nothing. This link works for {}; then the request is dropped.", p.lifetime.spoken()),
         })
     }).collect()
 }
 
-fn read_verify(s: &RestState, token: &str, now: DateTime<Utc>) -> Result<(String, String), axum::response::Response> {
+async fn read_verify(s: &RestState, token: &str, now: DateTime<Utc>) -> Result<(String, String), axum::response::Response> {
     let Ok(Some(key)) = read_link_key(&s.paths.root) else { return Err(link_error_page(LinkError::Invalid)) };
     match read_token(VERIFY_LABEL, &key, token, 1, now) {
         Ok((f, digest)) => Ok((f[0].clone(), digest)),
+        Err(LinkError::Expired) => Err(link_expired_page(LinkKind::AddressConfirm, &link_rules(s).await)),
         Err(e) => Err(link_error_page(e)),
     }
 }
@@ -273,7 +277,7 @@ const USED_PAGE: &str = "<h1>That link is used or too old</h1><p>Ask for a new o
 /// and changes nothing, so a mail scanner that fetches it adds nothing.
 pub(crate) async fn address_confirm_page(State(s): State<RestState>, Path(token): Path<String>) -> axum::response::Response {
     let now = Utc::now();
-    let (id, _) = match read_verify(&s, &token, now) {
+    let (id, _) = match read_verify(&s, &token, now).await {
         Ok(v) => v,
         Err(page) => return page,
     };
@@ -289,7 +293,7 @@ pub(crate) async fn address_confirm_page(State(s): State<RestState>, Path(token)
 /// `POST /addresses/confirm/:token`: the address now identifies the person who asked.
 pub(crate) async fn address_confirm(State(s): State<RestState>, Path(token): Path<String>) -> axum::response::Response {
     let now = Utc::now();
-    let (id, digest) = match read_verify(&s, &token, now) {
+    let (id, digest) = match read_verify(&s, &token, now).await {
         Ok(v) => v,
         Err(page) => return page,
     };

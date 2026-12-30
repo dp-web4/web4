@@ -31,8 +31,11 @@ const SIGNIN_LABEL: &[u8] = b"web4-hub sign-in v1\n";
 const CONSENT_LABEL: &[u8] = b"web4-hub consent v1\n";
 pub(crate) const ACCESS_TTL_SECS: i64 = 3600;
 const REFRESH_TTL_DAYS: i64 = 30;
-/// How long a started sign-in lives, counted from `GET /oauth/authorize`, not from the mail.
-const PENDING_TTL_MINS: i64 = 30;
+// How long a sign-in works is the chapter's law (`link_lifetimes.sign_in`, 15 minutes by
+// default, and per role under `by_role`: PRD_JOINED_SITE_ROLE_SCOPED_VISIBILITY R10), counted
+// from `GET /oauth/authorize`, not from the mail. Until the hub knows who is signing in, a started
+// sign-in lives for the longest any role may have; the mailed link, the code and the consent all
+// stop at the person's own.
 /// Sign-ins one source may have started and not finished. Without it, a loop of requests would
 /// push everyone else's started sign-ins out of the table.
 const MAX_PENDING_PER_SOURCE: usize = 20;
@@ -275,9 +278,38 @@ struct Pending {
     challenge: String,
     state: String,
     source: String,
+    /// When `GET /oauth/authorize` started it: every lifetime is counted from here.
+    started: DateTime<Utc>,
+    /// `started` plus the longest sign-in any role may have ([`LinkLifetimesPolicy::widest`]).
     expires: DateTime<Utc>,
     /// Wrong codes shown so far.
     tries: u32,
+}
+
+/// When a started sign-in ends for this person: its start plus their own sign-in lifetime (the
+/// strictest of their roles), never later than the started sign-in itself.
+fn deadline_for(p: &Pending, state: &HubState, rules: &LinkLifetimesPolicy, party_id: &str) -> (DateTime<Utc>, Lifetime) {
+    let life = rules.for_roles(LinkKind::SignIn, &link_roles_of(state, party_id, p.started));
+    let end = life.duration().map_or(p.expires, |d| (p.started + d).min(p.expires));
+    (end, life)
+}
+
+/// "for 15 minutes from when you started", as a page says it before the hub knows who is asking:
+/// with role settings in law, the longest, said as "up to".
+fn signin_rule_words(rules: &LinkLifetimesPolicy) -> String {
+    if rules.varies_by_role(LinkKind::SignIn) {
+        format!("for up to {} from when you started (less for some roles; the email says exactly)",
+            rules.widest(LinkKind::SignIn).spoken())
+    } else {
+        format!("for {} from when you started", rules.of(LinkKind::SignIn).spoken())
+    }
+}
+
+/// The page a sign-in that ran out of time shows: what ran out, the rule, and the way on (R10).
+fn signin_expired(rules: &LinkLifetimesPolicy) -> axum::response::Response {
+    signin_page(StatusCode::GONE, "Start again", &format!(
+        "<h1>That sign-in took too long</h1><p>Sign-in links and codes work {}, as the chapter's rules set.</p>\
+         <p>Go back to the app and start signing in again.</p>", esc(&signin_rule_words(rules))))
 }
 
 #[derive(Clone, Debug)]
@@ -301,7 +333,10 @@ struct Mail {
     /// device. Emptied once used.
     code: String,
     client_name: String,
+    /// When the link and the code stop: the sign-in's start plus this person's lifetime.
     expires: DateTime<Utc>,
+    /// That lifetime, for the mail to state (R10).
+    lifetime: Lifetime,
 }
 
 static PENDING: LazyLock<Mutex<HashMap<String, Pending>>> = LazyLock::new(Default::default);
@@ -542,6 +577,8 @@ async fn authorize_as(
     }
     let now = Utc::now();
     let id = random_id();
+    let rules = link_rules(&s).await;
+    let widest = rules.widest(LinkKind::SignIn).duration().unwrap_or_else(|| chrono::Duration::minutes(15));
     {
         let mut pending = PENDING.lock().expect("pending");
         prune(&mut pending, now, |p| p.expires);
@@ -552,7 +589,7 @@ async fn authorize_as(
         pending.insert(id.clone(), Pending {
             client_id: client.client_id.clone(), redirect_uri: get("redirect_uri").to_string(),
             challenge: get("code_challenge").to_string(), state: get("state").to_string(), source: source.to_string(),
-            expires: now + chrono::Duration::minutes(PENDING_TTL_MINS), tries: 0,
+            started: now, expires: now + widest, tries: 0,
         });
     }
     // A hint from the app (OpenID's `login_hint`): the address it knows the person by. It only
@@ -564,7 +601,7 @@ async fn authorize_as(
         chapter = esc(&s.hub_name), app = esc(&client.name), forms = signin_forms(&id, &hint, "Email me a sign-in link")));
     let secure = if link_base().is_some_and(|b| b.starts_with("https://")) { "; Secure" } else { "" };
     if let Ok(v) = format!("{}=1; Path=/oauth; Max-Age={}; HttpOnly; SameSite=Lax{secure}",
-        started_here_cookie(&id), PENDING_TTL_MINS * 60).parse() {
+        started_here_cookie(&id), widest.num_seconds()).parse() {
         page.headers_mut().append(axum::http::header::SET_COOKIE, v);
     }
     page
@@ -599,16 +636,17 @@ fn pending_of(id: &str, now: DateTime<Utc>) -> Option<Pending> {
     PENDING.lock().expect("pending").get(id).filter(|p| p.expires > now).cloned()
 }
 
-const EXPIRED_PAGE: &str = "<h1>That sign-in took too long</h1><p>Go back to the app and start again.</p>";
-/// What anyone sees after asking for a mail, known address or not: it never says which.
-fn mail_sent_page(id: &str) -> axum::response::Response {
+/// What anyone sees after asking for a mail, known address or not: it never says which, and so
+/// never whose role's lifetime applies.
+fn mail_sent_page(id: &str, rules: &LinkLifetimesPolicy) -> axum::response::Response {
     signin_page(StatusCode::OK, "Check your email", &format!(
         "<h1>Check your email</h1>\
          <p>If this is the address the chapter has for you, the link arrives within a minute or two. \
-         It works until {PENDING_TTL_MINS} minutes after you opened this sign-in. Check spam too.</p>\
+         It works {rule}. Check spam too.</p>\
          <p>Not there? Try the address the chapter's emails come to, or use your chapter link. \
          If you've asked several times, wait a few minutes: we limit how many links we send.</p>\
-         {code}{forms}", code = code_form(id), forms = signin_forms(id, "", "Email me a link at this address")))
+         {code}{forms}", rule = esc(&signin_rule_words(rules)), code = code_form(id),
+         forms = signin_forms(id, "", "Email me a link at this address")))
 }
 
 /// `POST /oauth/authorize/:id/mail`: mail a one-time sign-in link to an address the chapter
@@ -625,7 +663,8 @@ pub(crate) async fn oauth_mail(
     axum::extract::Form(form): axum::extract::Form<HashMap<String, String>>,
 ) -> axum::response::Response {
     let now = Utc::now();
-    let Some(p) = pending_of(&id, now) else { return signin_page(StatusCode::GONE, "Start again", EXPIRED_PAGE) };
+    let rules = link_rules(&s).await;
+    let Some(p) = pending_of(&id, now) else { return signin_expired(&rules) };
     let address = form.get("address").map(|a| a.trim().to_lowercase()).unwrap_or_default();
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
     let book = load_book(&s).unwrap_or_default();
@@ -646,19 +685,21 @@ pub(crate) async fn oauth_mail(
             }
             ok
         };
-        if allowed {
-            let expires = now + chrono::Duration::minutes(PENDING_TTL_MINS);
+        // The person's own lifetime, by their roles, counted from the start (R10). A sign-in already
+        // past it for them sends nothing: the page still reads the same.
+        let (expires, lifetime) = deadline_for(&p, &state, &rules, &state.invites.canonical_id(&party.party_id));
+        if allowed && expires > now {
             let token = mint_token(SIGNIN_LABEL, &key, &[&id, &party.party_id], expires);
             {
                 let mut mails = MAILS.lock().expect("mails");
                 mails.retain(|m| m.expires > now);
                 mails.push(Mail { id: format!("signin:{}", random_id()), pending_id: id.clone(), party_id: party.party_id,
-                    token, code: six_digits(), client_name, expires });
+                    token, code: six_digits(), client_name, expires, lifetime });
             }
             wake_carrier(&s.paths.root);
         }
     }
-    mail_sent_page(&id)
+    mail_sent_page(&id, &rules)
 }
 
 /// `POST /oauth/authorize/:id/code`: the six digits from the sign-in mail, typed on the page
@@ -675,7 +716,7 @@ pub(crate) async fn oauth_code(
     axum::extract::Form(form): axum::extract::Form<HashMap<String, String>>,
 ) -> axum::response::Response {
     let now = Utc::now();
-    let Some(p) = pending_of(&id, now) else { return signin_page(StatusCode::GONE, "Start again", EXPIRED_PAGE) };
+    let Some(p) = pending_of(&id, now) else { return signin_expired(&link_rules(&s).await) };
     let typed: String = form.get("code").map(|c| c.chars().filter(|c| !c.is_whitespace()).collect()).unwrap_or_default();
     let too_many = || signin_page(StatusCode::TOO_MANY_REQUESTS, "Start again",
         "<h1>Too many wrong codes</h1><p>Go back to the app and start again.</p>");
@@ -699,7 +740,8 @@ pub(crate) async fn oauth_code(
             "<h1>That code doesn't match</h1><p>Use the six digits from the newest sign-in email.</p>{}", code_form(&id)));
     };
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
-    consent_page(&s, &state, &load_book(&s).unwrap_or_default(), &p, &id, &party_id, SignInBasis::Email)
+    let rules = link_rules(&s).await;
+    consent_page(&s, &state, &load_book(&s).unwrap_or_default(), &rules, &p, &id, &party_id, SignInBasis::Email)
 }
 
 /// The sign-in mails the carrier should send now, as `due_notices` rows.
@@ -711,14 +753,15 @@ pub(crate) fn signin_notices(base: Option<&str>, now: DateTime<Utc>) -> Vec<(Str
         format!("Someone, probably you, asked to sign in to {} with this address.\n\n\
             Open this link in the browser where you asked for it:\n\n  {base}/oauth/continue/{}\n\n\
             Reading this on another device? Enter this code on the page where you asked instead: {}\n\n\
-            Both work until {PENDING_TTL_MINS} minutes after you started signing in. If it wasn't you, ignore this email: \
+            Both work for {} from when you started signing in, until {}. If it wasn't you, ignore this email: \
             nothing happens without the link or the code.",
-            m.client_name, m.token, m.code),
+            m.client_name, m.token, m.code, m.lifetime.spoken(), m.expires.format("%H:%M UTC")),
     )).collect()
 }
 
-fn consent_page(s: &RestState, state: &HubState, book: &ContactBook, p: &Pending, pending_id: &str, party_id: &str, basis: SignInBasis)
-    -> axum::response::Response
+#[allow(clippy::too_many_arguments)]
+fn consent_page(s: &RestState, state: &HubState, book: &ContactBook, rules: &LinkLifetimesPolicy, p: &Pending, pending_id: &str,
+    party_id: &str, basis: SignInBasis) -> axum::response::Response
 {
     let Ok(Some(key)) = read_link_key(&s.paths.root) else {
         return signin_page(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong", "<h1>Something went wrong</h1>");
@@ -731,7 +774,12 @@ fn consent_page(s: &RestState, state: &HubState, book: &ContactBook, p: &Pending
         return signin_page(StatusCode::FORBIDDEN, "Not on a committee",
             "<h1>You're not on a committee right now</h1><p>Ask a chapter lead to add you, then try again.</p>");
     }
-    let token = mint_token(CONSENT_LABEL, &key, &[pending_id, &me, basis.tag()], p.expires);
+    // The consent ends with the person's own sign-in lifetime, not the widest one.
+    let (deadline, _) = deadline_for(p, state, rules, &me);
+    if deadline <= Utc::now() {
+        return signin_expired(rules);
+    }
+    let token = mint_token(CONSENT_LABEL, &key, &[pending_id, &me, basis.tag()], deadline);
     signin_page(StatusCode::OK, "Allow this app", &format!(
         "<p class=\"muted\">{chapter}</p><h1>Hi {who}. Let {app} show your chapter and act for you?</h1>\
          <ul><li>It will see what you can see: your jobs, your committees, the chapter's events and people.</li>\
@@ -754,26 +802,29 @@ pub(crate) async fn oauth_continue(
     Query(q): Query<HashMap<String, String>>,
 ) -> axum::response::Response {
     let now = Utc::now();
+    let rules = link_rules(&s).await;
     let Ok(Some(key)) = read_link_key(&s.paths.root) else { return link_error_page(LinkError::Invalid) };
     let (f, _) = match read_token(SIGNIN_LABEL, &key, &token, 2, now) {
         Ok(v) => v,
+        Err(LinkError::Expired) => return signin_expired(&rules),
         Err(e) => return link_error_page(e),
     };
-    let Some(p) = pending_of(&f[0], now) else { return signin_page(StatusCode::GONE, "Start again", EXPIRED_PAGE) };
+    let Some(p) = pending_of(&f[0], now) else { return signin_expired(&rules) };
     if !started_here(&headers, &f[0]) && !q.contains_key("here") {
-        let code = MAILS.lock().expect("mails").iter().find(|m| m.token == token && !m.code.is_empty()).map(|m| m.code.clone());
-        if let Some(code) = code {
+        let code = MAILS.lock().expect("mails").iter().find(|m| m.token == token && !m.code.is_empty())
+            .map(|m| (m.code.clone(), m.lifetime));
+        if let Some((code, lifetime)) = code {
             return signin_page(StatusCode::OK, "Finish where you started", &format!(
                 "<h1>Finish on the device where you started</h1>\
                  <p>The app is waiting in the browser where you asked for this email, and it can only finish there. \
                  On that page, enter this code:</p><p class=\"code\"><strong>{code}</strong></p>\
-                 <p class=\"muted\">It works until {PENDING_TTL_MINS} minutes after you started signing in.</p>\
+                 <p class=\"muted\">It works for {life} from when you started signing in.</p>\
                  <p class=\"muted\"><a href=\"/oauth/continue/{token}?here=1\">This is the device I started on</a></p>",
-                code = esc(&code), token = esc(&token)));
+                code = esc(&code), token = esc(&token), life = esc(&lifetime.spoken())));
         }
     }
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
-    consent_page(&s, &state, &load_book(&s).unwrap_or_default(), &p, &f[0], &f[1], SignInBasis::Email)
+    consent_page(&s, &state, &load_book(&s).unwrap_or_default(), &rules, &p, &f[0], &f[1], SignInBasis::Email)
 }
 
 /// `POST /oauth/authorize/:id/link`: the person shows their chapter link instead.
@@ -782,7 +833,8 @@ pub(crate) async fn oauth_link(
     axum::extract::Form(form): axum::extract::Form<HashMap<String, String>>,
 ) -> axum::response::Response {
     let now = Utc::now();
-    let Some(p) = pending_of(&id, now) else { return signin_page(StatusCode::GONE, "Start again", EXPIRED_PAGE) };
+    let rules = link_rules(&s).await;
+    let Some(p) = pending_of(&id, now) else { return signin_expired(&rules) };
     let pasted = form.get("link").map(|l| l.trim()).unwrap_or("");
     let token = pasted.rsplit_once("/h/").map_or(pasted, |(_, t)| t).split(['/', '?', '#']).next().unwrap_or("");
     let Ok(Some(key)) = read_link_key(&s.paths.root) else { return link_error_page(LinkError::Invalid) };
@@ -791,7 +843,7 @@ pub(crate) async fn oauth_link(
         Ok((party_id, _)) => party_id,
         Err(e) => return link_error_page(e),
     };
-    consent_page(&s, &state, &load_book(&s).unwrap_or_default(), &p, &id, &party_id, SignInBasis::Link)
+    consent_page(&s, &state, &load_book(&s).unwrap_or_default(), &rules, &p, &id, &party_id, SignInBasis::Link)
 }
 
 /// `POST /oauth/consent/:token/allow`: the person agrees. The hub hands the client a one-time
@@ -810,12 +862,13 @@ pub(crate) async fn oauth_allow(State(s): State<RestState>, Path(token): Path<St
     let Ok(Some(key)) = read_link_key(&s.paths.root) else { return link_error_page(LinkError::Invalid) };
     let (f, _) = match read_token(CONSENT_LABEL, &key, &token, 3, now) {
         Ok(v) => v,
+        Err(LinkError::Expired) => return signin_expired(&link_rules(&s).await),
         Err(e) => return link_error_page(e),
     };
     let Some(basis) = SignInBasis::of(&f[2]) else { return link_error_page(LinkError::Invalid) };
     // One consent, one code: the request is taken out before anything else.
     let Some(p) = PENDING.lock().expect("pending").remove(&f[0]).filter(|p| p.expires > now) else {
-        return signin_page(StatusCode::GONE, "Start again", EXPIRED_PAGE);
+        return signin_expired(&link_rules(&s).await);
     };
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
     let Some(client) = state.chapter.live_client(&p.client_id) else {
@@ -983,7 +1036,7 @@ pub(crate) async fn home_signout(State(s): State<RestState>, Path(token): Path<S
             // The link they came in on is over too. Hand them the new one, here and now: the only
             // other copy is in the next email the chapter sends them.
             let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
-            let fresh = mint_home_at(&claim.key, &me, state.chapter.epoch(&me), Utc::now());
+            let fresh = mint_home_for(&claim.key, &me, state.chapter.epoch(&me), &claim.rules, Utc::now());
             link_page_response(StatusCode::OK, "Signed out", &format!(
                 "<h1>You're signed out everywhere</h1>\
                  <p>Every app you signed in to, every assistant's link (a page-maintainer link you handed out \
@@ -1333,8 +1386,8 @@ mod tests {
         assert!(wake.exists(), "a sign-in mail wakes the carrier");
         // The page is the same either way, says the real lifetime, and says why a mail may not come.
         assert_eq!(known, unknown);
-        assert!(known.contains("arrives within a minute or two") && known.contains(&format!("{PENDING_TTL_MINS} minutes")));
-        assert!(!known.contains("15 minutes") && known.contains("we limit how many links we send"));
+        assert!(known.contains("arrives within a minute or two") && known.contains("15 minutes"));
+        assert!(!known.contains("30 minutes") && known.contains("we limit how many links we send"), "the old half hour is gone");
         assert!(known.contains(&format!("/oauth/authorize/{pending}/code")));
 
         let mail = signin_notices(Some("https://hub.example"), Utc::now()).into_iter().find(|m| m.1 == rae.party_id).expect("mail");
@@ -1377,5 +1430,161 @@ mod tests {
             oauth_code(State(s.clone()), Path(pending.clone()), form(&[("code", wrong)])).await;
         }
         assert_eq!(oauth_code(State(s.clone()), Path(pending), form(&[("code", &code)])).await.status(), StatusCode::TOO_MANY_REQUESTS);
+    }
+
+    /// PRD_JOINED_SITE_ROLE_SCOPED_VISIBILITY R10, through the real routers: a sign-in works for
+    /// 15 minutes by default, counted from the start; a role's law can set its own (here, shorter
+    /// for chapter leads), and the strictest role a person holds wins. The page before the hub
+    /// knows who is asking never says whose rule applies. Changing a value is a recorded law
+    /// amendment, and a value out of bounds, or one that could never apply, is refused unrecorded.
+    #[tokio::test]
+    async fn a_sign_in_lasts_fifteen_minutes_unless_the_roles_law_says_otherwise() {
+        use axum::http::{header, Method, Request};
+        use tower::ServiceExt;
+        let (_dir, s) = fresh_rest_state(Some("version: \"1.0.0\"\n")).await;
+        // Names of their own: the sign-in mail limit is per address, across every test in the process.
+        let (nat, yem, mo) = (contact(&s, "Lena Lifetime").await, contact(&s, "Yuri Lifetime").await, contact(&s, "Moss Lifetime").await);
+        committee(&s, "Chapter leads", vec![nat.clone(), yem.clone()], vec![], true).await;
+        committee(&s, "Volunteers", vec![yem.clone()], vec![mo.clone()], false).await;
+        let client_id = { let _serial = COMMITMENT_LOCK.lock().await;
+            register_client(&s, ClientBody { name: "Chapter site".into(), redirect_uris: vec![REDIRECT.into()], origins: vec![] })
+                .await.unwrap()["client_id"].as_str().unwrap().to_string() };
+        let (app, admin) = (crate::rest::router(s.clone()), crate::rest::admin_api_router(s.clone()));
+        let send = |router: &axum::Router, req: Request<axum::body::Body>, peer: &str| {
+            let (router, mut req) = (router.clone(), req);
+            req.extensions_mut().insert(axum::extract::ConnectInfo::<SocketAddr>(peer.parse().unwrap()));
+            async move {
+                let r = router.oneshot(req).await.unwrap();
+                (r.status(), body_text(r).await)
+            }
+        };
+        let challenge = pkce_challenge(VERIFIER);
+        // Start a sign-in and ask for the mail, as a browser does: the authorize page, then its form.
+        let sign_in = |address: &'static str| {
+            let (app, client_id, challenge) = (app.clone(), client_id.clone(), challenge.clone());
+            async move {
+                let q = [("response_type", "code"), ("client_id", client_id.as_str()), ("redirect_uri", REDIRECT),
+                    ("code_challenge", challenge.as_str()), ("code_challenge_method", "S256"), ("state", "s")]
+                    .iter().map(|(k, v)| format!("{k}={}", urlencode(v))).collect::<Vec<_>>().join("&");
+                let started = Utc::now();
+                let (st, page) = send(&app, Request::get(format!("/oauth/authorize?{q}")).body(axum::body::Body::empty()).unwrap(),
+                    "203.0.113.20:4000").await;
+                assert_eq!(st, StatusCode::OK, "{page}");
+                let pending = between(&page, "/oauth/authorize/", "/mail").to_string();
+                let (st, page) = send(&app, Request::builder().method(Method::POST).uri(format!("/oauth/authorize/{pending}/mail"))
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(axum::body::Body::from(format!("address={}", urlencode(address)))).unwrap(), "203.0.113.20:4000").await;
+                assert_eq!(st, StatusCode::OK, "{page}");
+                (started, page.replace(&pending, "PENDING"))
+            }
+        };
+        // The newest mail for a person: its words, and how long after `started` its link stops.
+        let mail_for = |p: &PartyRef, started: DateTime<Utc>| {
+            let m = signin_notices(Some("https://hub.example"), Utc::now()).into_iter().filter(|m| m.1 == p.party_id).last()
+                .expect("a sign-in mail");
+            let token = between(&m.3, "https://hub.example/oauth/continue/", "\n").to_string();
+            let expires: i64 = token.split('.').nth(2).unwrap().parse().unwrap();
+            (m.3, expires - started.timestamp(), token)
+        };
+        let near = |secs: i64, mins: i64| (secs - mins * 60).abs() <= 5;
+        let amend = |body: serde_json::Value| {
+            let admin = admin.clone();
+            async move {
+                send(&admin, Request::builder().method(Method::POST).uri("/admin/api/link-lifetimes")
+                    .header(header::CONTENT_TYPE, "application/json").body(axum::body::Body::from(body.to_string())).unwrap(),
+                    "127.0.0.1:4000").await
+            }
+        };
+
+        // The default: 15 minutes, for a member and a chapter lead alike, said in the mail and on the page.
+        let (started, page) = sign_in("moss.lifetime@example.org").await;
+        assert!(page.contains("It works for 15 minutes from when you started."), "{page}");
+        let (mail, secs, _) = mail_for(&mo, started);
+        assert!(mail.contains("Both work for 15 minutes from when you started signing in"), "{mail}");
+        assert!(near(secs, 15), "the link stops 15 minutes after the start, not {secs}s");
+        let (started, _) = sign_in("lena.lifetime@example.org").await;
+        assert!(near(mail_for(&nat, started).1, 15));
+
+        // A chapter lead's law: 5 minutes. A recorded amendment, through the operator plane.
+        let before = s.ledger.lock().await.len();
+        let (st, answer) = amend(serde_json::json!({ "kind": "sign_in", "role": "chapter_lead", "lifetime": "5m" })).await;
+        assert_eq!(st, StatusCode::OK, "{answer}");
+        assert_eq!(s.ledger.lock().await.len(), before + 1);
+        match s.ledger.lock().await.entries().last().map(|e| e.event.clone()) {
+            Some(HubEvent::LawAmended { diff_summary: Some(d), version, .. }) => {
+                assert_eq!(d, "link_lifetimes.by_role.chapter_lead.sign_in: default (15m) -> 5m");
+                assert_eq!(version, "1.0.1");
+            }
+            other => panic!("not a law amendment: {other:?}"),
+        }
+
+        // A lead's sign-in now lasts 5 minutes; a member's still 15. Natalie also leads no other
+        // role with a longer setting, and the shorter one would win if she did.
+        let (started, lead_page) = sign_in("lena.lifetime@example.org").await;
+        let (mail, secs, token) = mail_for(&nat, started);
+        assert!(mail.contains("Both work for 5 minutes from when you started signing in"), "{mail}");
+        assert!(near(secs, 5), "{secs}s");
+        let key = read_link_key(&s.paths.root).unwrap().unwrap();
+        assert_eq!(read_token(SIGNIN_LABEL, &key, &token, 2, started + chrono::Duration::minutes(6)).err(), Some(LinkError::Expired));
+        let (started, member_page) = sign_in("moss.lifetime@example.org").await;
+        let (mail, secs, token) = mail_for(&mo, started);
+        assert!(mail.contains("Both work for 15 minutes") && near(secs, 15), "{mail}");
+        assert!(read_token(SIGNIN_LABEL, &key, &token, 2, started + chrono::Duration::minutes(6)).is_ok());
+        // The page is the same for both, and says the rule without saying whose.
+        assert_eq!(lead_page, member_page);
+        assert!(lead_page.contains("for up to 15 minutes from when you started (less for some roles; the email says exactly)")
+            && !lead_page.contains(" 5 minutes"), "{lead_page}");
+        // Opened on another device, the link says the person's own lifetime.
+        let (_, phone) = send(&app, Request::get(format!("/oauth/continue/{}", mail_for(&nat, Utc::now()).2))
+            .body(axum::body::Body::empty()).unwrap(), "203.0.113.21:4000").await;
+        assert!(phone.contains("It works for 5 minutes from when you started signing in."), "{phone}");
+
+        // Inspectable: the site can read every kind and its value now.
+        let (st, body) = send(&app, Request::get("/app/v1/link-lifetimes").body(axum::body::Body::empty()).unwrap(),
+            "203.0.113.20:4000").await;
+        assert_eq!(st, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let kind = |k: &str| v["kinds"].as_array().unwrap().iter().find(|r| r["kind"] == k).cloned().unwrap_or_else(|| panic!("no {k}: {v}"));
+        assert_eq!((kind("sign_in")["lifetime"].as_str(), kind("sign_in")["by_role"]["chapter_lead"].as_str()), (Some("15m"), Some("5m")));
+        assert_eq!((kind("sign_in")["min"].as_str(), kind("sign_in")["max"].as_str()), (Some("1m"), Some("1d")));
+        assert_eq!(kind("attention")["lifetime"], "until_used");
+        assert_eq!(v["kinds"].as_array().unwrap().len(), LinkKind::ALL.len());
+
+        // Bounded: above a day, no clock, a role setting for a kind that reads no role, an unknown
+        // kind or role. Each refused, and nothing recorded.
+        let before = s.ledger.lock().await.len();
+        for (body, why) in [
+            (serde_json::json!({ "kind": "sign_in", "lifetime": "25h" }), "outside its bounds"),
+            (serde_json::json!({ "kind": "sign_in", "role": "chapter_lead", "lifetime": "2d" }), "outside its bounds"),
+            (serde_json::json!({ "kind": "sign_in", "lifetime": "until_used" }), "only for attention"),
+            (serde_json::json!({ "kind": "invite", "role": "chapter_lead", "lifetime": "2d" }), "never apply"),
+            (serde_json::json!({ "kind": "sign_inn", "lifetime": "5m" }), "unknown link kind"),
+            (serde_json::json!({ "kind": "sign_in", "role": "president", "lifetime": "5m" }), "unknown role"),
+            (serde_json::json!({ "kind": "sign_in", "lifetime": "15" }), "unit"),
+        ] {
+            let (st, answer) = amend(body.clone()).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "{body}: {answer}");
+            assert!(answer.contains(why), "{body}: {answer}");
+        }
+        assert_eq!(s.ledger.lock().await.len(), before, "a refused change records nothing");
+
+        // A sign-in that ran out says so, with the rule and the way on.
+        let id = random_id();
+        PENDING.lock().unwrap().insert(id.clone(), Pending { client_id: client_id.clone(), redirect_uri: REDIRECT.into(),
+            challenge: challenge.clone(), state: "s".into(), source: "old".into(), started: Utc::now() - chrono::Duration::minutes(20),
+            expires: Utc::now() - chrono::Duration::minutes(5), tries: 0 });
+        let (st, page) = send(&app, Request::builder().method(Method::POST).uri(format!("/oauth/authorize/{id}/mail"))
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(axum::body::Body::from("address=moss.lifetime%40example.org")).unwrap(), "203.0.113.20:4000").await;
+        assert_eq!(st, StatusCode::GONE);
+        assert!(page.contains("That sign-in took too long") && page.contains("Sign-in links and codes work for up to 15 minutes")
+            && page.contains("start signing in again"), "{page}");
+
+        // Taking the setting out is an amendment too, back to the default.
+        let (st, answer) = amend(serde_json::json!({ "kind": "sign_in", "role": "chapter_lead", "lifetime": null })).await;
+        assert_eq!(st, StatusCode::OK, "{answer}");
+        assert!(answer.contains("5m -> default (15m)"), "{answer}");
+        use hub_lib::law::HubLawExt;
+        assert_eq!(s.law.read().await.as_ref().unwrap().link_lifetimes(), LinkLifetimesPolicy::default());
     }
 }

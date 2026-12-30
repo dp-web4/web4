@@ -35,11 +35,10 @@ const JOIN_LABEL: &[u8] = b"web4-hub join v1\n";
 const PREFS_LABEL: &[u8] = b"web4-hub prefs v1\n";
 /// A preferences link minted after its person signed out everywhere: it also names their epoch.
 const PREFS_EPOCH_LABEL: &[u8] = b"web4-hub prefs v2\n";
-const JOIN_TTL_HOURS: i64 = 48;
-/// A preferences link rides in every message a citizen gets, so it is long-lived. It changes
-/// only that person's own preferences, and can erase only them. Once its person signs out
-/// everywhere it does one thing only: stop the chapter's email to them ([`PrefsLink::earlier`]).
-const PREFS_TTL_DAYS: i64 = 400;
+// A preferences link rides in every message a citizen gets, so it is long-lived (the law's
+// `preferences` lifetime, at least 30 days). It changes only that person's own preferences, and
+// can erase only them. Once its person signs out everywhere it does one thing only: stop the
+// chapter's email to them ([`PrefsLink::earlier`]).
 const DEFAULT_JOINS_PER_SOURCE_PER_HOUR: usize = 5;
 const DEFAULT_JOINS_PER_DAY: usize = 50;
 const MAX_NAME_LEN: usize = 80;
@@ -120,6 +119,8 @@ struct PendingJoin {
     address: String,
     prefs: Prefs,
     expires: DateTime<Utc>,
+    /// How long its confirmation link works, as the law said when it was asked for (R10).
+    lifetime: Lifetime,
 }
 
 static JOINS: LazyLock<Mutex<HashMap<String, PendingJoin>>> = LazyLock::new(Default::default);
@@ -136,6 +137,8 @@ static JOIN_DAY: LazyLock<Mutex<Vec<DateTime<Utc>>>> = LazyLock::new(Default::de
 struct JoinLimits {
     per_source_per_hour: usize,
     per_day: usize,
+    /// The law's `join_confirm` lifetime: not the host's to set, but carried here with the limits.
+    lifetime: Lifetime,
 }
 
 impl JoinLimits {
@@ -148,6 +151,7 @@ impl JoinLimits {
         Self {
             per_source_per_hour: number("HUB_CHAPTER_JOINS_PER_SOURCE_PER_HOUR", DEFAULT_JOINS_PER_SOURCE_PER_HOUR),
             per_day: number("HUB_CHAPTER_JOINS_PER_DAY", DEFAULT_JOINS_PER_DAY),
+            lifetime: LinkKind::JoinConfirm.default_lifetime(),
         }
     }
 }
@@ -197,8 +201,18 @@ pub(crate) enum JoinHeld {
 /// A: n/a [construct: nothing is recorded until the address confirms]
 /// V: present [construct: the daily cap and the per-source limit; the operator can set either to 0]
 /// verdict: PASS
+///
+/// The confirmation works for the law's `join_confirm` lifetime (R10).
+fn request_join_ruled(state: &HubState, body: &JoinBody, source: &str, now: DateTime<Utc>, rules: &LinkLifetimesPolicy)
+    -> Result<String, JoinHeld>
+{
+    request_join_within(state, body, source, now, JoinLimits { lifetime: rules.of(LinkKind::JoinConfirm), ..JoinLimits::from_env() })
+}
+
+/// [`request_join_ruled`] under the default lifetimes. Tests only.
+#[cfg(test)]
 pub(crate) fn request_join(state: &HubState, body: &JoinBody, source: &str, now: DateTime<Utc>) -> Result<String, JoinHeld> {
-    request_join_within(state, body, source, now, JoinLimits::from_env())
+    request_join_ruled(state, body, source, now, &LinkLifetimesPolicy::default())
 }
 
 fn request_join_within(state: &HubState, body: &JoinBody, source: &str, now: DateTime<Utc>, limits: JoinLimits)
@@ -235,7 +249,9 @@ fn request_join_within(state: &HubState, body: &JoinBody, source: &str, now: Dat
     let id = random_join_id();
     joins.insert(id.clone(), PendingJoin { name, address,
         prefs: Prefs { email: true, announcements: body.announcements, recaps: body.recaps, committees },
-        expires: now + chrono::Duration::hours(JOIN_TTL_HOURS) });
+        // A join confirmation always has a clock: the law cannot set until_used for it.
+        expires: now + limits.lifetime.duration().unwrap_or_else(|| chrono::Duration::hours(48)),
+        lifetime: limits.lifetime });
     Ok(id)
 }
 
@@ -252,7 +268,8 @@ pub(crate) fn join_notices(hub_name: &str, base: Option<&str>, key: Option<&[u8;
             // address nobody has confirmed. It carries only the hub's own words and the link.
             "body": format!("Hello,\n\nSomeone, probably you, asked to hear from {hub_name} at this address.\n\n\
                 To confirm, open this link and press the button:\n\n  {base}/join/confirm/{token}\n\n\
-                If it wasn't you, do nothing. This request is dropped in {JOIN_TTL_HOURS} hours and nothing is kept."),
+                If it wasn't you, do nothing. This link works for {}; then the request is dropped and nothing is kept.",
+                j.lifetime.spoken()),
         })
     }).collect()
 }
@@ -297,7 +314,7 @@ pub(crate) async fn join_page(State(s): State<RestState>) -> axum::response::Res
 /// behind its tunnel (every request then arrives from this machine), else the peer.
 async fn take_join(s: &RestState, body: JoinBody, source: String) -> Result<(), JoinHeld> {
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
-    match request_join(&state, &body, &source, Utc::now()) {
+    match request_join_ruled(&state, &body, &source, Utc::now(), &link_rules(s).await) {
         Ok(_) => Ok(()),
         // The same answer as a new request: a confirmation for this address is already out.
         Err(JoinHeld::AlreadyWaiting) => Ok(()),
@@ -362,10 +379,11 @@ pub(crate) async fn app_join(
     (status, [(axum::http::header::CACHE_CONTROL, "no-store")], Json(result)).into_response()
 }
 
-fn read_join(s: &RestState, token: &str, now: DateTime<Utc>) -> Result<(String, [u8; 32]), axum::response::Response> {
+async fn read_join(s: &RestState, token: &str, now: DateTime<Utc>) -> Result<(String, [u8; 32]), axum::response::Response> {
     let Ok(Some(key)) = read_link_key(&s.paths.root) else { return Err(link_error_page(LinkError::Invalid)) };
     match read_token(JOIN_LABEL, &key, token, 1, now) {
         Ok((f, _)) => Ok((f[0].clone(), key)),
+        Err(LinkError::Expired) => Err(link_expired_page(LinkKind::JoinConfirm, &link_rules(s).await)),
         Err(e) => Err(link_error_page(e)),
     }
 }
@@ -374,7 +392,7 @@ fn read_join(s: &RestState, token: &str, now: DateTime<Utc>) -> Result<(String, 
 /// changes nothing, so a mail scanner that fetches it joins nobody.
 pub(crate) async fn join_confirm_page(State(s): State<RestState>, Path(token): Path<String>) -> axum::response::Response {
     let now = Utc::now();
-    let (id, _) = match read_join(&s, &token, now) {
+    let (id, _) = match read_join(&s, &token, now).await {
         Ok(v) => v,
         Err(page) => return page,
     };
@@ -448,7 +466,7 @@ fn join_adds_to(old: &Prefs, asked: &Prefs) -> Prefs {
 /// `POST /join/confirm/:token`
 pub(crate) async fn join_confirm(State(s): State<RestState>, Path(token): Path<String>) -> axum::response::Response {
     let now = Utc::now();
-    let (id, key) = match read_join(&s, &token, now) {
+    let (id, key) = match read_join(&s, &token, now).await {
         Ok(v) => v,
         Err(page) => return page,
     };
@@ -457,7 +475,7 @@ pub(crate) async fn join_confirm(State(s): State<RestState>, Path(token): Path<S
         Ok(me) => flyer_response(&s, StatusCode::OK, "You're in", &format!(
             "<h1>You're in</h1><p>You'll hear from {} about what you picked.</p>\
              <p><a href=\"/p/{}\">Change what you hear about, or leave</a></p><p><a href=\"/\">Back to the front page</a></p>",
-            esc(&s.hub_name), esc(&mint_prefs_at(&key, &me, epoch_now(&s, &me).await, now)))),
+            esc(&s.hub_name), esc(&mint_prefs_for(&key, &me, epoch_now(&s, &me).await, &link_rules(&s).await, now)))),
         Err(e) if e.status == StatusCode::GONE => flyer_response(&s, StatusCode::GONE, "Ask again",
             "<h1>That link is used or too old</h1><p><a href=\"/join\">Join again</a></p>"),
         Err(e) => {
@@ -479,12 +497,21 @@ pub(crate) fn mint_prefs(key: &[u8; 32], party_id: &str, now: DateTime<Utc>) -> 
 
 /// A person's own preferences link, in their current epoch ([`party_epoch`]). It rides in every
 /// broadcast they get.
-pub(crate) fn mint_prefs_at(key: &[u8; 32], party_id: &str, epoch: u64, now: DateTime<Utc>) -> String {
-    mint_token_at(PREFS_LABEL, PREFS_EPOCH_LABEL, key, &[party_id], epoch, now + chrono::Duration::days(PREFS_TTL_DAYS))
+/// It works for the law's `preferences` lifetime (R10).
+pub(crate) fn mint_prefs_for(key: &[u8; 32], party_id: &str, epoch: u64, rules: &LinkLifetimesPolicy, now: DateTime<Utc>) -> String {
+    mint_token_at(PREFS_LABEL, PREFS_EPOCH_LABEL, key, &[party_id], epoch, clock_of(rules, LinkKind::Preferences, now))
 }
 
-pub(crate) fn prefs_url(state: &HubState, base: &str, key: &[u8; 32], party_id: &str, now: DateTime<Utc>) -> String {
-    format!("{base}/p/{}", mint_prefs_at(key, party_id, party_epoch(state, party_id), now))
+/// [`mint_prefs_for`] under the default lifetimes. Tests only.
+#[cfg(test)]
+pub(crate) fn mint_prefs_at(key: &[u8; 32], party_id: &str, epoch: u64, now: DateTime<Utc>) -> String {
+    mint_prefs_for(key, party_id, epoch, &LinkLifetimesPolicy::default(), now)
+}
+
+pub(crate) fn prefs_url(state: &HubState, base: &str, key: &[u8; 32], party_id: &str, rules: &LinkLifetimesPolicy,
+    now: DateTime<Utc>) -> String
+{
+    format!("{base}/p/{}", mint_prefs_for(key, party_id, party_epoch(state, party_id), rules, now))
 }
 
 async fn epoch_now(s: &RestState, party_id: &str) -> u64 {
@@ -574,6 +601,7 @@ async fn read_prefs_token(s: &RestState, token: &str) -> Result<PrefsLink, axum:
             let earlier = epoch != epoch_now(s, &party_id).await;
             Ok(PrefsLink { party_id, digest, earlier })
         }
+        Err(LinkError::Expired) => Err(link_expired_page(LinkKind::Preferences, &link_rules(s).await)),
         Err(e) => Err(link_error_page(e)),
     }
 }
@@ -972,7 +1000,7 @@ mod tests {
         // its own daily cap is far above anything they add.
         let now = Utc::now() - chrono::Duration::days(3);
         let over_default = DEFAULT_JOINS_PER_SOURCE_PER_HOUR + 3;
-        let room = JoinLimits { per_source_per_hour: over_default, per_day: 100_000 };
+        let room = JoinLimits { per_source_per_hour: over_default, per_day: 100_000, lifetime: LinkKind::JoinConfirm.default_lifetime() };
         for i in 0..over_default {
             assert!(request_join_within(&state, &join("Guest", &format!("guest{i}@room.example")), "src-room", now, room).is_ok(), "{i}");
         }
@@ -982,7 +1010,7 @@ mod tests {
         assert!(request_join_within(&state, &join("Guest", "guest@elsewhere.example"), "src-elsewhere", now, room).is_ok());
         // Zero closes joining from anywhere, as the daily cap's zero does.
         assert_eq!(request_join_within(&state, &join("Guest", "shut@room.example"), "src-shut", now,
-            JoinLimits { per_source_per_hour: 0, per_day: 100_000 }), Err(JoinHeld::SourceLimit));
+            JoinLimits { per_source_per_hour: 0, per_day: 100_000, lifetime: LinkKind::JoinConfirm.default_lifetime() }), Err(JoinHeld::SourceLimit));
 
         // The setting is read from the environment; what doesn't read as a number is the default.
         let env = |pairs: &'static [(&'static str, &'static str)]| move |name: &str|
@@ -1051,11 +1079,11 @@ mod tests {
             request_join(&state, &join("Flo", &format!("flo{i}@dedupe.example")), "src-dedupe-full", now).expect("taken");
         }
         assert_eq!(request_join_within(&state, &join("Flo", "flo0@dedupe.example"), "src-dedupe-full", now,
-            JoinLimits { per_source_per_hour: DEFAULT_JOINS_PER_SOURCE_PER_HOUR, per_day: 0 }),
+            JoinLimits { per_source_per_hour: DEFAULT_JOINS_PER_SOURCE_PER_HOUR, per_day: 0, lifetime: LinkKind::JoinConfirm.default_lifetime() }),
             Err(JoinHeld::AlreadyWaiting));
         // A new address at the cap is refused, and the answer says why.
         assert_eq!(request_join_within(&state, &join("Gus", "gus@dedupe.example"), "src-dedupe-4", now,
-            JoinLimits { per_source_per_hour: DEFAULT_JOINS_PER_SOURCE_PER_HOUR, per_day: 0 }), Err(JoinHeld::DayLimit));
+            JoinLimits { per_source_per_hour: DEFAULT_JOINS_PER_SOURCE_PER_HOUR, per_day: 0, lifetime: LinkKind::JoinConfirm.default_lifetime() }), Err(JoinHeld::DayLimit));
         assert_eq!(join_held_answer(JoinHeld::DayLimit).0, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(join_held_answer(JoinHeld::SourceLimit).0, StatusCode::TOO_MANY_REQUESTS);
 

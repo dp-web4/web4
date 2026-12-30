@@ -10,8 +10,8 @@
 
 use super::*;
 
-/// Shorter than a movement link's 30 days: admission is a stronger act than an acknowledgement.
-pub(crate) const INVITE_TTL_DAYS: i64 = 7;
+/// An invite works for the law's `invite` lifetime (7 days by default), bounded to 30 days:
+/// admission is a stronger act than an acknowledgement.
 const INVITE_MAC_LABEL: &[u8] = b"web4-hub invite v1\n";
 
 /// What law sees on a join that carried a verified invite: `r6.resource.invite`.
@@ -206,13 +206,16 @@ async fn mint_for(s: &RestState, party_id: &str, base: Option<String>) -> Result
         return Err(ApiError::conflict(format!("contact {party_id} is already member {member}")));
     }
     let key = link_key_or_create(&s.paths.root).map_err(ApiError::internal)?;
-    let expires = Utc::now() + chrono::Duration::days(INVITE_TTL_DAYS);
+    // An invite works for the law's `invite` lifetime (R10).
+    let rules = link_rules(s).await;
+    let expires = clock_of(&rules, LinkKind::Invite, Utc::now());
     let token = mint_invite(&key, party_id, expires);
     let digest = token_digest(&token);
     Ok(serde_json::json!({
         "link": format!("{base}/j/{token}"),
         "invite_digest": digest,
         "expires_at": expires.to_rfc3339(),
+        "works_for": rules.of(LinkKind::Invite).spoken(),
     }))
 }
 
@@ -334,6 +337,7 @@ pub(in crate::rest) async fn invite_page(
     let claim = match read_link_key(&s.paths.root) {
         Ok(Some(key)) => match read_invite(&key, &token, Utc::now()) {
             Ok(claim) => claim,
+            Err(LinkError::Expired) => return link_expired_page(LinkKind::Invite, &link_rules(&s).await),
             Err(e) => return invite_error_page(e),
         },
         Ok(None) => return invite_error_page(LinkError::Invalid),

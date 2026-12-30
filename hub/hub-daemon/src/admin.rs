@@ -1094,7 +1094,34 @@ async fn law(State(s): State<RestState>) -> Result<Html<String>, AdminError> {
             body.push_str("</pre>");
         }
     }
+    // With no law, or a law that names none, every kind has its default: listed either way.
+    body.push_str(&link_lifetimes_table(&crate::rest::commitments::link_rules(&s).await));
     Ok(layout(&s, "Law", &body))
+}
+
+/// The law page's table of link lifetimes (PRD_JOINED_SITE_ROLE_SCOPED_VISIBILITY R10): every
+/// kind, its value now, whether the law sets it or it is the default, and its bounds.
+fn link_lifetimes_table(rules: &hub_lib::link_lifetimes::LinkLifetimesPolicy) -> String {
+    let mut out = String::from("<h2>How long links work</h2>\
+        <table><thead><tr><th>Link</th><th>Works</th><th>Set by</th><th>Bounds</th></tr></thead><tbody>");
+    for r in rules.rows() {
+        let works = match r.lifetime {
+            hub_lib::link_lifetimes::Lifetime::UntilUsed => "until used, or replaced by a newer reminder".to_string(),
+            l => format!("for {}", l.spoken()),
+        };
+        let roles: Vec<String> = r.by_role.iter().map(|(role, l)| format!("{role}: {}", l.spoken())).collect();
+        out.push_str(&format!(
+            "<tr><td><code>{kind}</code><br><span class=\"muted\">{what}</span></td><td>{works}{roles}</td>\
+             <td>{set}</td><td>{min} to {max}{open}</td></tr>",
+            kind = html_escape(r.kind.as_str()), what = html_escape(r.what), works = html_escape(&works),
+            roles = if roles.is_empty() { String::new() } else { format!("<br><span class=\"muted\">{}</span>", html_escape(&roles.join(", "))) },
+            set = if r.set_in_law { "law" } else { "default" },
+            min = html_escape(&r.min.to_string()), max = html_escape(&r.max.to_string()),
+            open = if r.until_used_allowed { ", or until_used" } else { "" }));
+    }
+    out.push_str("</tbody></table><p class=\"muted\">A change is an amendment of this law, recorded on the ledger \
+        (operator plane: <code>POST /admin/api/link-lifetimes</code>).</p>");
+    out
 }
 
 // ---------- shared bits ----------
@@ -2321,6 +2348,20 @@ mod tests {
         let html = render(landing_page(State(s), headers).await).await;
         assert!(!html.contains("this-host"), "{html}");
         assert!(html.contains("hestia connect-hub http"), "{html}");
+    }
+
+    /// PRD_JOINED_SITE_ROLE_SCOPED_VISIBILITY R10: the law page lists every kind of link with how
+    /// long it works now, default or set by law, and its bounds.
+    #[tokio::test]
+    async fn the_law_page_lists_every_link_lifetime() {
+        let (_tmp, s) = fresh_rest_state(Some("version: \"1.0.0\"\nlink_lifetimes:\n  by_role:\n    chapter_lead:\n      sign_in: 5m\n")).await;
+        let html = render(law(State(s)).await).await;
+        assert!(html.contains("How long links work"), "{html}");
+        for kind in hub_lib::link_lifetimes::LinkKind::ALL {
+            assert!(html.contains(&format!("<code>{}</code>", kind.as_str())), "{kind} missing: {html}");
+        }
+        assert!(html.contains("until used, or replaced by a newer reminder"), "{html}");
+        assert!(html.contains("for 15 minutes") && html.contains("chapter_lead: 5 minutes") && html.contains("1m to 1d"), "{html}");
     }
 
     /// Off a chapter hub, `/about-this-hub/technical` is the protocol page exactly as it was.

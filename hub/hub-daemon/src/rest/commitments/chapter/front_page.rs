@@ -41,7 +41,6 @@ pub(crate) use page_agent::*;
 const MAINTAINER_LABEL: &[u8] = b"web4-hub chapter maintainer v1\n";
 /// A maintainer link minted after its lead signed out everywhere: it also names their epoch.
 const MAINTAINER_EPOCH_LABEL: &[u8] = b"web4-hub chapter maintainer v2\n";
-const MAINTAINER_TTL_DAYS: i64 = 30;
 /// The R6 role a chapter lead acts in from their own page.
 pub(crate) const ROLE_CHAPTER_LEAD: &str = "chapter_lead";
 
@@ -509,7 +508,8 @@ pub(crate) async fn appoint_maintainer(s: &RestState, me: &str, label: &str, lin
     require_chapter_lead(&state, me)?;
     let id = ch::new_id();
     let via = if link_digest.is_some() { AckVia::Link } else { AckVia::Operator };
-    let expires_at = Utc::now() + chrono::Duration::days(MAINTAINER_TTL_DAYS);
+    // The appointment, and so its link, lasts the law's `maintainer_link` lifetime (R10).
+    let expires_at = clock_of(&link_rules(s).await, LinkKind::MaintainerLink, Utc::now());
     let event = HubEvent::ChapterMaintainerAppointed { maintainer_id: id.clone(), role: PAGE_MAINTAINER.to_string(),
         label: label.trim().to_string(), appointed_by: me.to_string(), expires_at, via, link_digest };
     governed_witness(s, ROLE_CHAPTER_LEAD, event).await?;
@@ -916,7 +916,7 @@ where
 /// `POST /h/:token/maintainers/add` — a chapter lead appoints their assistant as page maintainer.
 ///
 /// surface: chapter_maintainer_appoint   act: chapter_maintainer_appointed
-/// S: medium/reversible [delegates page edits to an AI for 30 days; any co-lead stops it]
+/// S: medium/reversible [delegates page edits to an AI for the law's maintainer_link lifetime, 30 days by default; any co-lead stops it]
 /// R: pass [home link; chapter lead re-checked under COMMITMENT_LOCK]   W: pass [ledger names the lead]
 /// O: pass [law decides before witnessing]   A: pass   V: n/a
 /// verdict: PASS
@@ -936,11 +936,13 @@ pub(crate) async fn home_maintainer_add(
         let url = maintainer_url(&state, &base, &key, &m);
         Ok(format!("<h1>{} keeps the front page now</h1>\
             <p>Copy this into a conversation with {}. It's a private link: whoever has it can change the page in your name, \
-            so give it only to your own assistant. It works for {} days, and any co-lead can stop it sooner.</p>\
+            so give it only to your own assistant. It works until {} (the chapter's rules give an appointment {}), and any co-lead can stop it sooner.</p>\
             <pre>You're the page maintainer for {} (the chapter's public front page). Read your instructions, \
             the chapter's brief and the page as it is now at:\n{}\nThen ask me what the page should say, \
             and fill in the brief's chapter facts with me.</pre>",
-            esc(&m.label), esc(&m.label), MAINTAINER_TTL_DAYS, esc(&s.hub_name), esc(&url)))
+            esc(&m.label), esc(&m.label), esc(&m.expires_at.format("%Y-%m-%d %H:%M UTC").to_string()),
+            esc(&link_rules(&s).await.of(LinkKind::MaintainerLink).spoken()),
+            esc(&s.hub_name), esc(&url)))
     }).await
 }
 

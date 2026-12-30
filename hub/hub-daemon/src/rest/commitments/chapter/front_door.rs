@@ -327,7 +327,8 @@ fn says_the_same(state: &HubState, b: &Broadcast, e: &ChapterEvent) -> bool {
 /// date, nothing more is delivered for it: nobody agreed to mail the new words. An announcement also stops once
 /// the event has started.
 pub(crate) fn broadcast_notices(
-    s: &RestState, state: &HubState, book: &ContactBook, base: Option<&str>, key: Option<&[u8; 32]>, now: DateTime<Utc>,
+    s: &RestState, state: &HubState, book: &ContactBook, base: Option<&str>, key: Option<&[u8; 32]>,
+    rules: &LinkLifetimesPolicy, now: DateTime<Utc>,
 ) -> Vec<(String, PartyRef, String, String)> {
     let recent: Vec<_> = state.chapter.broadcasts.values()
         .filter(|b| b.at > now - chrono::Duration::days(BROADCAST_WINDOW_DAYS)).collect();
@@ -372,8 +373,9 @@ pub(crate) fn broadcast_notices(
         };
         for (p, _address) in audience(state, book, &prefs, kind_of(b.kind), &e.committee_id) {
             let foot = match (base, key) {
-                (Some(base), Some(key)) => format!("\n\n--\nYou asked {} to tell you about this. Change what you hear about, or leave: {}",
-                    s.hub_name, prefs_url(state, base, key, &p.party_id, now)),
+                (Some(base), Some(key)) => format!("\n\n--\nYou asked {} to tell you about this. Change what you hear about, or leave \
+                    (the link works for {}): {}",
+                    s.hub_name, rules.of(LinkKind::Preferences).spoken(), prefs_url(state, base, key, &p.party_id, rules, now)),
                 _ => String::new(),
             };
             out.push((format!("bcast:{}:{}", b.broadcast_id, p.party_id), p, header_safe(&subject), format!("{text}{foot}")));
@@ -760,7 +762,7 @@ mod tests {
         let ActOutcome::Waiting { proposal_id, can_step_up, .. } = out else { panic!("a broadcast from a link must wait: {out:?}") };
         assert!(can_step_up, "with their own key the lead could send alone");
         let book = load_book(&s).unwrap();
-        let mails = |s: &RestState| broadcast_notices(s, &state_of(s), &book, Some("https://hub.example"), Some(&key), Utc::now());
+        let mails = |s: &RestState| broadcast_notices(s, &state_of(s), &book, Some("https://hub.example"), Some(&key), &LinkLifetimesPolicy::default(), Utc::now());
         assert!(mails(&s).is_empty(), "nothing is mailed while it waits");
         // A session waits too; an agent never sends alone.
         // (One waiting announcement is enough: a second ask for the same event is refused once the first is sent.)
@@ -845,7 +847,7 @@ mod tests {
         // Someone who leaves before the carrier runs is not written to.
         citizen_leave(&s, &ada).await.expect("leave");
         let book = load_book(&s).unwrap();
-        assert!(broadcast_notices(&s, &state_of(&s), &book, Some("https://hub.example"), Some(&key), Utc::now()).iter()
+        assert!(broadcast_notices(&s, &state_of(&s), &book, Some("https://hub.example"), Some(&key), &LinkLifetimesPolicy::default(), Utc::now()).iter()
             .all(|m| m.1.party_id != ada));
         // The recap can be taken down, and then the archive is empty.
         unpublish_recap(&s, &event_id, &pat.party_id, AckVia::Link, None).await.expect("down");
@@ -876,7 +878,7 @@ mod tests {
         let (_, out) = send_broadcast(&s, &event_id, BroadcastKind::Announcement, &pat.party_id, AckVia::MemberAct, None).await.expect("sent");
         assert!(matches!(out, ActOutcome::Recorded { .. }));
         let book = load_book(&s).unwrap();
-        let at = |when: DateTime<Utc>| broadcast_notices(&s, &state_of(&s), &book, Some("https://hub.example"), Some(&key), when);
+        let at = |when: DateTime<Utc>| broadcast_notices(&s, &state_of(&s), &book, Some("https://hub.example"), Some(&key), &LinkLifetimesPolicy::default(), when);
         let starts = state_of(&s).chapter.events[&event_id].starts_at;
         assert!(starts - now < chrono::Duration::days(BROADCAST_WINDOW_DAYS), "the start is inside the delivery window");
         let before = at(starts - chrono::Duration::minutes(1));
@@ -928,7 +930,7 @@ mod tests {
         let id = planned["event_id"].as_str().unwrap().to_string();
         list_event(&s, &id, &details(), &quinn.party_id, AckVia::Link, None).await.expect("list");
         let book = load_book(&s).unwrap();
-        let mails = || broadcast_notices(&s, &state_of(&s), &book, Some("https://hub.example"), Some(&key), Utc::now());
+        let mails = || broadcast_notices(&s, &state_of(&s), &book, Some("https://hub.example"), Some(&key), &LinkLifetimesPolicy::default(), Utc::now());
         let controls = |when: DateTime<Utc>| event_controls(&state_of(&s), &book, &load_front(&s.paths.root).unwrap(),
             &load_prefs(&s.paths.root).unwrap(), "tok", &id, &pat.party_id, when);
         let to = |n: i64| EventMoveBody { date: day(n), time: String::new() };
@@ -995,7 +997,7 @@ mod tests {
         let id = planned["event_id"].as_str().unwrap().to_string();
         list_event(&s, &id, &details(), &quinn.party_id, AckVia::Link, None).await.expect("list");
         let book = load_book(&s).unwrap();
-        let mails = || broadcast_notices(&s, &state_of(&s), &book, Some("https://hub.example"), Some(&key), Utc::now());
+        let mails = || broadcast_notices(&s, &state_of(&s), &book, Some("https://hub.example"), Some(&key), &LinkLifetimesPolicy::default(), Utc::now());
         let controls = || event_controls(&state_of(&s), &book, &load_front(&s.paths.root).unwrap(),
             &load_prefs(&s.paths.root).unwrap(), "tok", &id, &pat.party_id, Utc::now());
         let to = |n: i64| EventMoveBody { date: day(n), time: String::new() };

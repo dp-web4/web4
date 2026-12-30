@@ -3063,6 +3063,7 @@ mod tests {
             ("POST", "/admin/api/roles/00000000-0000-0000-0000-000000000000/retire"),
             ("POST", "/admin/api/members/00000000-0000-0000-0000-000000000000/admission-reset"),
             ("POST", "/admin/api/admission-limits"),
+            ("POST", "/admin/api/link-lifetimes"),
             ("POST", "/admin/api/joins/00000000-0000-0000-0000-000000000000/admit"),
             ("POST", "/admin/api/joins/00000000-0000-0000-0000-000000000000/deny"),
             ("POST", "/admin/api/reviews/00000000-0000-0000-0000-000000000000/grant"),
