@@ -363,6 +363,35 @@ pub(crate) async fn app_need_post(
     }).await
 }
 
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MessageBody {
+    pub text: String,
+}
+
+/// `POST /app/v1/committees/:id/messages`: a committee's Contact button (R8). Any chapter person.
+/// It becomes a job for the committee, as an email to the chapter does.
+pub(crate) async fn app_committee_message(
+    State(s): State<RestState>, Path(id): Path<String>, headers: axum::http::HeaderMap, Json(body): Json<MessageBody>,
+) -> axum::response::Response {
+    write(s, headers, true, |s, a| async move {
+        let v = send_message(&s, MessageTo::Committee(&id), &body.text, &a.me, a.ev, None).await?;
+        Ok(recorded(v["record_index"].as_u64().unwrap_or_default(),
+            serde_json::json!({ "job_id": v["job_id"], "request_id": v["request_id"] })))
+    }).await
+}
+
+/// `POST /app/v1/leads/messages`: the chapter leads' Contact button (R8), a committee of two.
+pub(crate) async fn app_leads_message(
+    State(s): State<RestState>, headers: axum::http::HeaderMap, Json(body): Json<MessageBody>,
+) -> axum::response::Response {
+    write(s, headers, true, |s, a| async move {
+        let v = send_message(&s, MessageTo::Leads, &body.text, &a.me, a.ev, None).await?;
+        Ok(recorded(v["record_index"].as_u64().unwrap_or_default(),
+            serde_json::json!({ "job_id": v["job_id"], "request_id": v["request_id"] })))
+    }).await
+}
+
 /// `POST /app/v1/needs/:need_id/offer`: "I can help."
 pub(crate) async fn app_need_offer(
     State(s): State<RestState>, Path(need_id): Path<String>, headers: axum::http::HeaderMap,
@@ -529,7 +558,7 @@ pub(crate) async fn app_checklist_set(
 
 /// The contract's writes, as OpenAPI names them: path, operation id, what it does, and the
 /// schema of its body (empty: no body).
-pub(crate) const APP_WRITES: [(&str, &str, &str, &str); 18] = [
+pub(crate) const APP_WRITES: [(&str, &str, &str, &str); 20] = [
     ("/app/v1/jobs/{job_id}/{act}", "JobAnswer", "Say where a job stands: ack, update, done, stuck, handoff or take.", ""),
     ("/app/v1/events", "PlanEvent", "Plan an event. A lead of its committee.", "PlanEventBody"),
     ("/app/v1/checklist", "SetChecklist", "Set the chapter's own event checklist, whole. A chapter lead; the chapter's rules \
@@ -545,6 +574,10 @@ pub(crate) const APP_WRITES: [(&str, &str, &str, &str); 18] = [
     ("/app/v1/committees/{id}/plan", "SetGoal", "Set a committee's goal for a quarter. Its leads, or a chapter lead.", "GoalBody"),
     ("/app/v1/committees/{id}/milestones", "AddMilestone", "Add a milestone: a job with an owner, a backup and a date.", "MilestoneBody"),
     ("/app/v1/committees/{id}/needs", "PostNeed", "Ask for something.", "NeedBody"),
+    ("/app/v1/committees/{id}/messages", "MessageCommittee", "Write to a committee: its Contact button. Any chapter person. \
+        It becomes a job for the committee with an owner and a backup, like an email to the chapter; the sender is its \
+        requester, and the words are its body, never its title.", "MessageBody"),
+    ("/app/v1/leads/messages", "MessageLeads", "Write to the chapter leads, a committee of two. As MessageCommittee.", "MessageBody"),
     ("/app/v1/needs/{need_id}/offer", "OfferOnNeed", "Say \"I can help\". It assigns nothing.", ""),
     ("/app/v1/needs/{need_id}/close", "CloseNeed", "Close a need as filled or withdrawn.", "NeedCloseBody"),
     ("/app/v1/proposals/{proposal_id}/{what}", "ProposalAct", "Confirm or discard something that is waiting for a second person.", ""),
@@ -570,6 +603,7 @@ pub(crate) fn write_schemas() -> serde_json::Value {
             "can_step_up": { "type": "boolean", "description": "With waiting: the person could do it alone on stronger evidence." },
             "error": { "type": "string", "description": "Why, in plain words. With refused." },
             "job_id": s(), "event_id": s(), "need_id": s(), "period": s(),
+            "request_id": { "type": "string", "description": "With MessageCommittee and MessageLeads: the request the job carries." },
             "steps": { "type": "integer", "description": "With SetChecklist: how many steps it has." },
             "starts_at": { "type": "string", "format": "date-time", "description": "With MoveEvent: when the event now starts." },
             "list_has_old_date": { "type": "boolean", "description": "With MoveEvent: the chapter's list was told the old date. \
@@ -621,6 +655,10 @@ pub(crate) fn write_schemas() -> serde_json::Value {
         } },
         "NeedBody": { "type": "object", "required": ["text"], "properties": {
             "text": { "type": "string", "maxLength": 200 }, "public": { "type": "boolean" },
+        } },
+        "MessageBody": { "type": "object", "required": ["text"], "additionalProperties": false, "properties": {
+            "text": { "type": "string", "minLength": 1, "maxLength": MAX_MESSAGE_CHARS,
+                "description": "What to say. Blank, or longer than this, is refused (400)." },
         } },
         "NeedCloseBody": { "type": "object", "required": ["outcome"], "properties": {
             "outcome": { "type": "string", "enum": ["filled", "withdrawn"] },

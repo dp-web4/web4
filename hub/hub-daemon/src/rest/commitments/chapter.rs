@@ -48,6 +48,8 @@ mod reports;
 pub(crate) use reports::*;
 mod filtered;
 pub(crate) use filtered::*;
+mod messages;
+pub(crate) use messages::*;
 
 const HOME_LABEL: &[u8] = b"web4-hub chapter home v1\n";
 /// A chapter link minted after its person signed out everywhere: it also names their epoch.
@@ -1331,6 +1333,20 @@ pub(crate) fn chapter_nudge_message(
     use commitments::{EscalationStep, NudgeAbout};
     let owner = first_name(&name(&c.owner));
     let backup = first_name(&name(&c.backup));
+    if let Some(r) = state.chapter.request_of_commitment(&c.commitment_id).filter(|r| r.from.is_some()) {
+        let team = if r.to_leads { "the chapter leads".to_string() } else { committee_name(state, &r.committee_id) };
+        let subject = c.title.clone();
+        return Some(match t.about {
+            NudgeAbout::NamedOwner | NudgeAbout::HandedOwner => (subject.clone(),
+                format!("A chapter member wrote to {team}, and it's yours to answer. {backup} is your backup.")),
+            NudgeAbout::NamedBackup | NudgeAbout::HandedBackup => (format!("You're backup on: {subject}"),
+                format!("{owner} is answering a member's message to {team}. If it goes unanswered, it comes to you. \
+                    Nothing to do now.")),
+            NudgeAbout::HandedAway => (format!("Off your list: {subject}"), format!("{owner} has it now.")),
+            NudgeAbout::Escalated => (format!("Still unanswered: {subject}"),
+                format!("A member's message to {team} hasn't been answered yet, so it's with you now.")),
+        });
+    }
     if let Some(r) = state.chapter.request_of_commitment(&c.commitment_id) {
         let subject = c.title.trim_start_matches("Email: ").to_string();
         let team = committee_name(state, &r.committee_id);
@@ -1396,6 +1412,19 @@ pub(crate) fn request_head(s: &RestState, state: &HubState, c: &Commitment, owne
     } else {
         format!("{} has it. You're named on it too.", first_name(owner))
     };
+    // A chapter person's message (R8): no address to show or reply to. The button is how people
+    // reach each other, so the answer goes back through the chapter, not to a personal address.
+    if r.from.is_some() {
+        let to = if r.to_leads { "the chapter leads".to_string() } else { committee_name(state, &r.committee_id) };
+        let mut html = format!("<p class=\"kicker\">A message from a chapter member · to {}</p>", esc(&to));
+        match intake.requests.get(&r.request_id) {
+            Some(m) => html.push_str(&format!("<h1>{}</h1><p><b>{}</b><br><span class=\"muted\">{}</span></p><pre>{}</pre>",
+                esc(&m.subject), esc(&m.from_name), esc(&local_time(m.received_at)), esc(&m.excerpt))),
+            None => html.push_str(&format!("<h1>{}</h1><p class=\"muted\">The message has been erased.</p>", esc(&c.title))),
+        }
+        html.push_str(&format!("<p>{}</p>", esc(&who)));
+        return html;
+    }
     let mut html = format!("<p class=\"kicker\">An email to the chapter · {}</p>", esc(&committee_name(state, &r.committee_id)));
     match intake.requests.get(&r.request_id) {
         Some(m) => {

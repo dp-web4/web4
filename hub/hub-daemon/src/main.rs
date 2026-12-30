@@ -3559,12 +3559,16 @@ mod tests {
             // The client contract's writes (PRD_CHAPTER_LEADS_ASKS §4.6): JSON bodies, driven
             // end-to-end by the tests in rest/commitments/chapter/app_writes.rs.
             "/app/v1/checklist",
+            "/app/v1/committees/:id/messages",
             "/app/v1/committees/:id/milestones",
             "/app/v1/committees/:id/needs",
             "/app/v1/committees/:id/plan",
             "/app/v1/events",
             "/app/v1/events/:event_id/move",
             "/app/v1/join",
+            // The Contact buttons (PRD_JOINED_SITE_ROLE_SCOPED_VISIBILITY R8), with the one above:
+            // driven end-to-end by the tests in rest/commitments/chapter/messages.rs.
+            "/app/v1/leads/messages",
             "/app/v1/needs/:need_id/close",
             "/g/:token",
             "/h/:token/agent/ask",

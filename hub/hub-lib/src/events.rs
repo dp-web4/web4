@@ -1302,6 +1302,24 @@ pub enum HubEvent {
         received_at: DateTime<Utc>,
     },
 
+    /// The chapter layer: a chapter person used a committee's Contact button (R8 of
+    /// `hub/docs/PRD_JOINED_SITE_ROLE_SCOPED_VISIBILITY.md`). Like an email to the chapter, it is a
+    /// request carried by `commitment_id` for `committee_id`, and it can be passed on the same
+    /// way. `by` is who sent it (the requester). `to_leads`: it was addressed to the chapter leads,
+    /// and `committee_id` is the committee that answers the chapter's email, which they lead. The
+    /// message itself stays in the operator's intake file (C3), as an email's does.
+    CommitteeMessaged {
+        request_id: String,
+        commitment_id: String,
+        committee_id: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        to_leads: bool,
+        by: String,
+        via: crate::commitments::AckVia,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link_digest: Option<String>,
+    },
+
     /// The chapter layer: a request was passed to another committee. The commitment that carried
     /// it is withdrawn in the same act, and `to_commitment_id` carries it from here.
     RequestPassed {
@@ -1899,6 +1917,7 @@ impl HubEvent {
         "chapter_checklist_set",
         "request_received",
         "request_passed",
+        "committee_messaged",
         "committee_plan_set",
         "committee_need_posted",
         "committee_need_offered",
@@ -2043,6 +2062,7 @@ impl HubEvent {
             Self::ChapterChecklistSet { .. } => "chapter_checklist_set",
             Self::RequestReceived { .. } => "request_received",
             Self::RequestPassed { .. } => "request_passed",
+            Self::CommitteeMessaged { .. } => "committee_messaged",
             Self::CommitteePlanSet { .. } => "committee_plan_set",
             Self::CommitteeNeedPosted { .. } => "committee_need_posted",
             Self::CommitteeNeedOffered { .. } => "committee_need_offered",
