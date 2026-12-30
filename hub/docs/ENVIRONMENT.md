@@ -112,6 +112,7 @@ Read from the source at `ad90a3e5`. These are not counted in the totals in the i
 | `HUB_CLIENT_IP_HEADER` | unset (last `x-forwarded-for` hop) | Behind a local proxy or tunnel, the header that carries the visitor's address (for example `cf-connecting-ip`). Used only when the peer is loopback, for per-source limits. |
 | `HUB_CHAPTER_JOINS_PER_SOURCE_PER_HOUR` | 5 | Chapter join form: joins accepted from one source address in an hour. |
 | `HUB_CHAPTER_JOINS_PER_DAY` | 50 | Chapter join form: joins accepted in a day, from everyone. |
+| (file) `<hub dir>/carrier.wake` | written by the hub | Not a variable. The hub touches it when a sign-in mail is queued. Set `wake_file` in `nudge.json` to it, and the carrier sends at once instead of at its next pass. Operator wiring: `examples/chapter/README.md`, "Sending sign-in mail at once". |
 | `HUB_CHAPTER_UTC_OFFSET` | UTC | The chapter's local time, as an offset such as `-08:00`. Unset is UTC. |
 | `HUB_CHAPTER_REQUEST_HOURS` | 24 | How long an inbound request waits with its owner, then its backup, before moving on (1 to 720). Lower it to rehearse within an hour. |
 | `WEB4_MEMBOX_URL` | `http://127.0.0.1:8771` | Where the member-discovery sidecar listens. |

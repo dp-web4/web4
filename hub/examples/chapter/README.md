@@ -63,6 +63,34 @@ Co-leads who don't have an assistant of their own, or don't want to paste a link
 
 On a hub run with `HUB_OPERATOR_AUTH=token` (any public hub), add `"operator_token_file": "<hub dir>/operator.token"`. Without it, every operator-plane call answers 403. The pass then fails and exits 1, and its warning names this field.
 
+### Sending sign-in mail at once
+
+A member who presses **Connect** on a joined site waits for a sign-in mail. Left to the timer, it leaves at the next pass, up to five minutes later. The hub touches `<hub dir>/carrier.wake` whenever it queues a sign-in mail. Point the carrier at it:
+
+```json
+  "wake_file": "<hub dir>/carrier.wake"
+```
+
+- **`hub-nudge --every 300`:** that's all. A touch starts a pass within a second.
+- **A systemd timer running one-shot passes:** add a path unit beside the timer, so a touch starts the same service. The timer stays as the backstop. A touch that lands while a pass is running makes that run do one more pass (at most three), so nothing waits for the next tick.
+
+  ```ini
+  # chapter-hub-nudge.path
+  [Unit]
+  Description=Send chapter sign-in mail as soon as the hub queues it
+
+  [Path]
+  PathModified=<hub dir>/carrier.wake
+  Unit=chapter-hub-nudge.service
+
+  [Install]
+  WantedBy=default.target
+  ```
+
+  Then `systemctl --user daemon-reload && systemctl --user enable --now chapter-hub-nudge.path`. Use the same names and scope (`--user` or system) as your existing timer and service. Neither the hub nor the carrier needs a restart for the path unit. The carrier reads `wake_file` at start, so a one-shot service picks it up on its next run.
+
+Without `wake_file`, nothing changes: mail leaves at the next pass.
+
 ## `page-agent.json`
 
 ```json

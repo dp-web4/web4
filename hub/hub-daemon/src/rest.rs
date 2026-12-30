@@ -2693,6 +2693,7 @@ pub fn router(state: RestState) -> Router {
         .route("/oauth/authorize", get(commitments::oauth_authorize))
         .route("/oauth/authorize/:id/mail", post(commitments::oauth_mail))
         .route("/oauth/authorize/:id/link", post(commitments::oauth_link))
+        .route("/oauth/authorize/:id/code", post(commitments::oauth_code))
         .route("/oauth/continue/:token", get(commitments::oauth_continue))
         .route("/oauth/consent/:token/allow", post(commitments::oauth_allow))
         .route("/oauth/token", post(commitments::oauth_token))

@@ -70,7 +70,33 @@ struct Config {
     /// it a token-mode hub answers 403, and the pass fails (exit 1) and names this field.
     #[serde(default)]
     operator_token_file: Option<PathBuf>,
+    /// The hub's `carrier.wake` (`<hub dir>/carrier.wake`), which the hub touches when a mail
+    /// can't wait, such as a sign-in link. With `--every`, a touch starts a pass at once instead
+    /// of at the end of the wait. A one-shot run (a timer, or a systemd path unit watching this
+    /// file) runs again when the file was touched during its pass, so nothing waits for the next.
+    #[serde(default)]
+    wake_file: Option<PathBuf>,
 }
+
+/// Whether the wake file was touched after `since`. No file, or none configured, is no.
+fn woken_since(file: Option<&Path>, since: std::time::SystemTime) -> bool {
+    file.and_then(|f| std::fs::metadata(f).ok()).and_then(|m| m.modified().ok()).is_some_and(|t| t > since)
+}
+
+/// Sleep `secs`, or less if the wake file is touched after `since`.
+async fn wait_or_wake(secs: u64, file: Option<&Path>, since: std::time::SystemTime) {
+    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(secs);
+    while tokio::time::Instant::now() < until {
+        if woken_since(file, since) {
+            return;
+        }
+        let step = until.saturating_duration_since(tokio::time::Instant::now()).min(std::time::Duration::from_secs(1));
+        tokio::time::sleep(step).await;
+    }
+}
+
+/// Passes one one-shot run may add for touches made while it ran.
+const MAX_WAKE_RERUNS: u32 = 3;
 
 /// Read the operator token file, if one is configured. A configured file that is missing or
 /// empty is an error at start, not a 403 on every pass.
@@ -657,7 +683,9 @@ async fn main() -> Result<()> {
     };
     let mail = CurlMailer { cfg: cfg.clone() };
     let alert_after = chrono::Duration::hours(i64::from(cfg.locked_alert_hours));
+    let mut reruns = 0;
     loop {
+        let started = std::time::SystemTime::now();
         let mut state = CarrierState::load(&cfg.state_file)?;
         let (mut passes_failed, mut sent, mut failed) = (0, 0, 0);
         match pass(&hub, &mail, &cfg.operator_address, alert_after, &mut state, Utc::now(), args.dry_run).await {
@@ -681,7 +709,10 @@ async fn main() -> Result<()> {
             state.save(&cfg.state_file)?;
         }
         match args.every {
-            Some(secs) => tokio::time::sleep(std::time::Duration::from_secs(secs)).await,
+            Some(secs) => wait_or_wake(secs, cfg.wake_file.as_deref(), started).await,
+            // Touched while this pass ran: the mail it announced may have missed the pass.
+            None if !args.dry_run && reruns < MAX_WAKE_RERUNS && woken_since(cfg.wake_file.as_deref(), started)
+                && one_shot_failure(passes_failed, sent, failed).is_none() => reruns += 1,
             // A one-shot run under a timer: a failed pass is a failed unit, not SUCCESS with
             // `sent: 0` in the journal. So is a run where every send failed.
             None => match one_shot_failure(passes_failed, sent, failed) {
@@ -946,6 +977,7 @@ mod tests {
             locked_alert_hours: 6,
             state_file: dir.path().join("state.json"),
             operator_token_file: None,
+            wake_file: None,
         };
         CurlMailer { cfg }.send("sam@example.org", "Venue AV: you're the backup", "Alex owns Venue AV.")
             .await.unwrap();
@@ -1212,4 +1244,21 @@ mod tests {
         assert_eq!((r.sent, r.failed), (0, 1), "counted as a failed send, and reported as one");
     }
 
+
+    #[tokio::test]
+    async fn a_touched_wake_file_cuts_the_wait_short_and_an_untouched_one_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let wake = dir.path().join("carrier.wake");
+        let before = std::time::SystemTime::now() - std::time::Duration::from_secs(5);
+        assert!(!woken_since(Some(&wake), before), "no file is no wake");
+        assert!(!woken_since(None, before), "none configured is no wake");
+        std::fs::write(&wake, "now").unwrap();
+        assert!(woken_since(Some(&wake), before));
+        let after = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        assert!(!woken_since(Some(&wake), after), "a touch before the pass started is old news");
+        // Touched since: the wait returns at once instead of sleeping an hour.
+        let t = std::time::Instant::now();
+        wait_or_wake(3600, Some(&wake), before).await;
+        assert!(t.elapsed() < std::time::Duration::from_secs(2));
+    }
 }
