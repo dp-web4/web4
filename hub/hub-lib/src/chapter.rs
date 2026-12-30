@@ -2291,7 +2291,7 @@ mod tests {
         assert!(refused(vec![seen_by(&["partnership", "partnership"])]).contains("named twice"));
         // A well-formed id that names no role this chapter has is accepted, on purpose: no role
         // registry exists yet, so a misspelling can't be told from a role not yet seated (R5:
-        // S3 refuses it at plan time). This pins that it's stored as written, not dropped.
+        // S3 refuses it at plan time). This pins that it's accepted, not refused.
         assert!(c.roles.is_empty());
         let unseated = checklist_set(vec![seen_by(&["partnershp"])]);
         assert!(check(&c, &unseated).is_ok(), "an unknown role id is S3's refusal, not this slice's");
