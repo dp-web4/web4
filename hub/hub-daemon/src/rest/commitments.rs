@@ -631,7 +631,11 @@ pub(crate) fn due_nudges(
             let request = state.chapter.request_of_commitment(&c.commitment_id).is_some();
             // On a joined site the job is answered there, and no hub credential is minted. An email
             // to the chapter is read and passed on only on the hub's job page, so it keeps that link.
-            let site = links.and_then(|m| m.site).filter(|_| !request);
+            // So does anyone the chapter does not know (a holder off every committee, a backup never
+            // on one): the hub cannot see whether they are a site member, so the site may not let
+            // them answer.
+            let site = links.and_then(|m| m.site)
+                .filter(|_| !request && state.chapter.knows(&t.party.party_id));
             let link = links.filter(|_| site.is_none()).map(|m| format!("{}/c/{}", m.base, mint_link_at(m.key,
                 &c.commitment_id, &t.party.party_id, party_epoch(state, &t.party.party_id),
                 now + chrono::Duration::days(LINK_TTL_DAYS))));
@@ -2117,10 +2121,12 @@ mod tests {
         assert!(nudges(&s).await.iter().all(|r| r["link"].is_null()), "no base, no link");
     }
 
-    /// PRD_JOINED_SITE_ROLE_SCOPED_VISIBILITY R1: with HUB_MEMBER_SITE_URL, a job nudge sends the
-    /// member to the joined site and mints no hub credential. Unset is today's mail exactly.
+    /// PRD_JOINED_SITE_ROLE_SCOPED_VISIBILITY R1: with HUB_MEMBER_SITE_URL, a job nudge to someone
+    /// the chapter does not know (here: no committees at all) keeps the hub's job link. The hub
+    /// cannot see whether they are a site member, so it cannot send them to the site to answer.
+    /// The chapter-member case is in chapter.rs. Unset is today's mail exactly.
     #[tokio::test]
-    async fn on_a_joined_site_a_nudge_links_to_the_site_not_the_hub() {
+    async fn on_a_joined_site_a_nudge_to_someone_outside_the_chapter_keeps_the_hub_link() {
         let (_tmp, s, alex, sam, _lee, role) = chapter().await;
         open(&s, member(alex), member(sam), role).await.unwrap();
         address(&s, alex, "alex@example.org").await;
@@ -2131,13 +2137,26 @@ mod tests {
         let joined = LinkMinter { base: "https://hub.example.org", key: &key, site: Some(site) };
         let rows = due_nudges(&state, &book, Utc::now(), Some(&joined));
         let a = row(&rows, alex);
-        assert!(a["link"].is_null(), "no hub credential is minted: {a}");
+        let link = a["link"].as_str().expect("a hub job link");
         let body = a["body"].as_str().unwrap();
-        assert!(body.ends_with(site) && !body.contains("hub.example.org"), "{body}");
+        assert!(link.starts_with("https://hub.example.org/c/") && body.ends_with(link) && !body.contains(site), "{body}");
         let today = LinkMinter { base: "https://hub.example.org", key: &key, site: None };
         let before = due_nudges(&state, &book, Utc::now(), Some(&today));
         assert!(row(&before, alex)["body"].as_str().unwrap().contains("https://hub.example.org/c/"));
         assert_eq!(rows.len(), before.len(), "the site changes links, not who is nudged");
+
+        // Once Alex is on a committee the chapter knows him: the nudge sends him to the site to
+        // answer and mints no hub credential. Sam, still outside, keeps the hub's link.
+        witness_for_test(&s, HubEvent::CommitteeSet { committee_id: Uuid::new_v4().to_string(), name: "Venue".into(),
+            purpose: String::new(), leads: vec![member(alex)], members: vec![], inbox: false, retired: false,
+            set_by: s.sovereign_lct_id }).await;
+        let state = { let l = s.ledger.lock().await; s.projected(&l) };
+        let rows = due_nudges(&state, &book, Utc::now(), Some(&joined));
+        let a = row(&rows, alex);
+        assert!(a["link"].is_null(), "no hub credential is minted: {a}");
+        let body = a["body"].as_str().unwrap();
+        assert!(body.ends_with(site) && !body.contains("hub.example.org"), "{body}");
+        assert!(row(&rows, sam)["link"].as_str().unwrap().starts_with("https://hub.example.org/c/"));
     }
 
     /// Legion, #957 finding 2: Sam acknowledges as backup through his link, then the operator hands
