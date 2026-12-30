@@ -88,6 +88,14 @@ async fn the_first_flagged_committee_sets_the_roles_up_and_the_operator_changes_
     let told: Vec<String> = due_notices(&s, &state_of(&s), &book, &file, None, None, Utc::now()).iter()
         .filter(|n| n["notice_id"].as_str().unwrap().starts_with("seated:")).map(|n| n["party_id"].as_str().unwrap().to_string()).collect();
     assert_eq!(told, [b.party_id.clone()]);
+    // On a joined site, a lead's seat still points at the hub's chapter page: the site has no
+    // page to hand it back from yet.
+    let key = { let _l = COMMITMENT_LOCK.lock().await; link_key_or_create(&s.paths.root).unwrap() };
+    let seated = due_notices_to(&s, &state_of(&s), &book, &file, Some("https://hub.example.org"), Some(&key),
+        Some("https://site.example.org/my-tasks"), Utc::now()).into_iter()
+        .find(|n| n["notice_id"].as_str().unwrap().starts_with("seated:")).expect("seated");
+    let body = seated["body"].as_str().unwrap();
+    assert!(body.contains("https://hub.example.org/h/") && !body.contains("site.example.org"), "{body}");
 
     // Refused whole: no lead left standing, and a second inbox under other leads.
     { let _l = COMMITMENT_LOCK.lock().await; offer_role(&s, seat(&a), &b.party_id, AckVia::Link, digest()).await.expect("sole lead");

@@ -628,16 +628,28 @@ pub(crate) fn due_nudges(
             };
             let (subject, mut body) = chapter_nudge_message(state, c, &t, &name)
                 .unwrap_or_else(|| c.nudge_message(&t, &name));
-            let link = links.map(|m| format!("{}/c/{}", m.base, mint_link_at(m.key, &c.commitment_id, &t.party.party_id,
-                party_epoch(state, &t.party.party_id), now + chrono::Duration::days(LINK_TTL_DAYS))));
+            let request = state.chapter.request_of_commitment(&c.commitment_id).is_some();
+            // On a joined site the job is answered there, and no hub credential is minted. An email
+            // to the chapter is read and passed on only on the hub's job page, so it keeps that link.
+            // So does anyone the chapter does not know (a holder off every committee, a backup never
+            // on one): the hub cannot see whether they are a site member, so the site may not let
+            // them answer.
+            let site = links.and_then(|m| m.site)
+                .filter(|_| !request && state.chapter.knows(&t.party.party_id));
+            let link = links.filter(|_| site.is_none()).map(|m| format!("{}/c/{}", m.base, mint_link_at(m.key,
+                &c.commitment_id, &t.party.party_id, party_epoch(state, &t.party.party_id),
+                now + chrono::Duration::days(LINK_TTL_DAYS))));
+            if let Some(site) = site {
+                body.push_str(&format!("\n\nSay where it stands (done, stuck, or hand it on): {site}"));
+            }
             if let Some(link) = &link {
-                if state.chapter.request_of_commitment(&c.commitment_id).is_some() {
+                if request {
                     body.push_str(&format!("\n\nRead it and answer: {link}"));
                 } else {
                     body.push_str(&format!("\n\nSay where it stands (done, stuck, or hand it on): {link}"));
                 }
             }
-            if let Some(m) = links.filter(|_| state.chapter.knows(&t.party.party_id)) {
+            if let Some(m) = links.filter(|_| site.is_none() && state.chapter.knows(&t.party.party_id)) {
                 body.push_str(&format!("\nYour chapter page: {}", home_url(state, m.base, m.key, &t.party.party_id, now)));
             }
             rows.push(serde_json::json!({
@@ -680,7 +692,8 @@ async fn list_nudges(s: &RestState, base: Option<String>) -> Result<serde_json::
         }
         _ => None,
     };
-    let minter = base.as_deref().zip(key.as_ref()).map(|(base, key)| LinkMinter { base, key });
+    let site = member_site_url();
+    let minter = base.as_deref().zip(key.as_ref()).map(|(base, key)| LinkMinter { base, key, site: site.as_deref() });
     let rows = due_nudges(&state, &book, Utc::now(), minter.as_ref());
     // Without a public base URL a nudge still goes out, with no link in it; say so where the
     // operator looks.
@@ -952,10 +965,23 @@ pub(crate) fn link_base() -> Option<String> {
         .filter(|b| !b.is_empty())
 }
 
+/// Where member mail points when the chapter is joined to a site: `HUB_MEMBER_SITE_URL`, the
+/// site page where members see and answer their jobs (its My tasks page). Unset, member mail
+/// links to the hub's own pages, as before. Set, a job nudge and a chapter notice link there
+/// instead, except where the site has no page for the answer yet (an email to the chapter, a
+/// role offer, a lead's seat, leaving): those keep the hub's link. PRD_JOINED_SITE_ROLE_SCOPED_VISIBILITY R1.
+pub(crate) fn member_site_url() -> Option<String> {
+    std::env::var("HUB_MEMBER_SITE_URL").ok()
+        .map(|b| b.trim().to_string())
+        .filter(|b| !b.is_empty())
+}
+
 /// What a nudge listing needs to put a link in each row.
 pub(crate) struct LinkMinter<'a> {
     pub base: &'a str,
     pub key: &'a [u8; 32],
+    /// The joined site's page for members ([`member_site_url`]), if set.
+    pub site: Option<&'a str>,
 }
 
 /// Who a link's party is on the commitment now. A handoff can take someone off it.
@@ -2080,7 +2106,7 @@ mod tests {
         let id = open(&s, member(alex), member(sam), role).await.unwrap();
         address(&s, alex, "alex@example.org").await;
         let key = { let _serial = COMMITMENT_LOCK.lock().await; link_key_or_create(&s.paths.root).unwrap() };
-        let minter = LinkMinter { base: "https://hub.example.org", key: &key };
+        let minter = LinkMinter { base: "https://hub.example.org", key: &key, site: None };
         let state = { let l = s.ledger.lock().await; s.projected(&l) };
         let rows = due_nudges(&state, &load_book(&s).unwrap(), Utc::now(), Some(&minter));
         let a = row(&rows, alex);
@@ -2093,6 +2119,44 @@ mod tests {
         let sam_link = row(&rows, sam)["link"].as_str().unwrap().rsplit('/').next().unwrap().to_string();
         assert_eq!(read_link(&key, &sam_link, Utc::now()).unwrap().party_id, sam.to_string());
         assert!(nudges(&s).await.iter().all(|r| r["link"].is_null()), "no base, no link");
+    }
+
+    /// PRD_JOINED_SITE_ROLE_SCOPED_VISIBILITY R1: with HUB_MEMBER_SITE_URL, a job nudge to someone
+    /// the chapter does not know (here: no committees at all) keeps the hub's job link. The hub
+    /// cannot see whether they are a site member, so it cannot send them to the site to answer.
+    /// The chapter-member case is in chapter.rs. Unset is today's mail exactly.
+    #[tokio::test]
+    async fn on_a_joined_site_a_nudge_to_someone_outside_the_chapter_keeps_the_hub_link() {
+        let (_tmp, s, alex, sam, _lee, role) = chapter().await;
+        open(&s, member(alex), member(sam), role).await.unwrap();
+        address(&s, alex, "alex@example.org").await;
+        let key = { let _serial = COMMITMENT_LOCK.lock().await; link_key_or_create(&s.paths.root).unwrap() };
+        let state = { let l = s.ledger.lock().await; s.projected(&l) };
+        let book = load_book(&s).unwrap();
+        let site = "https://site.example.org/my-tasks";
+        let joined = LinkMinter { base: "https://hub.example.org", key: &key, site: Some(site) };
+        let rows = due_nudges(&state, &book, Utc::now(), Some(&joined));
+        let a = row(&rows, alex);
+        let link = a["link"].as_str().expect("a hub job link");
+        let body = a["body"].as_str().unwrap();
+        assert!(link.starts_with("https://hub.example.org/c/") && body.ends_with(link) && !body.contains(site), "{body}");
+        let today = LinkMinter { base: "https://hub.example.org", key: &key, site: None };
+        let before = due_nudges(&state, &book, Utc::now(), Some(&today));
+        assert!(row(&before, alex)["body"].as_str().unwrap().contains("https://hub.example.org/c/"));
+        assert_eq!(rows.len(), before.len(), "the site changes links, not who is nudged");
+
+        // Once Alex is on a committee the chapter knows him: the nudge sends him to the site to
+        // answer and mints no hub credential. Sam, still outside, keeps the hub's link.
+        witness_for_test(&s, HubEvent::CommitteeSet { committee_id: Uuid::new_v4().to_string(), name: "Venue".into(),
+            purpose: String::new(), leads: vec![member(alex)], members: vec![], inbox: false, retired: false,
+            set_by: s.sovereign_lct_id }).await;
+        let state = { let l = s.ledger.lock().await; s.projected(&l) };
+        let rows = due_nudges(&state, &book, Utc::now(), Some(&joined));
+        let a = row(&rows, alex);
+        assert!(a["link"].is_null(), "no hub credential is minted: {a}");
+        let body = a["body"].as_str().unwrap();
+        assert!(body.ends_with(site) && !body.contains("hub.example.org"), "{body}");
+        assert!(row(&rows, sam)["link"].as_str().unwrap().starts_with("https://hub.example.org/c/"));
     }
 
     /// Legion, #957 finding 2: Sam acknowledges as backup through his link, then the operator hands

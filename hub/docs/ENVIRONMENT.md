@@ -41,6 +41,7 @@ visible here rather than only at its call site.
 | `HUB_UNLOCK_VERIFIER` | — | **Retired.** The external verifier subprocess is no longer run. Set alone, it leaves tier-2 off and logs a warning at start. |
 | `HUB_PROFILE` | see `hub/README.md` | Deployment profile. |
 | `HUB_PUBLIC_BASE_URL` | see `hub/README.md` | Public base URL, when the hub is reached through a proxy or a name it cannot derive. |
+| `HUB_MEMBER_SITE_URL` | unset | A chapter joined to a site: the site page where members see and answer their jobs (its My tasks page). Set, job nudges and chapter notices link there instead of to the hub's pages, and job nudges mint no hub link. Exceptions keep the hub's link because the site has no page for them yet: an email to the chapter, a job nudge to someone the chapter does not know (off every committee and holding no role, so the hub cannot tell whether the site will let them answer), a role offer, a lead's seat, the welcome's one-click leave link, and a broadcast's preferences footer. It takes effect only when `HUB_PUBLIC_BASE_URL` is set too. Unset, mail is exactly as before. See `PRD_JOINED_SITE_ROLE_SCOPED_VISIBILITY.md` R1. |
 | `HUB_RATIFIED_MANIFEST` | source states none | Ratified manifest to enforce. |
 
 ## Rate limiting and request size
