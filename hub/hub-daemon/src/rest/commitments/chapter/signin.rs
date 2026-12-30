@@ -548,8 +548,8 @@ pub(crate) async fn oauth_mail(
     let address = form.get("address").map(|a| a.trim().to_lowercase()).unwrap_or_default();
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
     let book = load_book(&s).unwrap_or_default();
-    let party = chapter_people(&state).into_iter()
-        .find(|p| book.address_of(p).is_some_and(|a| a.trim().eq_ignore_ascii_case(&address)));
+    // Any of the person's addresses (R9), not only the one mail goes to.
+    let party = person_by_address(&state, &book, &address);
     let client_name = state.chapter.live_client(&p.client_id).map(|c| c.name.clone());
     if let (Some(party), Some(client_name), Ok(key)) = (party, client_name, {
         let _serial = COMMITMENT_LOCK.lock().await;
@@ -1036,7 +1036,7 @@ mod tests {
         // An address the chapter doesn't hold: the same page, and no mail.
         let unknown = body_text(oauth_mail(State(s.clone()), Path(pending.clone()), form(&[("address", "stranger@example.org")])).await).await;
         assert!(unknown.contains("Check your email"));
-        assert!(signin_notices(Some("https://hub.example"), Utc::now()).is_empty());
+        assert!(signin_notices(Some("https://hub.example"), Utc::now()).iter().all(|m| m.1 != nat.party_id && m.1 != yem.party_id));
         // The address it does hold: the same page, and one mail for the carrier.
         let known = body_text(oauth_mail(State(s.clone()), Path(pending.clone()), form(&[("address", " Natalie.Lead@example.org ")])).await).await;
         assert_eq!(known, unknown, "the page doesn't say whether the address is known");

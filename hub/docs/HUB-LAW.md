@@ -252,7 +252,10 @@ chapter lead, or the person themselves), under `COMMITMENT_LOCK`:
   directly (`chapter/roles.rs`, through `governed_act`) and unlike the hand-back that
   `settle` writes when a notice comes due (below);
 - joining or leaving the chapter as a citizen, and changing one's preferences
-  (`ChapterCitizenJoined`, `ChapterCitizenLeft`, `ChapterPrefsChanged`).
+  (`ChapterCitizenJoined`, `ChapterCitizenLeft`, `ChapterPrefsChanged`);
+- a person's extra email addresses, added by themselves from a link mailed to the new
+  address or by a chapter lead from the roster, and removed the same ways
+  (`ChapterAddressChanged`; the address is off the record, only a keyed digest).
 
 *Acts the operator takes* (the sovereign, on the operator surfaces): setting a
 committee by operator (`CommitteeSet` with an operator `set_by`), registering,

@@ -1508,6 +1508,10 @@ fn event_summary(event: &HubEvent) -> String {
         HubEvent::ChapterPrefsChanged { party_id, .. } => format!(
             "⚙ <code>{}</code> changed how the chapter reaches them", html_escape(party_id),
         ),
+        HubEvent::ChapterAddressChanged { party_id, added, by, .. } => format!(
+            "✉ <code>{}</code> {} an email address <span class=\"muted\">(by {})</span>", html_escape(party_id),
+            if *added { "gained" } else { "lost" }, html_escape(by),
+        ),
         HubEvent::ClientRegistered { client_id, name, redirect_uris, origins, .. } => format!(
             "🔌 client “{}” <code>{}</code> registered: {} redirect address(es), {} origin(s)",
             html_escape(name), html_escape(client_id), redirect_uris.len(), origins.len(),

@@ -3569,6 +3569,9 @@ mod tests {
             // The Contact buttons (PRD_JOINED_SITE_ROLE_SCOPED_VISIBILITY R8), with the one above:
             // driven end-to-end by the tests in rest/commitments/chapter/messages.rs.
             "/app/v1/leads/messages",
+            // Several addresses per person (R9): driven end-to-end by rest/commitments/chapter/addresses.rs.
+            "/app/v1/me/addresses",
+            "/app/v1/me/addresses/remove",
             "/app/v1/needs/:need_id/close",
             "/g/:token",
             "/h/:token/agent/ask",
@@ -3590,6 +3593,7 @@ mod tests {
             "/h/:token/maintainers/add",
             "/h/:token/needs/:need_id/close",
             "/h/:token/people/add",
+            "/h/:token/people/address",
             "/h/:token/people/set",
             "/h/:token/plan",
             // Chapter roles: forms, driven end-to-end through offer_role / hand_back by

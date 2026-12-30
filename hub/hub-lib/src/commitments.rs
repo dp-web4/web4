@@ -994,6 +994,27 @@ pub struct ContactBook {
     /// Member LCT id → where to deliver (K3). Members have no address anywhere else.
     #[serde(default)]
     pub members: BTreeMap<String, MemberAddress>,
+    /// A person's other addresses, besides the one mail goes to (R9 of
+    /// `hub/docs/PRD_JOINED_SITE_ROLE_SCOPED_VISIBILITY.md`). Each one identifies its person
+    /// wherever the hub matches an address (sign-in, intake, adding people); mail still goes to
+    /// the primary. An address belongs to one person at most, across every list here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra: Vec<ExtraAddress>,
+}
+
+/// One more address for a person: added by a chapter lead, or by the person themselves after
+/// opening a link mailed to it. Off the ledger like every address (C3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtraAddress {
+    /// Who it belongs to, as the book named them when it was added. Read through the
+    /// projection's `canonical_id`: a contact who later joined keeps their addresses.
+    pub party: PartyRef,
+    pub address: String,
+    pub added_at: DateTime<Utc>,
+}
+
+fn same_address(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
 }
 
 impl ContactBook {
@@ -1003,6 +1024,36 @@ impl ContactBook {
             PartyKind::Contact => self.contacts.get(&p.party_id).map(|c| c.address.as_str()),
             PartyKind::Member => self.members.get(&p.party_id).map(|m| m.address.as_str()),
         }
+    }
+
+    /// Whose address this is: the party whose primary or extra address it is, as the book names
+    /// them (not yet canonical). Case and surrounding space don't count.
+    pub fn holder_of(&self, address: &str) -> Option<PartyRef> {
+        if let Some((id, _)) = self.contacts.iter().find(|(_, c)| same_address(&c.address, address)) {
+            return Some(PartyRef { party_id: id.clone(), kind: PartyKind::Contact });
+        }
+        if let Some((id, _)) = self.members.iter().find(|(_, m)| same_address(&m.address, address)) {
+            return Some(PartyRef { party_id: id.clone(), kind: PartyKind::Member });
+        }
+        self.extra.iter().find(|e| same_address(&e.address, address)).map(|e| e.party.clone())
+    }
+
+    /// The extra addresses held under any of `ids` (a person's canonical id and the ids that
+    /// resolve to it).
+    pub fn extras_of<'a>(&'a self, ids: &'a [&'a str]) -> impl Iterator<Item = &'a ExtraAddress> + 'a {
+        self.extra.iter().filter(move |e| ids.contains(&e.party.party_id.as_str()))
+    }
+
+    /// Forget an extra address. Whether there was one.
+    pub fn remove_extra(&mut self, address: &str) -> bool {
+        let before = self.extra.len();
+        self.extra.retain(|e| !same_address(&e.address, address));
+        self.extra.len() != before
+    }
+
+    /// Forget every extra address held under `party_id`: their details are being erased.
+    pub fn erase_extras(&mut self, party_id: &str) {
+        self.extra.retain(|e| e.party.party_id != party_id);
     }
 }
 

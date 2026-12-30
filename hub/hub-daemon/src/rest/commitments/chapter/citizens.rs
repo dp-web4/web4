@@ -407,7 +407,7 @@ pub(crate) async fn confirm_join(s: &RestState, id: &str, now: DateTime<Utc>) ->
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
     let mut book = load_book(s)?;
     // Someone the chapter already knows by this address keeps their one entry.
-    let known = book.contacts.iter().find(|(_, c)| c.address.trim().eq_ignore_ascii_case(&j.address)).map(|(id, _)| id.clone());
+    let known = book.holder_of(&j.address).map(|p| p.party_id);
     let party_id = match known {
         Some(id) => id,
         None => {
@@ -547,7 +547,10 @@ pub(crate) async fn citizen_leave(s: &RestState, me: &str) -> Result<(), ApiErro
     }
     let mut book = load_book(s)?;
     let contact_id = state.invites.contact_of(me).map(str::to_string).unwrap_or_else(|| me.to_string());
-    if book.contacts.remove(&contact_id).is_some() {
+    let had_extras = book.extra.iter().any(|e| e.party.party_id == contact_id || e.party.party_id == me);
+    book.erase_extras(&contact_id);
+    book.erase_extras(me);
+    if book.contacts.remove(&contact_id).is_some() || had_extras {
         book.save(&book_path(s)).map_err(ApiError::internal)?;
     }
     Ok(())

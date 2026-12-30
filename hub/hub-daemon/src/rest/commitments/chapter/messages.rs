@@ -93,6 +93,7 @@ pub(crate) async fn send_message(
         received_at: now,
         taken_at: Some(now),
         failed_check: false,
+        from_party: Some(by.clone()),
     });
     save_intake(&s.paths.root, &file)?;
     checked_witness(s, HubEvent::CommitmentOpened {

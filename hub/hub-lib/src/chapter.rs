@@ -1031,6 +1031,15 @@ pub fn check(chapter: &Chapter, event: &HubEvent) -> Result<(), Refusal> {
             }
             Ok(())
         }
+        HubEvent::ChapterAddressChanged { party_id, address_digest, by, .. } => {
+            if party_id.is_empty() || by.is_empty() {
+                return Err(Refusal::Invalid("an address change names whose it is and who made it".into()));
+            }
+            if !crate::intake_filter::is_keyed_digest(address_digest) {
+                return Err(Refusal::Invalid("that isn't a digest the hub writes".into()));
+            }
+            Ok(())
+        }
         HubEvent::ClientRegistered { client_id, name, redirect_uris, origins, .. } => {
             if client_id.is_empty() {
                 return Err(Refusal::Invalid("a client has an id".into()));

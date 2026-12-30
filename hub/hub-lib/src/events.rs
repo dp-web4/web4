@@ -1497,6 +1497,19 @@ pub enum HubEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         link_digest: Option<String>,
     },
+    /// A person gained or lost one of their extra email addresses (R9 of
+    /// `PRD_JOINED_SITE_ROLE_SCOPED_VISIBILITY.md`). `by` is the person themselves, after opening
+    /// a link mailed to the new address, or a chapter lead. The address is off the record (C3):
+    /// only a digest keyed with the hub's own key is here.
+    ChapterAddressChanged {
+        party_id: String,
+        added: bool,
+        address_digest: String,
+        by: String,
+        via: crate::commitments::AckVia,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link_digest: Option<String>,
+    },
     /// The operator registered a client: a front end that may sign people in through the hub
     /// and call its contract from a browser (`PRD_CHAPTER_LEADS_ASKS.md` §4.6, §4.7). Naming an
     /// origin widens who can drive the hub from a browser, so it is a recorded act.
@@ -1940,6 +1953,7 @@ impl HubEvent {
         "chapter_citizen_joined",
         "chapter_citizen_left",
         "chapter_prefs_changed",
+        "chapter_address_changed",
         "chapter_event_listed",
         "chapter_recap_published",
         "chapter_broadcast_sent",
@@ -2085,6 +2099,7 @@ impl HubEvent {
             Self::ChapterCitizenJoined { .. } => "chapter_citizen_joined",
             Self::ChapterCitizenLeft { .. } => "chapter_citizen_left",
             Self::ChapterPrefsChanged { .. } => "chapter_prefs_changed",
+            Self::ChapterAddressChanged { .. } => "chapter_address_changed",
             Self::ChapterEventListed { .. } => "chapter_event_listed",
             Self::ChapterRecapPublished { .. } => "chapter_recap_published",
             Self::ChapterBroadcastSent { .. } => "chapter_broadcast_sent",
