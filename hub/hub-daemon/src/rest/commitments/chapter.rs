@@ -1795,9 +1795,28 @@ pub(crate) fn due_notices(
     s: &RestState, state: &HubState, book: &ContactBook, file: &NoticeFile, base: Option<&str>, key: Option<&[u8; 32]>,
     now: DateTime<Utc>,
 ) -> Vec<serde_json::Value> {
+    due_notices_to(s, state, book, file, base, key, None, now)
+}
+
+/// Notices whose answer is given only on the hub's chapter page: the site has no page for a role
+/// offer or a lead's seat yet, so on a joined site these keep the hub's link.
+fn answered_on_hub_page(notice_id: &str) -> bool {
+    notice_id.starts_with("role_offer:") || notice_id.starts_with("seated:")
+}
+
+/// [`due_notices`], with the joined site's page for members ([`member_site_url`]). When `site` is
+/// set, a notice's "your chapter page" points there instead of the hub, except where
+/// [`answered_on_hub_page`]. The welcome's one-click leave link stays the hub's.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn due_notices_to(
+    s: &RestState, state: &HubState, book: &ContactBook, file: &NoticeFile, base: Option<&str>, key: Option<&[u8; 32]>,
+    site: Option<&str>, now: DateTime<Utc>,
+) -> Vec<serde_json::Value> {
     let mut out = Vec::new();
-    let home = |party: &str| match (base, key) {
-        (Some(b), Some(k)) => format!("\n\nYour chapter page: {}", home_url(state, b, k, party, now)),
+    let home = |id: &str, party: &str| match (site.filter(|_| !answered_on_hub_page(id)), base, key) {
+        // Links are on only with a public base, as for nudges: the site doesn't switch them on alone.
+        (Some(site), Some(_), Some(_)) => format!("\n\nYour chapter page: {site}"),
+        (None, Some(b), Some(k)) => format!("\n\nYour chapter page: {}", home_url(state, b, k, party, now)),
         _ => String::new(),
     };
     let mut push = |id: String, p: &PartyRef, subject: String, body: String| {
@@ -1805,8 +1824,9 @@ pub(crate) fn due_notices(
             return;
         }
         let Some(address) = book.address_of(p) else { return };
+        let home = home(&id, &p.party_id);
         out.push(serde_json::json!({ "notice_id": id, "party_id": p.party_id, "address": address,
-            "subject": subject, "body": format!("{body}{}", home(&p.party_id)) }));
+            "subject": subject, "body": format!("{body}{home}") }));
     };
     let chapter = &s.hub_name;
     for p in chapter_people(state) {
@@ -2000,7 +2020,8 @@ pub(crate) async fn admin_notices_due(
     } else {
         None
     };
-    let rows = due_notices(&s, &state, &book, &file, base.as_deref(), key.as_ref(), Utc::now());
+    let site = member_site_url();
+    let rows = due_notices_to(&s, &state, &book, &file, base.as_deref(), key.as_ref(), site.as_deref(), Utc::now());
     Ok(Json(serde_json::json!({ "notices": rows })))
 }
 
@@ -2757,7 +2778,7 @@ mod tests {
             Err(LinkError::Invalid));
 
         // The nudges and the chapter page mint in the current epoch.
-        let minter = LinkMinter { base: "https://hub.example.org", key: &key };
+        let minter = LinkMinter { base: "https://hub.example.org", key: &key, site: None };
         let rows = due_nudges(&state, &load_book(&s).unwrap(), Utc::now(), Some(&minter));
         let nat_links: Vec<LinkClaim> = rows.iter().filter_map(|r| r["link"].as_str())
             .filter_map(|l| read_link(&key, l.rsplit('/').next().unwrap(), Utc::now()).ok())
@@ -3134,6 +3155,29 @@ mod tests {
         assert!(ids.contains(&format!("planned:{event_id}:{}", al.party_id).as_str()));
         assert!(ids.contains(&format!("planned:{event_id}:{}", sam.party_id).as_str()));
         assert_eq!(ids.iter().filter(|i| i.starts_with("welcome:")).count(), 3);
+
+        // On a joined site (HUB_MEMBER_SITE_URL), the chapter page these notices link to is the
+        // site's. The welcome's one-click leave link stays the hub's: the site has no such page.
+        let key = { let _serial = COMMITMENT_LOCK.lock().await; link_key_or_create(&s.paths.root).unwrap() };
+        let site = "https://site.example.org/my-tasks";
+        let joined = due_notices_to(&s, &state, &book, &everyone, Some("https://hub.example.org"), Some(&key), Some(site),
+            Utc::now());
+        // Sign-in and join mails live in shared statics other tests touch, so compare this test's own.
+        let own = |rows: &[serde_json::Value]| rows.iter().filter_map(|n| n["notice_id"].as_str())
+            .filter(|i| i.starts_with("welcome:") || i.starts_with("planned:")).map(str::to_string).collect::<BTreeSet<_>>();
+        assert_eq!(own(&joined), own(&notices), "the site changes links, not who is told");
+        let body_of = |prefix: &str| joined.iter().find(|n| n["notice_id"].as_str().unwrap().starts_with(prefix))
+            .map(|n| n["body"].as_str().unwrap().to_string()).expect(prefix);
+        let planned_body = body_of("planned:");
+        assert!(planned_body.ends_with(&format!("Your chapter page: {site}")) && !planned_body.contains("/h/"), "{planned_body}");
+        let welcome = body_of("welcome:");
+        assert!(welcome.ends_with(&format!("Your chapter page: {site}")), "{welcome}");
+        let leave = welcome.split("One click takes you off: ").nth(1).expect("a leave link");
+        assert!(leave.starts_with("https://hub.example.org/h/") && leave.contains("/leave"), "{welcome}");
+        // Unset, nothing changes.
+        let today = due_notices_to(&s, &state, &book, &everyone, Some("https://hub.example.org"), Some(&key), None, Utc::now());
+        assert!(today.iter().filter(|n| own(std::slice::from_ref(n)).len() == 1)
+            .all(|n| n["body"].as_str().unwrap().contains("Your chapter page: https://hub.example.org/h/")));
 
         // Closing sends the recap to the committee.
         let _serial = COMMITMENT_LOCK.lock().await;
