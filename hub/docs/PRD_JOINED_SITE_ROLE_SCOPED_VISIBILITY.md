@@ -100,11 +100,18 @@ The first content that needs scoping is already here. The Portland chapter's par
 - The list shows only roles inside the granter's own scope. Nobody can tick a role above or beside their own. Each tick and untick is a recorded grant or revoke, with who gave it under which role (R2).
 - The role picker (R2) then offers each person exactly the roles they've been ticked for.
 
+**R8. The committee directory, with an internal contact button.** (dp, 2026-12-29)
+
+- **Every chapter role, member and up,** sees the list of the chapter's committees. The chapter leads count as a committee too: a committee of two.
+- **Each committee has a Contact button.** It sends a message inside the chapter to that committee's role, not to a personal address. The committee's members receive it as a job with an owner and a backup, like any chapter mail, so it doesn't go unanswered.
+- **Not visible outside the chapter's members.** A plain user sees neither the directory nor the buttons. Users get only the external contact path: the site's public contact or request form, which reaches the chapter through Intake.
+- The directory shows each committee's name and purpose, and who holds its lead seat where that's public to members. A person's contact details are never shown: the button is the way to reach them.
+
 ## 3. Amendment to the chapter product, for joined sites
 
 On a joined site, `PRD_CHAPTER_PRODUCT.md`'s "Anyone in the chapter … who does what" becomes **"who does what, as far as your role may see"**.
 
-The committee structure and who leads each committee stay visible to members, because that's how they find help. **Who owns each open job** is scoped by R3.
+The committee structure and who leads each committee stay visible to members, because that's how they find help (R8). **Who owns each open job** is scoped by R3.
 
 A hub that people reach directly, with no joined site, keeps today's open view until it adopts the ladder.
 
@@ -129,6 +136,7 @@ A hub that people reach directly, with no joined site, keeps today's open view u
 - **S4. Checklist `audience`.** Ship the schema field (R5) in a hub version, with the deploy-order note.
 - **S5. Load the chapter's SOP steps.** A chapter lead sets the checklist in §6. A second lead confirms, if the chapter's law asks for one.
 - **S7. Role assignment lists.** The R7 dropdown or checkbox list for chapter leads, then for committee leads over their sub-roles. It needs committees as roles on the site side (§4, point 3).
+- **S8. Committee directory and Contact.** The R8 list for member-and-up, the Contact button as an internal message that becomes a committee job, and the external form only for users. It depends on S2 (active role) for the member-and-up check, and on R1 (through the site).
 - **S6. Data homes.** Give the volunteer roster, partner recap and budget fields their role-scoped tables on the site, and link them from their jobs (R6).
 
 S1 can start now. S5 waits for S3 and S4. Without them, the new steps would be visible to the whole chapter, which is what this PRD exists to prevent.
@@ -144,7 +152,7 @@ The SOPs add six steps. With them the checklist has 40 steps, which is the limit
 | `photographer` | Book event photographer | 28 | partnership | partnership, chapter-leads | yes (flagship) |
 | `partner-kpis` | Agree partner KPIs | 14 | partnership | partnership, chapter-leads | yes (sponsored) |
 | `volunteer-signup` | Open volunteer sign-up | 21 | (event owner) | event-team, lead-support | yes |
-| `debrief` | Volunteer and lead debrief | -2 | (event owner) | event-team | no (see Q6) |
+| `debrief` | Volunteer and lead debrief | -2 | (event owner) | event-team | no, but skippable (Q6) |
 | `volunteer-log` | Log volunteer hours and status | -5 | (event owner) | lead-support, chapter-leads | yes |
 | `partner-recap` | Send partner activation recap | -5 | partnership | partnership, chapter-leads | yes (sponsored) |
 
@@ -160,6 +168,8 @@ SOP-PDX-PTR-001 asks for the recap within five business days. The checklist coun
 
 Hub tracks that each step was done, by whom and when.
 
+**Optional but encouraged** (dp, Q6): `debrief` opens on every event and has a **Skip** button next to It's done. A skip closes the job and is recorded as an act: who skipped, when, under which role. The checklist gains a per-step `skippable` flag for this (slice S4, with `audience`). A skipped step stops its nudges, and the event's record shows it as skipped, not done.
+
 **Later, as law rather than a step:** SOP-PDX-OPS-002's gate, "no event advances past the prospectus stage until the Event Lead and Lead Support are named". It becomes a rule in the chapter's law that refuses the stage change until both are named. It needs Lead Support as a sub-role on the site (S7).
 
 ## 7. Rulings (dp, 2026-12-29) and what's still open
@@ -167,7 +177,8 @@ Hub tracks that each step was done, by whom and when.
 - **Q1–Q3 (audiences, existence, core team): scoped by role, "that's our mrh in practice".** Each item's audience is its MRH. There are no rank-based defaults. Outside its audience an item does not exist, and core team sees only what its roles' MRH includes. Applied in R3 and §6.
 - **Q4 (role names): fractal.** "a committee is a role, within it are sub roles. chapter team members can fill whatever roles they're authorized for. it should be a dropdown or checkbox list for chapter leads (and fractally down)." Applied in R2 and R7, and in slice S7.
 - **Q5 (public front page): the chapter hub is only accessible through the chapter site.** Other hubs, such as the fleet's, are separate. Applied in R1.
-- **Still open, Q6:** should `debrief` be required on every event, small socials included, or optional?
+- **Q6 (debrief): optional but encouraged.** It opens on every event with a Skip button, and a skip is a recorded act. Applied in §6, with a `skippable` step flag in S4.
+- **Committee directory and contact (new):** all chapter roles see the committees, with a Contact button on each, the chapter leads included as a committee of two. Hidden from plain users, who get the external contact path only. Applied as R8 and slice S8.
 
 ## 8. Not in scope
 
