@@ -979,6 +979,13 @@ pub(crate) async fn app_checklist(State(s): State<RestState>, headers: axum::htt
     Ok(app_json(&serde_json::json!({ "steps": checklist_steps(&state), "custom": state.chapter.checklist.is_some() })))
 }
 
+/// `GET /app/v1/link-lifetimes`: how long each kind of link works, as the chapter's law sets it
+/// (PRD_JOINED_SITE_ROLE_SCOPED_VISIBILITY R10). Public: the law itself is (`/v1/hubs/:id/law`).
+pub(crate) async fn app_link_lifetimes(State(s): State<RestState>) -> axum::response::Response {
+    app_json(&serde_json::json!({ "kinds": link_rules(&s).await.rows(),
+        "changed_by": "an amendment of the chapter's law, recorded on its ledger" }))
+}
+
 /// `GET /app/v1/openapi.json`: the contract, for a generator or an agent to read.
 pub(crate) async fn app_openapi() -> axum::response::Response {
     use axum::response::IntoResponse;
@@ -987,7 +994,7 @@ pub(crate) async fn app_openapi() -> axum::response::Response {
 
 /// The routes of the contract, as OpenAPI names them. The router and the description are both
 /// checked against this list (see the tests), so a route can't ship undescribed.
-pub(crate) const APP_ROUTES: [(&str, &str, &str); 13] = [
+pub(crate) const APP_ROUTES: [(&str, &str, &str); 14] = [
     ("/app/v1/openapi.json", "Contract", "This description."),
     ("/app/v1/chapter", "Chapter", "The public chapter: front page content, events, committees."),
     ("/app/v1/me", "Me", "Who the hub takes the caller to be, their roles, and what needs them."),
@@ -1002,6 +1009,8 @@ pub(crate) const APP_ROUTES: [(&str, &str, &str); 13] = [
     ("/app/v1/checklist", "Checklist", "The chapter's event checklist: the one its leads set, or the built-in one. Chapter people only."),
     ("/app/v1/me/addresses", "MyAddresses", "The caller's own email addresses: the primary, where mail goes, and the extra ones \
         that also sign them in. Only ever the caller's."),
+    ("/app/v1/link-lifetimes", "LinkLifetimes", "How long each kind of link the hub mails or shows keeps working, as the chapter's \
+        law sets it: every kind, its current value, its default and its bounds. Public, as the law is."),
 ];
 
 fn openapi() -> serde_json::Value {
@@ -1027,6 +1036,7 @@ fn openapi() -> serde_json::Value {
         ("/app/v1/prefs", r("Prefs")),
         ("/app/v1/checklist", r("Checklist")),
         ("/app/v1/me/addresses", r("Addresses")),
+        ("/app/v1/link-lifetimes", r("LinkLifetimes")),
     ].into_iter().collect();
     let refusal = |what: &str| json!({ "description": what,
         "content": { "application/json": { "schema": r("Refusal") } } });
@@ -1189,6 +1199,21 @@ fn openapi() -> serde_json::Value {
                     "day": { "type": "string", "description": "The day it happened, in the chapter's own time." },
                     "text": s(), "attended": { "type": "string", "description": "How many came, as the chapter says it. May be empty." },
                     "published_at": t(),
+                })),
+                "LinkLifetimes": obj(&["kinds"], json!({
+                    "kinds": list("LinkLifetime"),
+                    "changed_by": { "type": "string", "description": "How a value changes: a recorded amendment of the chapter's law." },
+                })),
+                "LinkLifetime": obj(&["kind", "what", "lifetime", "spoken", "default", "set_in_law", "min", "max", "until_used_allowed"], json!({
+                    "kind": { "type": "string", "enum": hub_lib::link_lifetimes::LinkKind::ALL.iter().map(|k| k.as_str()).collect::<Vec<_>>() },
+                    "what": s(),
+                    "lifetime": { "type": "string", "description": "As the law writes it: 15m, 24h, 7d, or until_used (until the job \
+                        is done or a newer reminder replaces the link)." },
+                    "spoken": { "type": "string", "description": "The same, as a mail says it." },
+                    "default": s(), "set_in_law": { "type": "boolean", "description": "The law names this kind; otherwise it has its default." },
+                    "min": s(), "max": s(), "until_used_allowed": b(),
+                    "by_role": { "type": "object", "additionalProperties": s(),
+                        "description": "Per role, for a kind that depends on the person's role (sign_in). The strictest role a person holds wins." },
                 })),
                 "Need": obj(&["need_id", "text", "public", "posted_at", "offered", "can_close"], json!({
                     "need_id": s(), "text": s(), "public": b(), "posted_at": t(),

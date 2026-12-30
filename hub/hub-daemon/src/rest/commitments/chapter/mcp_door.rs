@@ -44,7 +44,6 @@ use serde_json::{json, Value};
 const REVISIONS: [&str; 4] = ["2025-11-25", "2026-07-28", "2025-06-18", "2025-03-26"];
 const STATELESS: &str = "2026-07-28";
 const AGENT_LABEL: &[u8] = b"web4-hub agent link v1\n";
-pub(crate) const AGENT_LINK_TTL_DAYS: i64 = 30;
 
 // JSON-RPC and MCP error codes.
 const PARSE_ERROR: i64 = -32700;
@@ -54,9 +53,16 @@ const INVALID_PARAMS: i64 = -32602;
 const HEADER_MISMATCH: i64 = -32020;
 const UNSUPPORTED_VERSION: i64 = -32022;
 
-/// Mint an agent link for a person: what they paste into their own agent.
+/// Mint an agent link for a person: what they paste into their own agent. It works for the
+/// law's `agent_link` lifetime (R10).
+pub(crate) fn mint_agent_link_for(key: &[u8; 32], party_id: &str, epoch: u64, rules: &LinkLifetimesPolicy, now: DateTime<Utc>) -> String {
+    mint_token(AGENT_LABEL, key, &[party_id, &epoch.to_string()], clock_of(rules, LinkKind::AgentLink, now))
+}
+
+/// [`mint_agent_link_for`] under the default lifetimes. Tests only.
+#[cfg(test)]
 pub(crate) fn mint_agent_link(key: &[u8; 32], party_id: &str, epoch: u64, now: DateTime<Utc>) -> String {
-    mint_token(AGENT_LABEL, key, &[party_id, &epoch.to_string()], now + chrono::Duration::days(AGENT_LINK_TTL_DAYS))
+    mint_agent_link_for(key, party_id, epoch, &LinkLifetimesPolicy::default(), now)
 }
 
 /// Read an agent link: the person it acts for, and the epoch it was minted in.
@@ -456,7 +462,7 @@ pub(crate) async fn mcp_resource_metadata() -> axum::response::Response {
 /// once, with where to point the agent.
 ///
 /// surface: agent link   act: mint a credential that lets one's own agent act as agent_link
-/// S: low/reversible [construct: 30 days; "Sign out of every app" voids it; every act it makes is
+/// S: low/reversible [construct: the law's agent_link lifetime, 30 days by default; "Sign out of every app" voids it; every act it makes is
 ///    recorded as an agent's and weighed below the person's own]
 /// R: n/a   W: pass [construct: the person's own chapter link; only for themselves]
 /// O: n/a [construct: minting writes nothing]   A: n/a until it acts [construct: acts carry via=agent_link]
@@ -473,7 +479,7 @@ pub(crate) async fn home_agent_link(State(s): State<RestState>, Path(token): Pat
         return form_page(StatusCode::FORBIDDEN, "Not on a committee", &claim.token, "You're not on a committee right now.");
     }
     let now = Utc::now();
-    let link = mint_agent_link(&claim.key, &me, state.chapter.epoch(&me), now);
+    let link = mint_agent_link_for(&claim.key, &me, state.chapter.epoch(&me), &claim.rules, now);
     let base = public_base();
     link_page_response(StatusCode::OK, "Your agent's link", &format!(
         "<p><a href=\"/h/{t}\">← Your chapter page</a></p><h1>A link for your own AI assistant</h1>\
@@ -484,10 +490,10 @@ pub(crate) async fn home_agent_link(State(s): State<RestState>, Path(token): Pat
          <p class=\"muted\">It's an MCP server over HTTP. The key goes in an Authorization header, as a bearer token. \
          In Claude Code: <code>claude mcp add --transport http chapter {base}/mcp --header \"Authorization: Bearer &lt;the key&gt;\"</code></p>\
          <h2>What to know</h2><ul>\
-         <li>It works for {AGENT_LINK_TTL_DAYS} days. This page won't show it again; make a new one any time.</li>\
+         <li>It works for {life}. This page won't show it again; make a new one any time.</li>\
          <li>Your assistant can't send messages to other people on its own, and can't confirm something that is waiting for a second lead.</li>\
          <li>To cut it off, press \"Sign out of every app\" on your chapter page.</li></ul>",
-        t = esc(&claim.token), base = esc(&base), link = esc(&link)))
+        t = esc(&claim.token), base = esc(&base), link = esc(&link), life = esc(&claim.rules.of(LinkKind::AgentLink).spoken())))
 }
 
 #[cfg(test)]

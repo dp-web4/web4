@@ -220,3 +220,30 @@ atp_issuance:
   max_mint_per_cycle: 1000
   distribution: proportional_to_contribution
   description: "Treasurer mints up to 1000 ATP per cycle, distributed by V3 contribution score."
+
+# -----------------------------------------------------------------------------
+# Link lifetimes — how long each kind of link the hub mails or shows works
+# (PRD_JOINED_SITE_ROLE_SCOPED_VISIBILITY R10). These are the defaults; a kind
+# left out keeps its default. Write a time with its unit (15m, 24h, 7d), or
+# until_used for a reminder's link. Each kind has bounds (sign_in at most 1d,
+# preferences at least 30d, …), and a law outside them is refused. A change is
+# an amendment of this law: `POST /admin/api/link-lifetimes` on the operator
+# plane, or `hub set-law`. `GET /app/v1/link-lifetimes` lists them all.
+# -----------------------------------------------------------------------------
+link_lifetimes:
+  # A reminder's link to one job: until the job is done, or a newer reminder
+  # about the same job to the same person replaces it. No clock.
+  attention: until_used
+  # The mailed sign-in link and its six-digit code, counted from the start.
+  sign_in: 15m
+  chapter_page: 45d
+  address_confirm: 24h
+  invite: 7d
+  join_confirm: 48h
+  preferences: 400d
+  agent_link: 30d
+  maintainer_link: 30d
+  # Per role, for sign-in only. The strictest role a person holds wins.
+  # by_role:
+  #   chapter_lead:
+  #     sign_in: 10m

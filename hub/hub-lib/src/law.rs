@@ -805,6 +805,10 @@ pub struct HubPolicy {
     pub commitments: Option<CommitmentsPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ignition: Option<IgnitionPolicy>,
+    /// How long each kind of link works (PRD_JOINED_SITE_ROLE_SCOPED_VISIBILITY R10). Absent, or
+    /// a kind left out, is that kind's default ([`crate::link_lifetimes::LinkKind::default_lifetime`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_lifetimes: Option<crate::link_lifetimes::LinkLifetimesPolicy>,
 }
 
 impl PolicyExtension for HubPolicy {
@@ -956,6 +960,13 @@ impl PolicyExtension for HubPolicy {
             }
         }
 
+        // Rule 13 (PRD_JOINED_SITE_ROLE_SCOPED_VISIBILITY R10): each link lifetime inside its
+        // kind's bounds, and no setting that could never apply (an unknown role, or a role
+        // setting for a kind that doesn't read roles).
+        if let Some(l) = &self.link_lifetimes {
+            l.validate()?;
+        }
+
         Ok(())
     }
 
@@ -1034,6 +1045,9 @@ pub trait HubLawExt {
     /// PRD_COMMITMENTS §4.1: minutes past `due_at` before the sweep records `missed`.
     fn commitment_grace_minutes(&self) -> u32;
 
+    /// The law's link lifetimes (R10), or every kind's default when it names none.
+    fn link_lifetimes(&self) -> crate::link_lifetimes::LinkLifetimesPolicy;
+
     /// Norms that test `r6.request.action` for equality against a value the gate
     /// can never produce.
     ///
@@ -1102,6 +1116,10 @@ impl HubLawExt for Law {
     fn commitment_grace_minutes(&self) -> u32 {
         self.ext.commitments.as_ref().and_then(|c| c.grace_minutes)
             .unwrap_or(DEFAULT_COMMITMENT_GRACE_MINUTES)
+    }
+
+    fn link_lifetimes(&self) -> crate::link_lifetimes::LinkLifetimesPolicy {
+        self.ext.link_lifetimes.clone().unwrap_or_default()
     }
 
     fn reputation_emit_decision(&self, emitter: &str, delta_role_lct: &str) -> ReputationEmitOutcome {

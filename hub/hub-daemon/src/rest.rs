@@ -2671,6 +2671,8 @@ pub fn router(state: RestState) -> Router {
         .route("/addresses/confirm/:token", get(commitments::address_confirm_page).post(commitments::address_confirm))
         .route("/app/v1/me/addresses", get(commitments::app_addresses).post(commitments::app_address_add))
         .route("/app/v1/me/addresses/remove", post(commitments::app_address_remove))
+        // How long each kind of link works, as the chapter's law sets it (R10).
+        .route("/app/v1/link-lifetimes", get(commitments::app_link_lifetimes))
         .route("/h/:token/committees/add", post(commitments::home_committee_add))
         .route("/h/:token/invite", post(commitments::home_invite_all))
         // Chapter roles (PRD_CHAPTER_ROLES_INTAKE_MEMBERSHIP §3a): offer a place, answer one, hand one back.
@@ -8394,6 +8396,80 @@ struct AdmissionLimitsBody {
     anchor_ceilings: Option<std::collections::BTreeMap<u8, f64>>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LinkLifetimeBody {
+    /// The kind: `attention`, `sign_in`, `chapter_page`, … (`GET /app/v1/link-lifetimes` lists them).
+    kind: String,
+    /// `15m`, `24h`, `7d` or `until_used`; `null` takes the setting out, back to the default.
+    lifetime: Option<String>,
+    /// For one role only (`link_lifetimes.by_role`), for a kind that reads roles.
+    #[serde(default)]
+    role: Option<String>,
+}
+
+/// `POST /admin/api/link-lifetimes` — set how long one kind of link works, for everyone or for
+/// one role, by **amending the chapter's law** (PRD_JOINED_SITE_ROLE_SCOPED_VISIBILITY R10):
+/// the value lives in `link_lifetimes`, and the change is a witnessed `LawAmended` whose summary
+/// names the kind, the role and the old and new values. Requires a law to exist (`hub init-law`).
+///
+/// surface: POST /admin/api/link-lifetimes   act: amend law (link_lifetimes)
+/// S: medium/reversible [construct: one value; the same call sets it back]
+/// R: weak-only [construct: require_loopback]   W: pass [construct: governance_gate on the LawAmended against the current law; Sovereign signer]
+/// O: pass [construct: kind, role and bounds checked by LinkLifetimesPolicy::set and the law's own validation before witness_law_amendment]
+/// A: pass [construct: LawAmended carries the new sha and a summary naming kind, role, old and new]
+/// V: n/a (reversible)
+/// verdict: PASS
+async fn admin_set_link_lifetime(
+    State(s): State<RestState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Json(body): Json<LinkLifetimeBody>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_loopback(&peer)?;
+    set_link_lifetime(&s, body).await.map(Json)
+}
+
+async fn set_link_lifetime(s: &RestState, body: LinkLifetimeBody) -> Result<serde_json::Value, ApiError> {
+    use hub_lib::law::HubLawExt;
+    use hub_lib::link_lifetimes::{Lifetime, LinkKind};
+    let kind = LinkKind::parse(body.kind.trim()).ok_or_else(|| ApiError::bad_request(format!(
+        "unknown link kind {:?} (known: {})", body.kind,
+        LinkKind::ALL.iter().map(|k| k.as_str()).collect::<Vec<_>>().join(", "))))?;
+    let lifetime = body.lifetime.as_deref().map(Lifetime::parse).transpose()
+        .map_err(|e| ApiError::bad_request(format!("{e:#}")))?;
+    let role = body.role.as_deref().map(str::trim).filter(|r| !r.is_empty());
+    // One amendment at a time: two concurrent ones would each start from the same law.
+    let _serial = commitments::COMMITMENT_LOCK.lock().await;
+    let mut law = s.law.read().await.clone().ok_or_else(|| ApiError::bad_request(
+        "no hub law set — run `hub init-law` first, then set link lifetimes".to_string(),
+    ))?;
+    let mut rules = law.link_lifetimes();
+    let before = match role {
+        Some(r) => rules.by_role.get(r).and_then(|k| k.get(&kind)).map(|l| l.to_string()),
+        None => rules.kinds.get(&kind).map(|l| l.to_string()),
+    };
+    rules.set(kind, role, lifetime).map_err(|e| ApiError::bad_request(format!("{e:#}")))?;
+    law.ext.link_lifetimes = if rules == Default::default() { None } else { Some(rules) };
+    law.version = bump_law_version(&law.version);
+    let yaml = serde_yaml::to_string(&law)
+        .map_err(|e| ApiError::internal(anyhow::anyhow!("serializing law: {e}")))?;
+    hub_lib::law::Law::parse_and_validate(&yaml)
+        .map_err(|e| ApiError::bad_request(format!("amended law refused by validation: {e:#}")))?;
+    let shown = |v: Option<String>| v.unwrap_or_else(|| format!("default ({})", kind.default_lifetime()));
+    let summary = format!("link_lifetimes.{}{kind}: {} -> {}",
+        role.map(|r| format!("by_role.{r}.")).unwrap_or_default(),
+        shown(before), shown(lifetime.map(|l| l.to_string())));
+    // Gated against the CURRENT law, before the first side effect, as every amendment route is.
+    governance_gate(&s.ledger, s.open_store().await.ok(), &s.law,
+        &law_amended_event(s, &yaml, law.version.clone(), Some(summary.clone()))).await?;
+    let entry_index = witness_law_amendment(s, &yaml, law.version.clone(), Some(summary.clone())).await?;
+    let rows = law.link_lifetimes().rows();
+    let version = law.version.clone();
+    *s.law.write().await = Some(law);
+    Ok(serde_json::json!({ "updated": true, "entry_index": entry_index, "version": version,
+        "summary": summary, "link_lifetimes": rows }))
+}
+
 /// Advance a law version on amendment: increment the trailing numeric component
 /// (semver patch), e.g. `1.0.0` → `1.0.1`; fall back to appending `.1` for
 /// non-numeric versions.
@@ -8680,6 +8756,7 @@ pub fn admin_api_router(state: RestState) -> Router {
         // tooling changes only its port.
         .route("/v1/admin/reload-law", post(reload_law))
         .route("/admin/api/admission-limits", post(admin_set_admission_limits))
+        .route("/admin/api/link-lifetimes", post(admin_set_link_lifetime))
         .route("/admin/api/ledger", get(admin_ledger_tail))
         .route("/admin/api/joins", get(admin_list_joins))
         .route("/admin/api/joins/:request_id/admit", post(admin_admit_join))

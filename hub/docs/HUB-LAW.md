@@ -30,6 +30,7 @@ parsed into the typed `Law` struct in `hub-lib/src/law.rs`. Top-level sections:
 | `admission` | object | `open`, `requires_sponsor`, `sponsor_role`, `min_trust_score` (0–1). |
 | `atp_issuance` | object | `mint_authority` (a role), `max_mint_per_cycle` (≥ 0), `distribution`. |
 | `custom_predicates` | list | Community-defined predicates (reserved; not yet evaluated). |
+| `link_lifetimes` | object | How long each kind of link the hub mails or shows works, with a sign-in setting per role. See "Link lifetimes" below. |
 
 ### Norms
 
@@ -482,6 +483,50 @@ second hand, and an agent link never does it alone. A law that names the act dec
 | Act | One person alone, from |
 |---|---|
 | `chapter_broadcast_sent` (mail to many people; PRD §4.5) | `member_act` (rank 3) |
+
+## Link lifetimes
+
+How long a link works is law, not a constant in code (PRD_JOINED_SITE_ROLE_SCOPED_VISIBILITY
+R10; `hub-lib/src/link_lifetimes.rs`). The `link_lifetimes` section names a lifetime per kind of
+link; a kind it leaves out, or a law with no section, has the default below. A lifetime is
+written with its unit (`15m`, `24h`, `7d`), or `until_used` where the kind allows it.
+
+| kind | what | default | bounds |
+|---|---|---|---|
+| `attention` | A reminder's link to one job (`/c/…`) | `until_used`: until the job is done, or a newer reminder about the same job is delivered to the same person | `until_used`, or 1d to 400d |
+| `sign_in` | The mailed sign-in link and its six-digit code, counted from the start | `15m` | 1m to 1d |
+| `chapter_page` | A chapter page link (`/h/…`), its leave link, and the job links the page shows | `45d` | 1d to 400d |
+| `address_confirm` | Confirming another address for an account | `24h` | 15m to 7d |
+| `invite` | An invite the operator hands over (`/j/…`) | `7d` | 1h to 30d |
+| `join_confirm` | Confirming a request to hear from the chapter | `48h` | 1h to 14d |
+| `preferences` | The preferences and leave link in every broadcast (`/p/…`) | `400d` | 30d to 800d (it is the unsubscribe link) |
+| `agent_link` | The key a person gives their own AI assistant | `30d` | 1h to 90d |
+| `maintainer_link` | The page maintainer's link, and how long an appointment lasts | `30d` | 1d to 90d |
+
+```yaml
+link_lifetimes:
+  sign_in: 15m
+  by_role:
+    chapter_lead:
+      sign_in: 10m
+```
+
+- **Per role.** `by_role` sets a kind for one role: `member`, `committee_lead`, `intake` or
+  `chapter_lead`. Only `sign_in` reads roles today. The strictest role a person holds wins.
+  Until the hub knows who is signing in, the page says the longest ("up to"); the mail says the
+  person's own.
+- **Refused, not inert.** A value outside its kind's bounds, `until_used` for a kind other than
+  `attention`, an unknown kind or role, or a role setting for a kind that reads no role, fails
+  validation, so `hub set-law` refuses it.
+- **Changing one** is a law amendment like any other: `hub set-law`, or on the operator plane
+  `POST /admin/api/link-lifetimes` with `{"kind": "sign_in", "role": "chapter_lead", "lifetime": "10m"}`
+  (`"lifetime": null` takes the setting out). That route is gated by the current law on
+  `law_amended` and witnessed as a `LawAmended` whose summary names the kind, role, old and new
+  values.
+- **Reading them:** the law page (`/admin/law`) has a table, and `GET /app/v1/link-lifetimes`
+  answers every kind with its value now, default and bounds.
+- **A new value applies to links minted after it.** A link already sent keeps the date it was
+  minted with; a reminder's link minted with no clock stays clockless.
 
 ## Audit trail
 

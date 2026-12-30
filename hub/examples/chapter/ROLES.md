@@ -29,7 +29,11 @@ Nobody makes an account. Each person gets a **personal link** to their chapter p
 sent in their welcome email and refreshed in each notice or nudge.
 
 - **The link is the login.** Anyone who has it acts as that person. Don't forward it.
-- It **expires after 45 days**. Each new email from the hub carries a fresh one.
+- It **expires after 45 days** (the law's `chapter_page` lifetime). Each new email from the hub carries a fresh one.
+- **A reminder's link to one job has no clock.** It works until the job is done, or until a newer
+  reminder about the same job reaches the same person; the old one then says it was replaced and
+  points to the newer email. How long each kind of link works is the chapter's law
+  (`link_lifetimes`, listed on the law page and at `GET /app/v1/link-lifetimes`).
 - **A person can end their own links.** "Sign out everywhere" on their chapter page ends every
   chapter link and job link in their email, every app they signed in to and their assistant's
   links (a page-maintainer link they handed out included), and hands them a new link on the spot.
@@ -39,7 +43,7 @@ sent in their welcome email and refreshed in each notice or nudge.
   *every* link at once (everyone then needs a new email).
 - There's no "resend my link" button. If someone's link has expired and no email is due, the host
   can send them a new one.
-- A page maintainer gets its own link (`/a/…`), valid 30 days. It stops working as soon as it's
+- A page maintainer gets its own link (`/a/…`), valid 30 days (the law's `maintainer_link` lifetime). It stops working as soon as it's
   stopped, or when the co-lead who appointed it stops being a chapter lead.
 
 ## What each role can do

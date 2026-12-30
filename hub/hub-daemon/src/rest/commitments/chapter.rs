@@ -56,7 +56,6 @@ pub(crate) use addresses::*;
 const HOME_LABEL: &[u8] = b"web4-hub chapter home v1\n";
 /// A chapter link minted after its person signed out everywhere: it also names their epoch.
 const HOME_EPOCH_LABEL: &[u8] = b"web4-hub chapter home v2\n";
-const HOME_TTL_DAYS: i64 = 45;
 /// Inbound requests move fast: a day for the owner, a day for the backup, then the leads.
 /// `HUB_CHAPTER_REQUEST_HOURS` changes the day (1 to 720), e.g. to rehearse within an hour.
 fn request_ladder() -> Vec<u32> {
@@ -364,12 +363,21 @@ pub(crate) fn mint_home(key: &[u8; 32], party_id: &str, now: DateTime<Utc>) -> S
     mint_home_at(key, party_id, 0, now)
 }
 
+/// [`mint_home_for`] under the default lifetimes. Tests only: a handler mints under the
+/// chapter's law ([`link_rules`]).
+#[cfg(test)]
+pub(crate) fn mint_home_at(key: &[u8; 32], party_id: &str, epoch: u64, now: DateTime<Utc>) -> String {
+    mint_home_for(key, party_id, epoch, &LinkLifetimesPolicy::default(), now)
+}
+
 /// A person's chapter page link in their current epoch (`PRD_CHAPTER_LEADS_ASKS.md` §4.7). A
 /// link is good only in the epoch it was minted in, so "sign out of every app" ends the links
 /// in a person's email too. Epoch 0 keeps the original one-field form: a person who has never
 /// signed out everywhere has exactly the links they always had.
-pub(crate) fn mint_home_at(key: &[u8; 32], party_id: &str, epoch: u64, now: DateTime<Utc>) -> String {
-    let expires = now + chrono::Duration::days(HOME_TTL_DAYS);
+///
+/// It works for the chapter's `chapter_page` lifetime (R10).
+pub(crate) fn mint_home_for(key: &[u8; 32], party_id: &str, epoch: u64, rules: &LinkLifetimesPolicy, now: DateTime<Utc>) -> String {
+    let expires = clock_of(rules, LinkKind::ChapterPage, now);
     if epoch == 0 {
         mint_token(HOME_LABEL, key, &[party_id], expires)
     } else {
@@ -412,8 +420,16 @@ fn read_home(key: &[u8; 32], token: &str, now: DateTime<Utc>) -> Result<(String,
 }
 
 /// The chapter page link for a party in their current epoch, if the hub has a public address.
+pub(crate) fn home_url_for(state: &HubState, base: &str, key: &[u8; 32], party_id: &str, rules: &LinkLifetimesPolicy,
+    now: DateTime<Utc>) -> String
+{
+    format!("{base}/h/{}", mint_home_for(key, party_id, state.chapter.epoch(&state.invites.canonical_id(party_id)), rules, now))
+}
+
+/// [`home_url_for`] under the default lifetimes. Tests only.
+#[cfg(test)]
 pub(crate) fn home_url(state: &HubState, base: &str, key: &[u8; 32], party_id: &str, now: DateTime<Utc>) -> String {
-    format!("{base}/h/{}", mint_home_at(key, party_id, state.chapter.epoch(&state.invites.canonical_id(party_id)), now))
+    home_url_for(state, base, key, party_id, &LinkLifetimesPolicy::default(), now)
 }
 
 /// A home token, verified, with its party read as who they are now.
@@ -422,6 +438,8 @@ struct HomeClaim {
     party_id: String,
     digest: String,
     key: [u8; 32],
+    /// The chapter's link lifetimes when the page was asked for (R10).
+    rules: LinkLifetimesPolicy,
 }
 
 async fn verified_home(s: &RestState, token: &str) -> Result<HomeClaim, axum::response::Response> {
@@ -435,8 +453,13 @@ async fn verified_home(s: &RestState, token: &str) -> Result<HomeClaim, axum::re
         }
     };
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
-    let (party_id, digest) = read_home_in(&state, &key, token, Utc::now()).map_err(link_error_page)?;
-    Ok(HomeClaim { token: token.to_string(), party_id, digest, key })
+    let rules = link_rules(s).await;
+    let (party_id, digest) = read_home_in(&state, &key, token, Utc::now()).map_err(|e| match e {
+        // Past its date, not ended by a sign-out everywhere: say how long these work (R10).
+        LinkError::Expired if read_home_at(&key, token, Utc::now()).is_err() => link_expired_page(LinkKind::ChapterPage, &rules),
+        e => link_error_page(e),
+    })?;
+    Ok(HomeClaim { token: token.to_string(), party_id, digest, key, rules })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -565,8 +588,10 @@ fn options(state: &HubState, book: &ContactBook, people: &[PartyRef], selected: 
     }).collect()
 }
 
-fn job_row(state: &HubState, book: &ContactBook, key: &[u8; 32], party_id: &str, c: &Commitment, now: DateTime<Utc>) -> String {
-    let link = mint_link_at(key, &c.commitment_id, party_id, party_epoch(state, party_id), now + chrono::Duration::days(LINK_TTL_DAYS));
+fn job_row(state: &HubState, book: &ContactBook, key: &[u8; 32], rules: &LinkLifetimesPolicy, party_id: &str, c: &Commitment,
+    now: DateTime<Utc>) -> String
+{
+    let link = page_job_link(key, state, rules, &c.commitment_id, party_id, now);
     // On your own page, your own checklist item reads "by Thu Nov 26", not "Ines, by Thu Nov 26".
     let status = match target_of(c) {
         Some(d) if is_event_item(c) && c.owner.party_id == party_id && c.queue == commitments::QueuePos::Owner =>
@@ -615,7 +640,7 @@ pub(crate) async fn home_page(State(s): State<RestState>, Path(token): Path<Stri
     } else {
         html.push_str("<ul>");
         for c in &waiting_on_me {
-            html.push_str(&job_row(&state, &book, &claim.key, &me, c, now));
+            html.push_str(&job_row(&state, &book, &claim.key, &claim.rules, &me, c, now));
         }
         html.push_str("</ul>");
     }
@@ -630,14 +655,14 @@ pub(crate) async fn home_page(State(s): State<RestState>, Path(token): Path<Stri
         } else {
             html.push_str("<ul>");
             for c in &mine {
-                html.push_str(&job_row(&state, &book, &claim.key, &me, c, now));
+                html.push_str(&job_row(&state, &book, &claim.key, &claim.rules, &me, c, now));
             }
             html.push_str("</ul>");
         }
         if !backing.is_empty() {
             html.push_str("<h3>You're the backup</h3><ul>");
             for c in &backing {
-                html.push_str(&job_row(&state, &book, &claim.key, &me, c, now));
+                html.push_str(&job_row(&state, &book, &claim.key, &claim.rules, &me, c, now));
             }
             html.push_str("</ul>");
         }
@@ -772,14 +797,15 @@ pub(crate) async fn home_page(State(s): State<RestState>, Path(token): Path<Stri
         ));
     }
     html.push_str(&format!("<p><a href=\"/p/{}\">What the chapter emails you about</a></p>",
-        esc(&mint_prefs_at(&claim.key, &me, party_epoch(&state, &me), now))));
+        esc(&mint_prefs_for(&claim.key, &me, party_epoch(&state, &me), &claim.rules, now))));
     html.push_str(&format!("<form method=\"post\" action=\"/h/{}/agent\" class=\"row\"><span class=\"muted\">Want your own \
         AI assistant to read the chapter and do your part?</span><button>Give it a link</button></form>", esc(&claim.token)));
     html.push_str(&format!("<form method=\"post\" action=\"/h/{}/signout\" class=\"row\"><span class=\"muted\">Link forwarded by \
         mistake, or signed in somewhere you shouldn't be? This ends every app, every assistant's link and every chapter \
         and job link in your email, and gives you a new one.</span><button>Sign out everywhere</button></form>", esc(&claim.token)));
     html.push_str(&format!("<p class=\"muted\">This page is yours: it comes from your own link, so please don't forward it. \
-        <a href=\"/h/{}/leave\">Not for you?</a></p>", esc(&claim.token)));
+        Links to it work for {}, so every email from the chapter brings a fresh one. \
+        <a href=\"/h/{}/leave\">Not for you?</a></p>", esc(&claim.rules.of(LinkKind::ChapterPage).spoken()), esc(&claim.token)));
     link_page_response(StatusCode::OK, &s.hub_name, &html)
 }
 
@@ -809,7 +835,7 @@ pub(crate) async fn event_page(
     html.push_str(&format!("<p class=\"standing\">{}</p>", esc(&event_standing(&v))));
     html.push_str("<section><h2>Checklist</h2><ul class=\"items\">");
     for i in &v.items {
-        html.push_str(&event_item_row(&claim.key, &me, party_epoch(&state, &me), i, now));
+        html.push_str(&event_item_row(&claim.key, &me, party_epoch(&state, &me), &claim.rules, i, now));
     }
     html.push_str("</ul></section>");
     // For whoever runs the event: put it on the front page, write it up, tell people.
@@ -858,10 +884,10 @@ fn event_standing(v: &EventView) -> String {
 /// One checklist item: what it is, who has it, who backs it up, by when, and where it stands.
 /// The title is a link to the job only for someone named on it, while it is open.
 /// `epoch` is `me`'s current one ([`party_epoch`]): the link is good only until they sign out everywhere.
-fn event_item_row(key: &[u8; 32], me: &str, epoch: u64, i: &ItemView, now: DateTime<Utc>) -> String {
+fn event_item_row(key: &[u8; 32], me: &str, epoch: u64, rules: &LinkLifetimesPolicy, i: &ItemView, now: DateTime<Utc>) -> String {
     let open = !matches!(i.state, ItemState::Done | ItemState::Closed | ItemState::Missed);
     let title = if i.mine && open {
-        let link = mint_link_at(key, &i.job_id, me, epoch, now + chrono::Duration::days(LINK_TTL_DAYS));
+        let link = mint_job_link(key, &i.job_id, me, epoch, LinkPing::Page, Some(clock_of(rules, LinkKind::ChapterPage, now)));
         format!("<a href=\"/c/{}\">{}</a>", esc(&link), esc(&i.title))
     } else {
         esc(&i.title)
@@ -1693,7 +1719,9 @@ pub(crate) async fn admin_home_link(
     let _serial = COMMITMENT_LOCK.lock().await;
     let key = link_key_or_create(&s.paths.root).map_err(ApiError::internal)?;
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
-    Ok(Json(serde_json::json!({ "link": home_url(&state, &base, &key, &party_id, Utc::now()) })))
+    let rules = link_rules(&s).await;
+    Ok(Json(serde_json::json!({ "link": home_url_for(&state, &base, &key, &party_id, &rules, Utc::now()),
+        "works_for": rules.of(LinkKind::ChapterPage).spoken() })))
 }
 
 #[derive(Deserialize)]
@@ -1853,11 +1881,13 @@ pub(crate) async fn admin_plan_event(
 /// The notices owed now: one welcome per chapter person, one "you're on this event" per owner and
 /// backup the planner didn't name themselves, and one recap per committee person when an event
 /// closes. Each is sent once; a failure is retried up to [`NOTICE_MAX_ATTEMPTS`] times.
+/// Tests only, under the default lifetimes: the carrier's listing is [`due_notices_to`].
+#[cfg(test)]
 pub(crate) fn due_notices(
     s: &RestState, state: &HubState, book: &ContactBook, file: &NoticeFile, base: Option<&str>, key: Option<&[u8; 32]>,
     now: DateTime<Utc>,
 ) -> Vec<serde_json::Value> {
-    due_notices_to(s, state, book, file, base, key, None, now)
+    due_notices_to(s, state, book, file, base, key, None, &LinkLifetimesPolicy::default(), now)
 }
 
 /// Notices whose answer is given only on the hub's chapter page: the site has no page for a role
@@ -1872,13 +1902,15 @@ fn answered_on_hub_page(notice_id: &str) -> bool {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn due_notices_to(
     s: &RestState, state: &HubState, book: &ContactBook, file: &NoticeFile, base: Option<&str>, key: Option<&[u8; 32]>,
-    site: Option<&str>, now: DateTime<Utc>,
+    site: Option<&str>, rules: &LinkLifetimesPolicy, now: DateTime<Utc>,
 ) -> Vec<serde_json::Value> {
     let mut out = Vec::new();
+    let page_life = rules.of(LinkKind::ChapterPage).spoken();
     let home = |id: &str, party: &str| match (site.filter(|_| !answered_on_hub_page(id)), base, key) {
         // Links are on only with a public base, as for nudges: the site doesn't switch them on alone.
         (Some(site), Some(_), Some(_)) => format!("\n\nYour chapter page: {site}"),
-        (None, Some(b), Some(k)) => format!("\n\nYour chapter page: {}", home_url(state, b, k, party, now)),
+        (None, Some(b), Some(k)) => format!("\n\nYour chapter page: {} (it works for {page_life})",
+            home_url_for(state, b, k, party, rules, now)),
         _ => String::new(),
     };
     let mut push = |id: String, p: &PartyRef, subject: String, body: String| {
@@ -1906,8 +1938,8 @@ pub(crate) fn due_notices_to(
              Your chapter page shows what needs you, upcoming events, and who does what.{}",
             roles.join(", "),
             match (base, key) {
-                (Some(b), Some(k)) => format!("\n\nNot for you? One click takes you off: {}/leave",
-                    home_url(state, b, k, &p.party_id, now)),
+                (Some(b), Some(k)) => format!("\n\nNot for you? One click takes you off: {}/leave (the link works for {page_life})",
+                    home_url_for(state, b, k, &p.party_id, rules, now)),
                 _ => String::new(),
             }));
     }
@@ -2037,7 +2069,7 @@ pub(crate) fn due_notices_to(
         push(id, &lead, subject, body);
     }
     // A broadcast a lead sent: one message to each person who asked for that kind of news.
-    for (id, p, subject, body) in broadcast_notices(s, state, book, base, key, now) {
+    for (id, p, subject, body) in broadcast_notices(s, state, book, base, key, rules, now) {
         push(id, &p, subject, body);
     }
     // Someone asked to join: one confirmation, to the address they typed. Nothing about them is
@@ -2083,7 +2115,8 @@ pub(crate) async fn admin_notices_due(
         None
     };
     let site = member_site_url();
-    let rows = due_notices_to(&s, &state, &book, &file, base.as_deref(), key.as_ref(), site.as_deref(), Utc::now());
+    let rules = link_rules(&s).await;
+    let rows = due_notices_to(&s, &state, &book, &file, base.as_deref(), key.as_ref(), site.as_deref(), &rules, Utc::now());
     Ok(Json(serde_json::json!({ "notices": rows })))
 }
 
@@ -2129,6 +2162,25 @@ pub(crate) fn job_skippable(state: &HubState, c: &Commitment) -> bool {
 /// Whether someone holds the Chapter-lead role now (`roles.rs`).
 pub(crate) fn is_chapter_lead(state: &HubState, party_id: &str) -> bool {
     chapter_leads(state, Utc::now()).iter().any(|p| p.party_id == party_id)
+}
+
+/// The roles a link lifetime can be set for (`link_lifetimes.by_role`, R10) that this person
+/// holds now: one of [`hub_lib::link_lifetimes::LINK_ROLES`] each.
+pub(crate) fn link_roles_of(state: &HubState, party_id: &str, now: DateTime<Utc>) -> Vec<&'static str> {
+    let mut roles = Vec::new();
+    if state.chapter.knows(party_id) {
+        roles.push("member");
+    }
+    if state.chapter.led_by(party_id).next().is_some() {
+        roles.push("committee_lead");
+    }
+    if state.chapter.roles.get(&hub_lib::chapter_roles::ChapterRole::Intake).is_some_and(|h| h.holds_at(party_id, now)) {
+        roles.push("intake");
+    }
+    if chapter_leads(state, now).iter().any(|p| p.party_id == party_id) {
+        roles.push("chapter_lead");
+    }
+    roles
 }
 
 /// Who the record says changed a committee: the person, or the Sovereign for the operator.
@@ -2854,7 +2906,8 @@ mod tests {
             Err(LinkError::Invalid));
 
         // The nudges and the chapter page mint in the current epoch.
-        let minter = LinkMinter { base: "https://hub.example.org", key: &key, site: None };
+        let rules = LinkLifetimesPolicy::default();
+        let minter = LinkMinter { base: "https://hub.example.org", key: &key, site: None, rules: &rules };
         let rows = due_nudges(&state, &load_book(&s).unwrap(), Utc::now(), Some(&minter));
         let nat_links: Vec<LinkClaim> = rows.iter().filter_map(|r| r["link"].as_str())
             .filter_map(|l| read_link(&key, l.rsplit('/').next().unwrap(), Utc::now()).ok())
@@ -3237,7 +3290,7 @@ mod tests {
         let key = { let _serial = COMMITMENT_LOCK.lock().await; link_key_or_create(&s.paths.root).unwrap() };
         let site = "https://site.example.org/my-tasks";
         let joined = due_notices_to(&s, &state, &book, &everyone, Some("https://hub.example.org"), Some(&key), Some(site),
-            Utc::now());
+            &LinkLifetimesPolicy::default(), Utc::now());
         // Sign-in and join mails live in shared statics other tests touch, so compare this test's own.
         let own = |rows: &[serde_json::Value]| rows.iter().filter_map(|n| n["notice_id"].as_str())
             .filter(|i| i.starts_with("welcome:") || i.starts_with("planned:")).map(str::to_string).collect::<BTreeSet<_>>();
@@ -3251,7 +3304,7 @@ mod tests {
         let leave = welcome.split("One click takes you off: ").nth(1).expect("a leave link");
         assert!(leave.starts_with("https://hub.example.org/h/") && leave.contains("/leave"), "{welcome}");
         // Unset, nothing changes.
-        let today = due_notices_to(&s, &state, &book, &everyone, Some("https://hub.example.org"), Some(&key), None, Utc::now());
+        let today = due_notices_to(&s, &state, &book, &everyone, Some("https://hub.example.org"), Some(&key), None, &LinkLifetimesPolicy::default(), Utc::now());
         assert!(today.iter().filter(|n| own(std::slice::from_ref(n)).len() == 1)
             .all(|n| n["body"].as_str().unwrap().contains("Your chapter page: https://hub.example.org/h/")));
 

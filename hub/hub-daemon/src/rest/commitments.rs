@@ -18,6 +18,8 @@ use hub_lib::commitments::{
     self, AckVia, Commitment, Contact, ContactBook, ExtraAddress, MemberAddress, MoveKind, Outcome, PartyKind, PartyRef, Refusal,
 };
 
+pub(crate) use hub_lib::link_lifetimes::{Lifetime, LinkKind, LinkLifetimesPolicy};
+
 mod invites;
 pub(crate) use invites::*;
 mod me;
@@ -641,9 +643,11 @@ pub(crate) fn due_nudges(
             // them answer.
             let site = links.and_then(|m| m.site)
                 .filter(|_| !request && state.chapter.knows(&t.party.party_id));
-            let link = links.filter(|_| site.is_none()).map(|m| format!("{}/c/{}", m.base, mint_link_at(m.key,
+            // The link names the reminder it rides in (its about_index), so a newer reminder for the
+            // same job to the same person replaces it (R10). With the default, it has no clock.
+            let link = links.filter(|_| site.is_none()).map(|m| format!("{}/c/{}", m.base, mint_job_link(m.key,
                 &c.commitment_id, &t.party.party_id, party_epoch(state, &t.party.party_id),
-                now + chrono::Duration::days(LINK_TTL_DAYS))));
+                LinkPing::Nudge(t.about_index), expiry_of(m.rules, LinkKind::Attention, now))));
             if let Some(site) = site {
                 body.push_str(&format!("\n\nSay where it stands (done, stuck, or hand it on): {site}"));
             }
@@ -653,9 +657,13 @@ pub(crate) fn due_nudges(
                 } else {
                     body.push_str(&format!("\n\nSay where it stands (done, stuck, or hand it on): {link}"));
                 }
+                body.push_str(&format!("\n{}", LinkKind::Attention.works(links.map_or(Lifetime::UntilUsed,
+                    |m| m.rules.of(LinkKind::Attention)))));
             }
             if let Some(m) = links.filter(|_| site.is_none() && state.chapter.knows(&t.party.party_id)) {
-                body.push_str(&format!("\nYour chapter page: {}", home_url(state, m.base, m.key, &t.party.party_id, now)));
+                body.push_str(&format!("\nYour chapter page: {} (it works for {})",
+                    home_url_for(state, m.base, m.key, &t.party.party_id, m.rules, now),
+                    m.rules.of(LinkKind::ChapterPage).spoken()));
             }
             rows.push(serde_json::json!({
                 "commitment_id": c.commitment_id,
@@ -698,7 +706,9 @@ async fn list_nudges(s: &RestState, base: Option<String>) -> Result<serde_json::
         _ => None,
     };
     let site = member_site_url();
-    let minter = base.as_deref().zip(key.as_ref()).map(|(base, key)| LinkMinter { base, key, site: site.as_deref() });
+    let rules = link_rules(s).await;
+    let minter = base.as_deref().zip(key.as_ref())
+        .map(|(base, key)| LinkMinter { base, key, site: site.as_deref(), rules: &rules });
     let rows = due_nudges(&state, &book, Utc::now(), minter.as_ref());
     // Without a public base URL a nudge still goes out, with no link in it; say so where the
     // operator looks.
@@ -774,8 +784,9 @@ async fn record_delivery(s: &RestState, body: DeliveredBody) -> Result<serde_jso
 // possession of it, recorded on the entry as `via: link` plus the token's digest.
 // ---------------------------------------------------------------------------------------------
 
-/// How long a link works. Long enough to outlast a commitment's ladder; a resolved commitment
-/// refuses every answer anyway.
+/// How long a job link minted before S10 works. Such links are still read (they keep their own
+/// date), but none is minted any more outside tests: a job link's life is the chapter's law now.
+#[cfg(test)]
 pub(crate) const LINK_TTL_DAYS: i64 = 30;
 /// Domain separation: this key MACs nothing else, but the label says what a MAC is for.
 const LINK_MAC_LABEL: &[u8] = b"web4-hub commitment link v1\n";
@@ -783,6 +794,9 @@ const LINK_MAC_LABEL: &[u8] = b"web4-hub commitment link v1\n";
 const LINK_EPOCH_LABEL: &[u8] = b"web4-hub commitment link v2\n";
 #[cfg(test)]
 pub(crate) const LINK_EPOCH_LABEL_FOR_TESTS: &[u8] = LINK_EPOCH_LABEL;
+/// A job link that names where it was handed out (R10): the reminder it rides in, or a page. Its
+/// expiry may be `0`, for no clock. Every field, the epoch included, is under the MAC.
+const LINK_PING_LABEL: &[u8] = b"web4-hub commitment link v3\n";
 const LINK_MAC_LEN: usize = 16;
 
 fn link_key_path(root: &std::path::Path) -> std::path::PathBuf {
@@ -846,6 +860,23 @@ pub(crate) fn mint_token(label: &[u8], key: &[u8; 32], fields: &[&str], expires:
 pub(crate) fn read_token(label: &[u8], key: &[u8; 32], token: &str, n: usize, now: DateTime<Utc>)
     -> Result<(Vec<String>, String), LinkError>
 {
+    read_token_with(label, key, token, n, now, false)
+}
+
+/// Mint a token that may have no clock: `None` writes expiry `0`, which only a reader that
+/// allows it ([`read_token_with`] with `open`) takes as "no clock".
+fn mint_token_open(label: &[u8], key: &[u8; 32], fields: &[&str], expires: Option<DateTime<Utc>>) -> String {
+    use hmac::Mac;
+    let payload = format!("{}.{}", fields.join("."), expires.map_or(0, |e| e.timestamp()));
+    let tag = token_mac(label, key, &payload).finalize().into_bytes();
+    format!("{payload}.{}", hex::encode(&tag[..LINK_MAC_LEN]))
+}
+
+/// [`read_token`]; with `open`, an expiry of `0` is no clock. Only a label minted by
+/// [`mint_token_open`] is read with `open`, so no other kind of token can be made clockless.
+fn read_token_with(label: &[u8], key: &[u8; 32], token: &str, n: usize, now: DateTime<Utc>, open: bool)
+    -> Result<(Vec<String>, String), LinkError>
+{
     use hmac::Mac;
     let (payload, tag) = token.rsplit_once('.').ok_or(LinkError::Invalid)?;
     // One token, one spelling: `hex::decode` also takes uppercase, and a re-cased MAC would verify
@@ -863,10 +894,12 @@ pub(crate) fn read_token(label: &[u8], key: &[u8; 32], token: &str, n: usize, no
     if parts.len() != n + 1 {
         return Err(LinkError::Invalid);
     }
-    let expires = parts.pop().and_then(|t| t.parse::<i64>().ok()).and_then(|t| DateTime::from_timestamp(t, 0))
-        .ok_or(LinkError::Invalid)?;
-    if now >= expires {
-        return Err(LinkError::Expired);
+    let expires = parts.pop().and_then(|t| t.parse::<i64>().ok()).ok_or(LinkError::Invalid)?;
+    if !(open && expires == 0) {
+        let expires = DateTime::from_timestamp(expires, 0).ok_or(LinkError::Invalid)?;
+        if now >= expires {
+            return Err(LinkError::Expired);
+        }
     }
     Ok((parts.into_iter().map(str::to_string).collect(), token_digest(token)))
 }
@@ -925,10 +958,57 @@ pub(crate) fn mint_link(key: &[u8; 32], commitment_id: &str, party_id: &str, exp
     mint_link_at(key, commitment_id, party_id, 0, expires)
 }
 
-/// A job link in its person's current epoch ([`party_epoch`]). Signing out everywhere ends it,
-/// so a job link mailed before then can't open the job or the chapter page it links to.
+/// A job link in the form minted before S10: a clock, and no ping. Tests only, for the links
+/// already in people's mail, which are still read.
+#[cfg(test)]
 pub(crate) fn mint_link_at(key: &[u8; 32], commitment_id: &str, party_id: &str, epoch: u64, expires: DateTime<Utc>) -> String {
     mint_token_at(LINK_MAC_LABEL, LINK_EPOCH_LABEL, key, &[commitment_id, party_id], epoch, expires)
+}
+
+/// Where a job link was handed out (R10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LinkPing {
+    /// Minted before S10: it has its date, and no newer reminder replaces it.
+    Legacy,
+    /// Shown on a page (a chapter page's list of jobs): no reminder replaces it, and it lasts as
+    /// long as a chapter page link.
+    Page,
+    /// The reminder about this ledger entry (the nudge's `about_index`). A newer reminder about
+    /// the same job, delivered to the same person, replaces it.
+    Nudge(u64),
+}
+
+/// A job link in its person's current epoch ([`party_epoch`]), naming where it was handed out.
+/// Signing out everywhere ends it, so a job link mailed before then can't open the job or the
+/// chapter page it links to. `expires` is `None` for no clock.
+pub(crate) fn mint_job_link(key: &[u8; 32], commitment_id: &str, party_id: &str, epoch: u64, ping: LinkPing,
+    expires: Option<DateTime<Utc>>) -> String
+{
+    let ping = match ping {
+        LinkPing::Nudge(i) => i.to_string(),
+        // A page's link, and (never minted) a legacy one: both are "page".
+        LinkPing::Page | LinkPing::Legacy => "page".to_string(),
+    };
+    mint_token_open(LINK_PING_LABEL, key, &[commitment_id, party_id, &epoch.to_string(), &ping], expires)
+}
+
+/// The job link a page shows its reader: replaced by no reminder, and good as long as a chapter
+/// page link (the page it was shown on).
+pub(crate) fn page_job_link(key: &[u8; 32], state: &HubState, rules: &LinkLifetimesPolicy, commitment_id: &str,
+    party_id: &str, now: DateTime<Utc>) -> String
+{
+    mint_job_link(key, commitment_id, party_id, party_epoch(state, party_id), LinkPing::Page,
+        Some(clock_of(rules, LinkKind::ChapterPage, now)))
+}
+
+/// The delivered reminder that replaced a link, if one did: a later reminder about the same job
+/// to the same person (`party_now`, as they are now). A reminder that failed to send replaces
+/// nothing, and neither a page's link nor a legacy one is ever replaced.
+pub(crate) fn superseded_by<'a>(c: &'a Commitment, party_now: &str, ping: LinkPing)
+    -> Option<&'a hub_lib::commitments::Delivery>
+{
+    let LinkPing::Nudge(about) = ping else { return None };
+    c.deliveries.iter().filter(|d| d.ok && d.party_id == party_now && d.about_index > about).last()
 }
 
 /// What a verified link says, and the digest the ledger records in place of the token.
@@ -939,6 +1019,8 @@ pub(crate) struct LinkClaim {
     pub digest: String,
     /// The epoch the link was minted in. [`verified_link`] holds it to the person's current one.
     pub epoch: u64,
+    /// Where it was handed out: [`verified_link`] refuses one a newer reminder replaced.
+    pub ping: LinkPing,
 }
 
 /// The claim with its party read as who they are now (K5b2): a link mailed to a contact keeps
@@ -956,10 +1038,30 @@ pub(crate) enum LinkError {
 }
 
 pub(crate) fn read_link(key: &[u8; 32], token: &str, now: DateTime<Utc>) -> Result<LinkClaim, LinkError> {
-    let (mut fields, digest, epoch) = read_token_at(LINK_MAC_LABEL, LINK_EPOCH_LABEL, key, token, 2, now)?;
-    let party_id = fields.pop().expect("two fields");
-    let commitment_id = fields.pop().expect("two fields");
-    Ok(LinkClaim { commitment_id, party_id, digest, epoch })
+    match read_token_at(LINK_MAC_LABEL, LINK_EPOCH_LABEL, key, token, 2, now) {
+        Ok((mut fields, digest, epoch)) => {
+            let party_id = fields.pop().expect("two fields");
+            let commitment_id = fields.pop().expect("two fields");
+            Ok(LinkClaim { commitment_id, party_id, digest, epoch, ping: LinkPing::Legacy })
+        }
+        Err(LinkError::Expired) => Err(LinkError::Expired),
+        Err(LinkError::Invalid) => {
+            let (f, digest) = read_token_with(LINK_PING_LABEL, key, token, 4, now, true)?;
+            let epoch: u64 = f[2].parse().map_err(|_| LinkError::Invalid)?;
+            let ping = match f[3].as_str() {
+                "page" => LinkPing::Page,
+                // One spelling per index: digits only, no leading zero.
+                n if n == "0" || (!n.starts_with('0') && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) =>
+                    LinkPing::Nudge(n.parse().map_err(|_| LinkError::Invalid)?),
+                _ => return Err(LinkError::Invalid),
+            };
+            // One spelling per epoch too.
+            if f[2] != epoch.to_string() {
+                return Err(LinkError::Invalid);
+            }
+            Ok(LinkClaim { commitment_id: f[0].clone(), party_id: f[1].clone(), digest, epoch, ping })
+        }
+    }
 }
 
 /// Where links point: `HUB_PUBLIC_BASE_URL`, the origin people reach the hub at. Unset, nudges
@@ -987,6 +1089,27 @@ pub(crate) struct LinkMinter<'a> {
     pub key: &'a [u8; 32],
     /// The joined site's page for members ([`member_site_url`]), if set.
     pub site: Option<&'a str>,
+    /// The chapter's link lifetimes, as its law has them when the listing is made (R10).
+    pub rules: &'a LinkLifetimesPolicy,
+}
+
+/// The chapter's link lifetimes now: its law's `link_lifetimes`, or every kind's default
+/// (PRD_JOINED_SITE_ROLE_SCOPED_VISIBILITY R10). Read once per request and passed down, so one
+/// mail or page states the same rule it mints under.
+pub(crate) async fn link_rules(s: &RestState) -> LinkLifetimesPolicy {
+    use hub_lib::law::HubLawExt;
+    s.law.read().await.as_ref().map(|l| l.link_lifetimes()).unwrap_or_default()
+}
+
+/// When a link of this kind, minted now, stops working: `None` for no clock.
+pub(crate) fn expiry_of(rules: &LinkLifetimesPolicy, kind: LinkKind, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    rules.of(kind).duration().map(|d| now + d)
+}
+
+/// [`expiry_of`] for a kind that always has a clock (every kind but a reminder's link).
+pub(crate) fn clock_of(rules: &LinkLifetimesPolicy, kind: LinkKind, now: DateTime<Utc>) -> DateTime<Utc> {
+    debug_assert!(!kind.allows_until_used());
+    expiry_of(rules, kind, now).unwrap_or_else(|| now + chrono::Duration::days(1))
 }
 
 /// Who a link's party is on the commitment now. A handoff can take someone off it.
@@ -1251,6 +1374,45 @@ fn link_error_page(e: LinkError) -> axum::response::Response {
     }
 }
 
+/// The page an expired link of a known kind shows: that it expired rather than never worked,
+/// how long such links work under the chapter's law, and what to do now (R10).
+pub(crate) fn link_expired_page(kind: LinkKind, rules: &LinkLifetimesPolicy) -> axum::response::Response {
+    link_page_response(StatusCode::GONE, "Link expired", &expired_html(kind, rules))
+}
+
+/// The words of [`link_expired_page`], for a page that has its own frame.
+pub(crate) fn expired_html(kind: LinkKind, rules: &LinkLifetimesPolicy) -> String {
+    let rule = match (kind, rules.of(kind)) {
+        (LinkKind::Attention, Lifetime::UntilUsed) => "until the job is done or a newer reminder replaces them".to_string(),
+        (LinkKind::Attention, l) => format!("for {}, or until a newer reminder replaces them", l.spoken()),
+        (LinkKind::SignIn, _) if rules.varies_by_role(kind) =>
+            format!("for {} from when you started, or less for some roles", rules.widest(kind).spoken()),
+        (LinkKind::SignIn, l) => format!("for {} from when you started", l.spoken()),
+        (_, l) => format!("for {}", l.spoken()),
+    };
+    format!("<h1>This link has expired</h1><p>{} work {rule}, as the chapter's rules set.</p><p>{}</p>",
+        esc(kind.noun()), esc(kind.way_forward()))
+}
+
+/// The page a reminder's link shows once a newer reminder about the same job replaced it (R10).
+/// It says so, and when, and points to the current one: the newer email, and on a joined site
+/// the person's own My tasks. It mints nothing: a replaced link is not a way to get a new one,
+/// neither the newer job link nor a chapter page link.
+fn superseded_page(state: &HubState, c: &Commitment, party_now: &str, newer: DateTime<Utc>) -> axum::response::Response {
+    let mut html = format!(
+        "<h1>This link was replaced by a newer reminder</h1>\
+         <p>We sent you a newer reminder about <strong>{}</strong> on {}. Only the newest reminder's link works, \
+         so nobody answers from an old one by mistake. Use the link in that email.</p>",
+        esc(&c.title), newer.format("%Y-%m-%d"));
+    if state.chapter.knows(party_now) {
+        match member_site_url() {
+            Some(site) => html.push_str(&format!("<p><a href=\"{}\">Or open My tasks</a>, which lists the job.</p>", esc(&site))),
+            None => html.push_str("<p>Your chapter page lists the job too, from the link in any email from the chapter.</p>"),
+        }
+    }
+    link_page_response(StatusCode::GONE, "Link replaced", &html)
+}
+
 /// The key and the claim, or the page to answer with instead. A link minted before its person
 /// last signed out everywhere reads as expired: it was theirs, and it is over.
 async fn verified_link(s: &RestState, token: &str) -> Result<LinkClaim, axum::response::Response> {
@@ -1263,10 +1425,21 @@ async fn verified_link(s: &RestState, token: &str) -> Result<LinkClaim, axum::re
                 "<h1>Something went wrong</h1><p>Please try again later.</p>"));
         }
     };
-    let claim = read_link(&key, token, Utc::now()).map_err(link_error_page)?;
+    let rules = link_rules(s).await;
+    let claim = read_link(&key, token, Utc::now()).map_err(|e| match e {
+        LinkError::Expired => link_expired_page(LinkKind::Attention, &rules),
+        e => link_error_page(e),
+    })?;
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
     if claim.epoch != party_epoch(&state, &claim.party_id) {
         return Err(link_error_page(LinkError::Expired));
+    }
+    // Replaced by a newer reminder (R10). A job that is closed says so instead: the link was used.
+    let party_now = state.invites.canonical_id(&claim.party_id);
+    if let Some(c) = state.commitments.get(&claim.commitment_id).filter(|c| c.resolved.is_none()) {
+        if let Some(newer) = superseded_by(c, &party_now, claim.ping) {
+            return Err(superseded_page(&state, c, &party_now, newer.at));
+        }
     }
     Ok(claim)
 }
@@ -1304,8 +1477,8 @@ pub(super) async fn link_page(
     let title = c.title.clone();
     let mut html = format!("<h1>{}</h1>", esc(&title));
     if let Some(r) = &c.resolved {
-        html.push_str(&format!("<p>This is closed: {} on {}.</p>",
-            commitments::outcome_str(r.outcome), r.at.format("%Y-%m-%d")));
+        html.push_str(&format!("<p>This is closed: {} on {}. The link has done its job, and there is nothing \
+            left to answer.</p>", commitments::outcome_str(r.outcome), r.at.format("%Y-%m-%d")));
         return link_page_response(StatusCode::OK, &title, &html);
     }
     let Some(role) = role_of(&state, c, &claim.party_id) else {
@@ -1346,10 +1519,19 @@ pub(super) async fn link_page(
     }
     html.push_str(&request_panel(&s, &state, c, &token));
     html.push_str("<p class=\"muted\">Your answer goes on the chapter's record, marked as sent from this link.</p>");
+    let rules = link_rules(&s).await;
+    // How long this link works, as the chapter's law sets it (R10).
+    let works = match claim.ping {
+        LinkPing::Nudge(_) => LinkKind::Attention.works(rules.of(LinkKind::Attention)),
+        LinkPing::Page => format!("This link works for {} from the page that showed it.",
+            rules.of(LinkKind::ChapterPage).spoken()),
+        LinkPing::Legacy => "This link is from an older email, and keeps the date it was sent with.".to_string(),
+    };
+    html.push_str(&format!("<p class=\"muted\">{}</p>", esc(&works)));
     if state.chapter.knows(&claim.party_id) {
         if let Ok(Some(key)) = read_link_key(&s.paths.root) {
             html.push_str(&format!("<p><a href=\"/h/{}\">Your chapter page</a></p>",
-                esc(&mint_home_at(&key, &claim.party_id, party_epoch(&state, &claim.party_id), Utc::now()))));
+                esc(&mint_home_for(&key, &claim.party_id, party_epoch(&state, &claim.party_id), &rules, Utc::now()))));
         }
     }
     link_page_response(StatusCode::OK, &title, &html)
@@ -1879,6 +2061,104 @@ mod tests {
         DeliveredBody { commitment_id: id.into(), about_index, party_id: party.to_string(), channel: "email".into(), ok }
     }
 
+    /// PRD_JOINED_SITE_ROLE_SCOPED_VISIBILITY R10, through the real router: a reminder's link has
+    /// no clock. It works until the job is done, or until a newer reminder about the same job is
+    /// delivered to the same person; then it says it was replaced, and when, and points on. A send
+    /// that failed replaces nothing.
+    #[tokio::test]
+    async fn a_reminders_link_lasts_until_used_or_replaced_by_a_newer_reminder() {
+        let (_tmp, s, alex, sam, _lee, role) = chapter().await;
+        let id = open(&s, member(alex), member(sam), role).await.unwrap();
+        address(&s, alex, "alex@example.org").await;
+        address(&s, sam, "sam@example.org").await;
+        let base = "https://hub.example.org";
+        let listed = || async { list_nudges(&s, Some(base.to_string())).await.unwrap()["nudges"].as_array().unwrap().clone() };
+        let token_of = |r: &serde_json::Value| r["link"].as_str().unwrap().strip_prefix("https://hub.example.org/c/").unwrap().to_string();
+
+        // The first reminders: Sam's names the entry it is about, and has no clock.
+        let rows = listed().await;
+        let key = read_link_key(&s.paths.root).unwrap().unwrap();
+        let (alex_link, sam_first) = (token_of(row(&rows, alex)), token_of(row(&rows, sam)));
+        let first_about = row(&rows, sam)["about_index"].as_u64().unwrap();
+        let claim = read_link(&key, &sam_first, Utc::now() + chrono::Duration::days(3650)).expect("no clock");
+        assert_eq!(claim.ping, LinkPing::Nudge(first_about));
+        assert!(row(&rows, sam)["body"].as_str().unwrap().contains("This link works until you answer or we send a newer reminder."));
+        assert_eq!(listed().await.iter().map(token_of).collect::<Vec<_>>(), rows.iter().map(token_of).collect::<Vec<_>>(),
+            "listing again mints the same links: a link without a clock has nothing that moves");
+        record_delivery(&s, report(&id, first_about, sam, true)).await.unwrap();
+        let (status, page) = call(&s, "GET", &format!("/c/{sam_first}")).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert!(page.contains("This link works until you answer or we send a newer reminder."), "{page}");
+
+        // Alex is stuck: the job goes to Sam, and Sam is owed a newer reminder about the same job.
+        assert_eq!(call(&s, "POST", &format!("/c/{alex_link}/stuck")).await.0, StatusCode::OK);
+        let rows = listed().await;
+        let newer = row(&rows, sam);
+        let (sam_second, second_about) = (token_of(newer), newer["about_index"].as_u64().unwrap());
+        assert!(second_about > first_about);
+        // Owed, or sent and failed, it replaces nothing yet.
+        assert_eq!(call(&s, "GET", &format!("/c/{sam_first}")).await.0, StatusCode::OK, "listed is not sent");
+        record_delivery(&s, report(&id, second_about, sam, false)).await.unwrap();
+        assert_eq!(call(&s, "GET", &format!("/c/{sam_first}")).await.0, StatusCode::OK, "a failed send replaces nothing");
+
+        // Delivered, it replaces the first: the old link says so and points to the newer one, and
+        // answers nothing.
+        record_delivery(&s, report(&id, second_about, sam, true)).await.unwrap();
+        let (status, page) = call(&s, "GET", &format!("/c/{sam_first}")).await;
+        assert_eq!(status, StatusCode::GONE, "{page}");
+        assert!(page.contains("replaced by a newer reminder") && page.contains("Venue AV")
+            && page.contains("Use the link in that email"), "{page}");
+        assert!(!page.contains("has expired") && !page.contains(&sam_second), "replaced, not expired; and no new link from an old one: {page}");
+        let before = s.ledger.lock().await.len();
+        let (status, page) = call(&s, "POST", &format!("/c/{sam_first}/take")).await;
+        assert_eq!(status, StatusCode::GONE, "{page}");
+        assert_eq!(s.ledger.lock().await.len(), before, "a replaced link answers nothing");
+        // Alex's own link is about Alex: Sam's reminder replaces nothing of his.
+        assert_eq!(call(&s, "GET", &format!("/c/{alex_link}")).await.0, StatusCode::OK);
+
+        // The newer link works, until it is used: done, it says the job is closed.
+        let (status, page) = call(&s, "GET", &format!("/c/{sam_second}")).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(call(&s, "POST", &format!("/c/{sam_second}/done")).await.0, StatusCode::OK);
+        let (status, page) = call(&s, "GET", &format!("/c/{sam_second}")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(page.contains("This is closed: done") && page.contains("done its job"), "{page}");
+        assert_eq!(call(&s, "POST", &format!("/c/{sam_second}/update")).await.0, StatusCode::CONFLICT, "a used link answers nothing");
+    }
+
+    /// R10: when the law gives reminders' links a clock, a mail says so, and an expired link says
+    /// it expired (not that it was replaced), how long such links work, and the way on.
+    #[tokio::test]
+    async fn an_expired_link_says_it_expired_and_how_long_such_links_work() {
+        let (_tmp, s, alex, sam, _lee, role) = chapter().await;
+        *s.law.write().await = Some(hub_lib::law::Law::parse_and_validate(
+            "version: \"1.0.0\"\nlink_lifetimes:\n  attention: 2d\n").unwrap());
+        let id = open(&s, member(alex), member(sam), role).await.unwrap();
+        address(&s, sam, "sam@example.org").await;
+        let rows = list_nudges(&s, Some("https://hub.example.org".into())).await.unwrap()["nudges"].as_array().unwrap().clone();
+        let sam_row = row(&rows, sam);
+        assert!(sam_row["body"].as_str().unwrap().contains("This link works for 2 days, or until we send a newer reminder."), "{sam_row}");
+        let key = read_link_key(&s.paths.root).unwrap().unwrap();
+        let token = sam_row["link"].as_str().unwrap().rsplit('/').next().unwrap().to_string();
+        assert!(read_link(&key, &token, Utc::now() + chrono::Duration::hours(47)).is_ok());
+        assert_eq!(read_link(&key, &token, Utc::now() + chrono::Duration::hours(49)), Err(LinkError::Expired));
+
+        // One whose clock has run out, read through the router.
+        let past = Utc::now() - chrono::Duration::minutes(1);
+        let old = mint_job_link(&key, &id, &sam.to_string(), 0, LinkPing::Nudge(sam_row["about_index"].as_u64().unwrap()),
+            Some(past));
+        let (status, page) = call(&s, "GET", &format!("/c/{old}")).await;
+        assert_eq!(status, StatusCode::GONE, "{page}");
+        assert!(page.contains("This link has expired")
+            && page.contains("Links in reminders work for 2 days, or until a newer reminder replaces them")
+            && page.contains("next reminder about it carries a fresh link"), "{page}");
+        assert!(!page.contains("replaced by a newer reminder"), "expired, not replaced: {page}");
+        // A clockless form of the same link is not the hub's: the expiry is under the MAC.
+        let forged = old.replacen(&format!(".{}.", past.timestamp()), ".0.", 1);
+        assert_ne!(forged, old);
+        assert_eq!(call(&s, "GET", &format!("/c/{forged}")).await.0, StatusCode::NOT_FOUND);
+    }
+
     #[tokio::test]
     async fn the_carrier_is_told_what_is_owed_and_its_report_closes_it() {
         let (_tmp, s, alex, sam, _lee, role) = chapter().await;
@@ -2165,7 +2445,8 @@ mod tests {
         let id = open(&s, member(alex), member(sam), role).await.unwrap();
         address(&s, alex, "alex@example.org").await;
         let key = { let _serial = COMMITMENT_LOCK.lock().await; link_key_or_create(&s.paths.root).unwrap() };
-        let minter = LinkMinter { base: "https://hub.example.org", key: &key, site: None };
+        let rules = LinkLifetimesPolicy::default();
+        let minter = LinkMinter { base: "https://hub.example.org", key: &key, site: None, rules: &rules };
         let state = { let l = s.ledger.lock().await; s.projected(&l) };
         let rows = due_nudges(&state, &load_book(&s).unwrap(), Utc::now(), Some(&minter));
         let a = row(&rows, alex);
@@ -2173,7 +2454,8 @@ mod tests {
         let token = link.strip_prefix("https://hub.example.org/c/").expect("the public base");
         let claim = read_link(&key, token, Utc::now()).unwrap();
         assert_eq!((claim.commitment_id, claim.party_id), (id.clone(), alex.to_string()));
-        assert!(a["body"].as_str().unwrap().ends_with(link), "{a}");
+        // The mail says how long the link works, as the law sets it (R10): by default, no clock.
+        assert!(a["body"].as_str().unwrap().ends_with(&format!("{link}\nThis link works until you answer or we send a newer reminder.")), "{a}");
         // The backup's row carries the backup's link, not the owner's.
         let sam_link = row(&rows, sam)["link"].as_str().unwrap().rsplit('/').next().unwrap().to_string();
         assert_eq!(read_link(&key, &sam_link, Utc::now()).unwrap().party_id, sam.to_string());
@@ -2193,13 +2475,14 @@ mod tests {
         let state = { let l = s.ledger.lock().await; s.projected(&l) };
         let book = load_book(&s).unwrap();
         let site = "https://site.example.org/my-tasks";
-        let joined = LinkMinter { base: "https://hub.example.org", key: &key, site: Some(site) };
+        let rules = LinkLifetimesPolicy::default();
+        let joined = LinkMinter { base: "https://hub.example.org", key: &key, site: Some(site), rules: &rules };
         let rows = due_nudges(&state, &book, Utc::now(), Some(&joined));
         let a = row(&rows, alex);
         let link = a["link"].as_str().expect("a hub job link");
         let body = a["body"].as_str().unwrap();
-        assert!(link.starts_with("https://hub.example.org/c/") && body.ends_with(link) && !body.contains(site), "{body}");
-        let today = LinkMinter { base: "https://hub.example.org", key: &key, site: None };
+        assert!(link.starts_with("https://hub.example.org/c/") && body.contains(&format!("{link}\n")) && !body.contains(site), "{body}");
+        let today = LinkMinter { base: "https://hub.example.org", key: &key, site: None, rules: &rules };
         let before = due_nudges(&state, &book, Utc::now(), Some(&today));
         assert!(row(&before, alex)["body"].as_str().unwrap().contains("https://hub.example.org/c/"));
         assert_eq!(rows.len(), before.len(), "the site changes links, not who is nudged");
