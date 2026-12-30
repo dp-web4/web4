@@ -598,9 +598,43 @@ pub(crate) async fn app_checklist_set(
     }).await
 }
 
+#[derive(Deserialize)]
+pub(crate) struct AddressBody {
+    address: String,
+}
+
+/// `POST /app/v1/me/addresses`: ask to add an address to one's own account (R9). A link goes to
+/// the new address; it counts once that link is opened and its button pressed. The answer is
+/// `mailed` whether or not the address can be added, so it says nothing about anyone else's.
+///
+/// surface: app_address_ask   act: mail a confirmation link to an address a signed-in person typed
+/// S: low/reversible [construct: one mail; nothing is stored but a request in memory for a day]
+/// R: n/a   W: pass [construct: a signed-in chapter person; at most a few links waiting per person;
+///    no mail to an address someone in the chapter already has]
+/// O: n/a   A: n/a [construct: the record is written when the link is used: ChapterAddressChanged]   V: n/a
+/// verdict: PASS
+pub(crate) async fn app_address_add(
+    State(s): State<RestState>, headers: axum::http::HeaderMap, Json(body): Json<AddressBody>,
+) -> axum::response::Response {
+    write(s, headers, true, |s, a| async move { ask_to_add(&s, &a.me, &body.address).await }).await
+}
+
+/// `POST /app/v1/me/addresses/remove`: take one of one's own extra addresses off. It no longer
+/// signs the person in. The primary stays.
+pub(crate) async fn app_address_remove(
+    State(s): State<RestState>, headers: axum::http::HeaderMap, Json(body): Json<AddressBody>,
+) -> axum::response::Response {
+    write(s, headers, true, |s, a| async move {
+        let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
+        let person = me_as_person(&state, &a.me)?;
+        let index = remove_address(&s, &person, &body.address, &a.me, a.ev.via, None).await?;
+        Ok(recorded(index, serde_json::json!({})))
+    }).await
+}
+
 /// The contract's writes, as OpenAPI names them: path, operation id, what it does, and the
 /// schema of its body (empty: no body).
-pub(crate) const APP_WRITES: [(&str, &str, &str, &str); 21] = [
+pub(crate) const APP_WRITES: [(&str, &str, &str, &str); 23] = [
     ("/app/v1/jobs/{job_id}/{act}", "JobAnswer", "Say where a job stands: ack, update, done, stuck, handoff or take.", ""),
     (SKIP_PATH, "SkipJob", "Skip a job opened from a checklist step the chapter marks skippable (the job's `skippable`). \
         Its owner, its backup, a lead of its committee, or a chapter lead. The job closes as skipped, not done; nobody is \
@@ -629,6 +663,11 @@ pub(crate) const APP_WRITES: [(&str, &str, &str, &str); 21] = [
     ("/app/v1/proposals/{proposal_id}/{what}", "ProposalAct", "Confirm or discard something that is waiting for a second person.", ""),
     ("/app/v1/me/signout", "SignOutEverywhere", "End every session issued for the caller.", ""),
     ("/app/v1/prefs", "SetPrefs", "Change how, and about what, the chapter reaches the caller.", "Prefs"),
+    ("/app/v1/me/addresses", "AddMyAddress", "Ask to add an email address to the caller's own account. A link goes to that \
+        address, and the address counts once the link is opened and its button pressed. Answers mailed, whether or not the \
+        address can be added.", "AddressBody"),
+    ("/app/v1/me/addresses/remove", "RemoveMyAddress", "Take one of the caller's extra addresses off. The primary, where \
+        mail goes, stays.", "AddressBody"),
     ("/app/v1/join", "Join", "Ask to hear from the chapter. No session needed. Nothing is kept until the address confirms; \
         the answer is the same whether or not the address is known or waiting.", "JoinBody"),
     (REPORTS_PATH, "Report", "Say that something happened on your side. For a registered client's server, signed with its key; \
@@ -645,8 +684,9 @@ pub(crate) fn write_schemas() -> serde_json::Value {
     let s = || json!({ "type": "string" });
     json!({
         "WriteAnswer": { "type": "object", "required": ["result"], "properties": {
-            "result": { "type": "string", "enum": ["recorded", "waiting", "refused"],
-                "description": "recorded: done. waiting: sent to a second person. refused: not done, see error." },
+            "result": { "type": "string", "enum": ["recorded", "waiting", "refused", "mailed"],
+                "description": "recorded: done. waiting: sent to a second person. refused: not done, see error. \
+                    mailed: a confirmation link was sent (AddMyAddress)." },
             "record_index": { "type": "integer", "description": "Where a reader finds the entry. With recorded." },
             "proposal_id": { "type": "string", "description": "What is waiting. With waiting, and on proposal routes." },
             "can_step_up": { "type": "boolean", "description": "With waiting: the person could do it alone on stronger evidence." },
@@ -741,6 +781,14 @@ pub(crate) fn write_schemas() -> serde_json::Value {
             "committees": { "type": "array", "items": s() },
         } },
         "ReportBody": report_schema(),
+        "AddressBody": { "type": "object", "required": ["address"], "additionalProperties": false, "properties": {
+            "address": { "type": "string", "format": "email" },
+        } },
+        "Addresses": { "type": "object", "required": ["extra"], "properties": {
+            "primary": { "type": ["string", "null"], "format": "email", "description": "Where the chapter's mail goes." },
+            "extra": { "type": "array", "items": { "type": "string", "format": "email" },
+                "description": "Other addresses that sign the caller in and identify their mail." },
+        } },
     })
 }
 

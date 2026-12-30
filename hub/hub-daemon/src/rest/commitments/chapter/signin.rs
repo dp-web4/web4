@@ -629,8 +629,8 @@ pub(crate) async fn oauth_mail(
     let address = form.get("address").map(|a| a.trim().to_lowercase()).unwrap_or_default();
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
     let book = load_book(&s).unwrap_or_default();
-    let party = chapter_people(&state).into_iter()
-        .find(|p| book.address_of(p).is_some_and(|a| a.trim().eq_ignore_ascii_case(&address)));
+    // Any of the person's addresses (R9), not only the one mail goes to.
+    let party = person_by_address(&state, &book, &address);
     let client_name = state.chapter.live_client(&p.client_id).map(|c| c.name.clone());
     if let (Some(party), Some(client_name), Ok(key)) = (party, client_name, {
         let _serial = COMMITMENT_LOCK.lock().await;

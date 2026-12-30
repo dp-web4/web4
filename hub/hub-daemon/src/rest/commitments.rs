@@ -15,7 +15,7 @@
 //! loser of a resolution race is answered with what won (§4.1). K2's sweep takes the same lock.
 use super::*;
 use hub_lib::commitments::{
-    self, AckVia, Commitment, Contact, ContactBook, MemberAddress, MoveKind, Outcome, PartyKind, PartyRef, Refusal,
+    self, AckVia, Commitment, Contact, ContactBook, ExtraAddress, MemberAddress, MoveKind, Outcome, PartyKind, PartyRef, Refusal,
 };
 
 mod invites;
@@ -512,6 +512,7 @@ async fn erase_contact(s: &RestState, party_id: &str) -> Result<serde_json::Valu
     if book.contacts.remove(party_id).is_none() {
         return Err(ApiError::not_found(format!("no contact {party_id}")));
     }
+    book.erase_extras(party_id);
     book.save(&book_path(s)).map_err(ApiError::internal)?;
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
     let still_named: Vec<&str> = state.commitments.values()

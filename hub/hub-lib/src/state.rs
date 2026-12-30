@@ -1698,6 +1698,7 @@ impl HubState {
             | HubEvent::ChapterCitizenJoined { .. }
             | HubEvent::ChapterCitizenLeft { .. }
             | HubEvent::ChapterPrefsChanged { .. }
+            | HubEvent::ChapterAddressChanged { .. }
             | HubEvent::ChapterEventListed { .. }
             | HubEvent::ChapterRecapPublished { .. }
             | HubEvent::ChapterBroadcastSent { .. }

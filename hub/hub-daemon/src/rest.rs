@@ -2666,6 +2666,11 @@ pub fn router(state: RestState) -> Router {
         .route("/app/v1/proposals", get(commitments::app_proposals))
         .route("/h/:token/people/add", post(commitments::home_people_add))
         .route("/h/:token/people/set", post(commitments::home_people_set))
+        .route("/h/:token/people/address", post(commitments::home_people_address))
+        // A person's several addresses (PRD_JOINED_SITE_ROLE_SCOPED_VISIBILITY R9): the link that confirms one.
+        .route("/addresses/confirm/:token", get(commitments::address_confirm_page).post(commitments::address_confirm))
+        .route("/app/v1/me/addresses", get(commitments::app_addresses).post(commitments::app_address_add))
+        .route("/app/v1/me/addresses/remove", post(commitments::app_address_remove))
         .route("/h/:token/committees/add", post(commitments::home_committee_add))
         .route("/h/:token/invite", post(commitments::home_invite_all))
         // Chapter roles (PRD_CHAPTER_ROLES_INTAKE_MEMBERSHIP §3a): offer a place, answer one, hand one back.

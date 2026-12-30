@@ -963,6 +963,14 @@ pub(crate) async fn app_people(State(s): State<RestState>, headers: axum::http::
     Ok(app_json(&people_view(&state, &book)))
 }
 
+/// `GET /app/v1/me/addresses`: the caller's own addresses (R9). Never anyone else's: a person's
+/// addresses are theirs (R3), and chapter leads see them only in the roster admin.
+pub(crate) async fn app_addresses(State(s): State<RestState>, headers: axum::http::HeaderMap) -> Result<axum::response::Response, ApiError> {
+    let (state, book, viewer) = asking(&s, &headers).await?;
+    let me = signed_in(&viewer)?;
+    Ok(app_json(&my_addresses(&state, &book, me)))
+}
+
 /// `GET /app/v1/checklist`: the chapter's event checklist, for a chapter person. `custom` says
 /// whether the chapter's leads set it or it is the hub's built-in one.
 pub(crate) async fn app_checklist(State(s): State<RestState>, headers: axum::http::HeaderMap) -> Result<axum::response::Response, ApiError> {
@@ -979,7 +987,7 @@ pub(crate) async fn app_openapi() -> axum::response::Response {
 
 /// The routes of the contract, as OpenAPI names them. The router and the description are both
 /// checked against this list (see the tests), so a route can't ship undescribed.
-pub(crate) const APP_ROUTES: [(&str, &str, &str); 12] = [
+pub(crate) const APP_ROUTES: [(&str, &str, &str); 13] = [
     ("/app/v1/openapi.json", "Contract", "This description."),
     ("/app/v1/chapter", "Chapter", "The public chapter: front page content, events, committees."),
     ("/app/v1/me", "Me", "Who the hub takes the caller to be, their roles, and what needs them."),
@@ -992,6 +1000,8 @@ pub(crate) const APP_ROUTES: [(&str, &str, &str); 12] = [
     ("/app/v1/proposals", "Proposals", "What is waiting for a second person: what the caller asked for, and what they can confirm."),
     ("/app/v1/prefs", "Prefs", "How, and about what, the chapter reaches the caller."),
     ("/app/v1/checklist", "Checklist", "The chapter's event checklist: the one its leads set, or the built-in one. Chapter people only."),
+    ("/app/v1/me/addresses", "MyAddresses", "The caller's own email addresses: the primary, where mail goes, and the extra ones \
+        that also sign them in. Only ever the caller's."),
 ];
 
 fn openapi() -> serde_json::Value {
@@ -1016,6 +1026,7 @@ fn openapi() -> serde_json::Value {
         ("/app/v1/proposals", list("Waiting")),
         ("/app/v1/prefs", r("Prefs")),
         ("/app/v1/checklist", r("Checklist")),
+        ("/app/v1/me/addresses", r("Addresses")),
     ].into_iter().collect();
     let refusal = |what: &str| json!({ "description": what,
         "content": { "application/json": { "schema": r("Refusal") } } });

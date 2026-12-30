@@ -50,6 +50,8 @@ mod filtered;
 pub(crate) use filtered::*;
 mod messages;
 pub(crate) use messages::*;
+mod addresses;
+pub(crate) use addresses::*;
 
 const HOME_LABEL: &[u8] = b"web4-hub chapter home v1\n";
 /// A chapter link minted after its person signed out everywhere: it also names their epoch.
@@ -288,6 +290,10 @@ pub(crate) struct IntakeMessage {
     /// It failed the sender check, in a way that doesn't set it aside.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub failed_check: bool,
+    /// The chapter person the sender's address belongs to, by any of their addresses (R9), when
+    /// it is one. Off the ledger with the rest of the message (C3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_party: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -1435,6 +1441,10 @@ pub(crate) fn request_head(s: &RestState, state: &HubState, c: &Commitment, owne
         Some(m) => {
             html.push_str(&format!("<h1>{}</h1><p><b>{}</b> &lt;{}&gt;<br><span class=\"muted\">{}</span></p><pre>{}</pre>",
                 esc(&m.subject), esc(&m.from_name), esc(&m.from_address), esc(&local_time(m.received_at)), esc(&m.excerpt)));
+            if let Some(p) = m.from_party.as_deref().filter(|p| knows(state, p)) {
+                html.push_str(&format!("<p class=\"muted\">From {}, who is in the chapter.</p>",
+                    esc(&name_by_id(state, &load_book(s).unwrap_or_default(), p))));
+            }
             if m.failed_check {
                 html.push_str("<p class=\"standing\">This failed the sender check, so it may not be from who it says. Forwarded mail \
                     can fail it too. Be careful with links and requests for money.</p>");
@@ -1744,8 +1754,14 @@ pub(crate) async fn intake(s: &RestState, body: IntakeBody) -> Result<serde_json
         received_at: body.received_at.unwrap_or(now),
         taken_at: Some(now),
         failed_check: false,
+        from_party: None,
     };
     let _serial = COMMITMENT_LOCK.lock().await;
+    {
+        // Known by any of their addresses: a reply from a second address is still that person.
+        let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
+        mail.from_party = person_by_address(&state, &load_book(s).unwrap_or_default(), &mail.from_address).map(|p| p.party_id);
+    }
     let requests = load_intake(&s.paths.root)?;
     // A message already on its way to being a request was let through once. It isn't judged again.
     if !requests.requests.values().any(|m| m.message_id == mail.message_id) {
@@ -1795,6 +1811,7 @@ pub(crate) async fn open_request(s: &RestState, mail: IntakeMessage) -> Result<s
     let received_at = file.requests.get(&request_id).map(|m| m.received_at).unwrap_or(mail.received_at);
     // The message goes to the intake file first: a job whose message is missing is worse than a
     // stored message whose job failed to open (the carrier retries, and the retry finishes it).
+    let from_party = file.requests.get(&request_id).map_or_else(|| mail.from_party.clone(), |m| m.from_party.clone());
     if !resumed {
         file.requests.insert(request_id.clone(), mail);
         save_intake(&s.paths.root, &file)?;
@@ -1819,7 +1836,8 @@ pub(crate) async fn open_request(s: &RestState, mail: IntakeMessage) -> Result<s
         request_id: request_id.clone(), commitment_id: commitment_id.clone(),
         committee_id: inbox.committee_id.clone(), channel: "email".into(), received_at,
     }).await?;
-    Ok(serde_json::json!({ "received": true, "request_id": request_id, "commitment_id": commitment_id, "entry_index": index }))
+    Ok(serde_json::json!({ "received": true, "request_id": request_id, "commitment_id": commitment_id, "entry_index": index,
+        "from_party": from_party }))
 }
 
 /// `POST /admin/api/chapter/events` — the operator plans an event on a lead's behalf.
@@ -2024,7 +2042,7 @@ pub(crate) fn due_notices_to(
     }
     // Someone asked to join: one confirmation, to the address they typed. Nothing about them is
     // in the contact book yet, so these rows carry the address themselves.
-    for row in join_notices(chapter, base, key, now) {
+    for row in join_notices(chapter, base, key, now).into_iter().chain(address_notices(chapter, base, key, now)) {
         let id = row["notice_id"].as_str().unwrap_or_default();
         if !file.sent.contains(id) && file.failures.get(id).copied().unwrap_or(0) < NOTICE_MAX_ATTEMPTS {
             out.push(row);
@@ -2175,17 +2193,18 @@ pub(crate) async fn add_person(
         return Err(ApiError::bad_request("give their name (up to 64 characters)"));
     }
     let mut book = load_book(s)?;
-    let existing = book.contacts.iter().find(|(_, c)| c.address.eq_ignore_ascii_case(&address)).map(|(id, _)| id.clone());
-    let party_id = match existing {
-        Some(id) => id,
+    // Known by any of their addresses (R9): one person, one entry.
+    let existing = book.holder_of(&address);
+    let party = match existing {
+        Some(p) => p,
         None => {
             let id = Uuid::new_v4().to_string();
             book.contacts.insert(id.clone(), Contact { name: name.to_string(), address, added_at: Utc::now() });
             book.save(&book_path(s)).map_err(ApiError::internal)?;
-            id
+            PartyRef { party_id: id, kind: PartyKind::Contact }
         }
     };
-    let person = canonical(&state, &PartyRef { party_id: party_id.clone(), kind: PartyKind::Contact });
+    let person = canonical(&state, &party);
     let mut leads = without(&k.leads, &state, &person.party_id);
     let mut members = without(&k.members, &state, &person.party_id);
     let was_lead = is_lead_of(&state, &k, &person.party_id);
@@ -2365,7 +2384,10 @@ pub(crate) async fn leave(s: &RestState, me: &str, via: AckVia, digest: Option<S
     replace_backup(s, me, me, via, digest, true).await?;
     let mut book = load_book(s)?;
     let contact_id = state.invites.contact_of(me).map(str::to_string).unwrap_or_else(|| me.to_string());
-    if book.contacts.remove(&contact_id).is_some() {
+    let had_extras = book.extra.iter().any(|e| e.party.party_id == contact_id || e.party.party_id == me);
+    book.erase_extras(&contact_id);
+    book.erase_extras(me);
+    if book.contacts.remove(&contact_id).is_some() || had_extras {
         book.save(&book_path(s)).map_err(ApiError::internal)?;
     }
     let mut file = load_notices(&s.paths.root)?;
@@ -2582,6 +2604,7 @@ fn roster_html(state: &HubState, book: &ContactBook, token: &str, me: &str, invi
         }
     }
     html.push_str("</details>");
+    html.push_str(&roster_addresses_html(state, book, &tok, &people));
     html.push_str(&format!("<details><summary>Start a committee</summary><form method=\"post\" action=\"/h/{tok}/committees/add\" class=\"stack\">\
         <label>Name<input name=\"name\" required maxlength=\"48\"></label>\
         <label>What it does<input name=\"purpose\" maxlength=\"200\"></label>\
@@ -2646,7 +2669,7 @@ mod tests {
             let mut file = load_intake(&s.paths.root).unwrap();
             file.requests.insert(rid.clone(), IntakeMessage { message_id: "<half@example.org>".into(),
                 from_name: "Venue Person".into(), from_address: "venue@example.org".into(), subject: "Hosting?".into(),
-                excerpt: "We'd love to.".into(), received_at: Utc::now(), taken_at: None, failed_check: false });
+                excerpt: "We'd love to.".into(), received_at: Utc::now(), taken_at: None, failed_check: false, from_party: None });
             save_intake(&s.paths.root, &file).unwrap();
         }
         assert!(state_of(&s).chapter.requests.is_empty() && state_of(&s).commitments.is_empty());
