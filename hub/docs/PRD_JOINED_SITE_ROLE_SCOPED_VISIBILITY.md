@@ -1,0 +1,164 @@
+# PRD: A chapter's Hub reached only through its site, with visibility scoped by user and role
+
+**Status:** proposed, 2026-12-29. dp-directed. Design PRD, not started.
+**Owner:** dp
+**Author:** nomad-claude
+**Builds on, do not duplicate:**
+
+- `PRD_ROLE_ENTITIES_AND_SUBROLES.md`: role entities, fractal sub-roles, authority by occupancy, delegation down.
+- `PRD_ROLE_SCOPE_BRIDGE.md`: occupancy, clearance classes, and the rule that reach is the intersection of clearance and role scope.
+- `PRD_CHAPTER_ROLES_INTAKE_MEMBERSHIP.md`: Membership, Relations, Intake and chapter lead as formal roles.
+- `PRD_CHAPTER_PRODUCT.md`: the chapter page and its "who does what" view. **This PRD amends that view for joined sites (§3).**
+- The joined site's identity spec, recorded in the site fork as `docs/hub-identity-and-roles.md` (dp, 2026-12-25): the role ladder and its per-point status.
+
+---
+
+## 0. Directives (dp, verbatim)
+
+2026-12-29:
+
+> hub should be accessed through the site not separately. visibility into the hub should be scoped by user and their roles, as previously discussed.
+
+2026-12-25 (the "previously discussed" part, from the site's identity spec):
+
+> 1. anyone can create an account with email or google (apple later).
+> 2. an account can have multiple hub roles associated with it. default is just plain external user.
+> 3. roles can have authority to assign roles (chapter leads), the authority is fractally delegable (committe lead can assign committe sub-roles).
+> 4. login is passwordless, per-session with a timed expiration.
+> 5. when logged in, there should be a dropdown for which available role the user wants to fill at the moment
+> 6. what they see and can do is scoped to the role
+>
+> note that generic user is NOT a chapter member by default - that is a more privileged role. hierarchy is 'user - member - core team - <chapter team roles> - chapter leads'. site admin is a chapter team role.
+>
+> a maintainer role is separate still, tristan and hub agent are both filling it.
+
+## 1. The problem
+
+The chapter kit was written for a hub that people reach directly. Its rule was that **everyone in the chapter can see who does what**: committees, leads, people, and who owns each open job (`examples/chapter/README.md`, `PRD_CHAPTER_PRODUCT.md` §"Anyone in the chapter").
+
+A **joined site** changes both halves of that:
+
+- **Entry.** People reach the chapter through its site: Join, My tasks, the Studio. A second, separate Hub address for members splits the chapter in two. People don't know which one to use, and they get two ways in that each need securing.
+- **Visibility.** The site already distinguishes a plain account from a member, core team, chapter team roles and chapter leads. A chapter-wide "everyone sees everything" view leaks what the ladder is meant to scope. Examples are a sponsor's terms, a volunteer's contact details, and a draft partner recap.
+
+The first content that needs scoping is already here. The Portland chapter's partnerships and operations SOPs, effective 2026-11-24, are **SOP-PDX-OPS-002** (event staffing, tiered governance and volunteer operations) and **SOP-PDX-PTR-001** (post-event partner activation reporting). They name roles (Event Lead, Lead Support, Backup Lead, Partnerships Lead), set deadlines counted from the event date, and carry personal and commercial data that only some roles should see (§6).
+
+## 2. Requirements
+
+**R1. One way in.** Members reach Hub only through the site.
+
+- Every member-facing surface Hub offers is shown inside the site: My tasks, the whole-chapter view, committee pages, checklists, the chapter record. Hub links in mail (nudges, notices, "your part of this event") open the matching site page, not a Hub page.
+- The one-time "Connect my membership" check may pass through Hub's sign-in, but it returns to the site. No member ever needs a Hub address, and none is published to members.
+- Operator and maintainer access is separate, and stays as it is (the operator plane never exposed; maintainer per §R2).
+- Whether Hub's public front page stays a Hub-served page or moves into the site is open (Q5).
+
+**R2. The ladder, and the active role.** As dp's 12-25 spec:
+
+- Inside one chapter, from least to most privilege: **user** (any account, the default, not a member) → **member** (always granted) → **core team** → **chapter team roles** (named: site admin, Partnerships, Lead Support, Membership, Relations, Intake, committee roles and their sub-roles) → **chapter leads**.
+- **Maintainer** sits outside the ladder: it runs the site and the hub and holds no chapter role or power to grant one.
+- One account holds many roles. Grants delegate down, inside the granter's scope, and each one records who gave it under which role (`PRD_ROLE_ENTITIES_AND_SUBROLES.md`).
+- A signed-in person **picks the role they're acting as**. The site carries that active role in the session and sends it with every Hub call. Hub checks that the account really holds it (occupancy), then answers as that role. Acting as a lower role shows less, never more.
+
+**R3. Every Hub object has an audience.** What a person sees follows their user identity and active role:
+
+- **Always visible to the person themselves:** their own jobs, as owner or backup, and anything addressed to them.
+- **Everything else** carries an **audience**, the set of roles that may see it. A role sees what its audience includes, plus what roles below it on the same branch may see.
+- **Defaults** (the chapter leads may change them):
+  - a checklist job: the event's team (owner, backup, named helpers), core team and chapter leads;
+  - a committee's jobs and needs: that committee, core team and chapter leads;
+  - the chapter record: chapter leads, plus each entry's own actors.
+- **A member** sees the chapter's public events, their own jobs, and posted needs they may help with ("I can help"). They don't see other people's jobs.
+- **A plain user** sees only what's public.
+- **Q2 is open:** may someone see that a job exists (its title) without being able to open it?
+
+**R4. Enforced at the source, not in the interface.**
+
+- Hub evaluates the audience on every read: page, API and feed, with the active role from R2. The site's database does the same for its own rows (row-level security keyed on the active role, not on the union of all grants).
+- Counts and badges are computed after scoping, so they leak nothing either.
+- The record keeps every entry, and **reading** it is scoped by the same rule.
+
+**R5. Checklist steps can name their audience.**
+
+- The chapter checklist (`examples/chapter/CLIENTS.md`, "The chapter's checklist") gains an optional `audience` field per step: role names (for example `partnership`, `lead-support`). When it's left out, the R3 default for checklist jobs applies.
+- The existing `team` field still says who **owns** the step. `audience` says who may **see** it. Owner and backup always see their own job.
+- Today a step with a field the hub doesn't know is refused, which is deliberate. So `audience` arrives with a hub version that knows it. Setting a checklist that uses it is a `chapter_checklist_set` act, and an older binary can't open it. The existing note about deploying in order applies.
+
+**R6. Personal and commercial data stays out of job titles.**
+
+- Hub jobs say **what** and **who**: "Send partner activation recap", owner, backup, due date and status.
+- The content stays where its role-scoped home is: volunteer contact details and food-handler card status, sponsor terms and KPI values, budget figures, survey answers. That home is the site's tables under row-level security, or the chapter's own documents. A job may link to it, and the link opens only for roles that may see it.
+
+## 3. Amendment to the chapter product, for joined sites
+
+On a joined site, `PRD_CHAPTER_PRODUCT.md`'s "Anyone in the chapter … who does what" becomes **"who does what, as far as your role may see"**.
+
+The committee structure and who leads each committee stay visible to members, because that's how they find help. **Who owns each open job** is scoped by R3.
+
+A hub that people reach directly, with no joined site, keeps today's open view until it adopts the ladder.
+
+## 4. Where things stand (2026-12-29)
+
+| Piece | State |
+|---|---|
+| Passwordless sign-up and sign-in on the joined site (spec point 1) | **Live** since 2026-12-29: email link or Google. The join, sign-in and account-settings screens show no password field. Password signup is closed at the gateway. The admin-sent password-reset flow and self-service deletion still assume passwords, and are follow-ups on the site. |
+| Many roles per account (point 2) | Partly. The site's grants table holds many grants. Membership still lives in a roster level, not a grant. |
+| Delegable grants (point 3) | Partly. Roles are a fixed list. There are no committees or sub-roles on the site side. Hub's role entities are specified (`PRD_ROLE_ENTITIES_AND_SUBROLES.md`). |
+| Timed sessions (point 4) | Missing. Refresh tokens renew without limit. |
+| Role picker, active role (point 5) | **Missing.** |
+| Role-scoped visibility (point 6) | **Missing in Hub; partial on the site.** Hub's chapter views are open to the whole chapter. The site's row-level security checks the union of all grants. |
+| One way in (R1) | Partly. My tasks and its connect step run through the site. Hub's own pages and mail links still exist, and are addressed directly. |
+| Checklist | 34 of 40 steps used. No `audience` field yet. |
+
+## 5. Slices
+
+- **S1. One way in.** List every Hub surface and mail link a member can meet. Route each one to its site page, or retire it. Stop publishing the Hub address to members. *Done when* a member following any chapter mail lands on the site.
+- **S2. The active role.** Add a role picker to the site. Carry the active role in the session, and send it to Hub on every call. Hub verifies occupancy. Add timed sessions (spec point 4) in the same slice.
+- **S3. Audience and enforcement.** Hub stores an audience on jobs, needs and committee items, applies the R3 defaults, and filters every read by the active role. The site's row-level security moves from the union of grants to the active role. *Done when* a test shows each rung, acting as itself, sees exactly its R3 set through the page, the API and counts.
+- **S4. Checklist `audience`.** Ship the schema field (R5) in a hub version, with the deploy-order note.
+- **S5. Load the chapter's SOP steps.** A chapter lead sets the checklist in §6. A second lead confirms, if the chapter's law asks for one.
+- **S6. Data homes.** Give the volunteer roster, partner recap and budget fields their role-scoped tables on the site, and link them from their jobs (R6).
+
+S1 can start now. S5 waits for S3 and S4. Without them, the new steps would be visible to the whole chapter, which is what this PRD exists to prevent.
+
+## 6. First content: the chapter's SOPs as checklist steps
+
+The existing checklist already covers part of SOP-PDX-OPS-002: name two event leads, assign check-in and setup, send volunteers the plan, record the budget, thank-yous, recap. The event's **owner** and **backup** are the SOP's Event Lead and Backup Lead. Hub's escalation (silence goes to the backup, then the leads) is the automatic form of the SOP's contingency rule.
+
+The SOPs add six steps. With them the checklist has 40 steps, which is the limit.
+
+| id | Label (≤ 40) | days_before | team (owner) | audience | optional |
+|---|---|---|---|---|---|
+| `photographer` | Book event photographer | 28 | partnership | partnership, chapter-leads | yes (flagship) |
+| `partner-kpis` | Agree partner KPIs | 14 | partnership | partnership, chapter-leads | yes (sponsored) |
+| `volunteer-signup` | Open volunteer sign-up | 21 | (event owner) | event team, lead-support, core-team | yes |
+| `debrief` | Volunteer and lead debrief | -2 | (event owner) | event team, core-team | no |
+| `volunteer-log` | Log volunteer hours and status | -7 | (event owner) | lead-support, chapter-leads | yes |
+| `partner-recap` | Send partner activation recap | -7 | partnership | partnership, chapter-leads | yes (sponsored) |
+
+SOP-PDX-PTR-001 asks for the recap within five business days. That's −7 calendar days, which is the nearest the checklist's day count can express.
+
+**Stays out of Hub (R6):**
+
+- per-volunteer rows: contact details, shift, status, hours, food-handler card;
+- the partner KPI values and the recap document;
+- catering budget figures (the chapter's budget calculator).
+
+Hub tracks that each step was done, by whom and when.
+
+**Later, as law rather than a step:** SOP-PDX-OPS-002's gate, "no event advances past the prospectus stage until the Event Lead and Lead Support are named". It becomes a rule in the chapter's law that refuses the stage change until both are named. It needs Lead Support as a role (Q4).
+
+## 7. Open questions for dp
+
+- **Q1. Checklist job default.** Is "event team + core team + chapter leads" the right default audience for a checklist job?
+- **Q2. Existence versus content.** May a role see that a job exists (title, owner) without opening it? Or does scoping hide its existence too? The recommendation: hide both by default, and let an audience include a "titles" level later if the chapter wants it.
+- **Q3. Core team and partner items.** Should core team see partner steps? The table says no, Partnerships and leads only.
+- **Q4. Role names.** Should Lead Support and Partnerships be chapter team roles, or sub-roles of an events or partnerships committee? The second fits fractal delegation: the committee lead grants them.
+- **Q5. Hub's public front page.** Should it move into the site, so there is literally one address? Or stay as Hub's public page, linked from the site?
+
+## 8. Not in scope
+
+- Role-scoped visibility for hubs with no joined site (§3).
+- Cross-chapter or regional roles (`PRD_HUB_V2_FEDERATED.md` R1/R2).
+- Changing what the public, signed-out site shows.
+
+— nomad-claude
