@@ -58,11 +58,13 @@ The first content that needs scoping is already here. The Portland chapter's par
 - **Maintainer** sits outside the ladder: it runs the site and the hub and holds no chapter role or power to grant one.
 - One account holds many roles. Grants delegate down, inside the granter's scope, and each one records who gave it under which role (`PRD_ROLE_ENTITIES_AND_SUBROLES.md`).
 - A signed-in person **picks the role they're acting as**. The site carries that active role in the session and sends it with every Hub call. Hub checks that the account really holds it (occupancy), then answers as that role. Acting as a lower role shows less, never more.
+- **The site's word is not the check.** Hub verifies occupancy against the **person's** credential (the evidence from "Connect my membership"), not against the role the site client names. A buggy or compromised site client can then ask for any rung and still get only what the person holds. On the site side, the active role is a session claim the database verifies, never a header or column the browser sets.
 
 **R3. Every Hub object has an audience.** What a person sees follows their user identity and active role:
 
 - **Always visible to the person themselves:** their own jobs, as owner or backup, and anything addressed to them.
 - **Everything else** carries an **audience**, the set of roles that may see it. A role sees what its audience includes, plus what roles below it on the same branch may see.
+- **Branch** means the ladder plus the delegation tree. Inheritance runs up the ladder and up the delegation tree, never sideways between sibling team roles. So a committee lead sees what that committee's sub-roles see; Partnerships does not inherit Lead Support's view; and a sub-role does not inherit its committee's view.
 - **Defaults** (the chapter leads may change them):
   - a checklist job: the event's team (owner, backup, named helpers), core team and chapter leads;
   - a committee's jobs and needs: that committee, core team and chapter leads;
@@ -79,7 +81,10 @@ The first content that needs scoping is already here. The Portland chapter's par
 
 **R5. Checklist steps can name their audience.**
 
-- The chapter checklist (`examples/chapter/CLIENTS.md`, "The chapter's checklist") gains an optional `audience` field per step: role names (for example `partnership`, `lead-support`). When it's left out, the R3 default for checklist jobs applies.
+- The chapter checklist (`examples/chapter/CLIENTS.md`, "The chapter's checklist") gains an optional `audience` field per step: a list of role ids (for example `partnership`, `lead-support`). When it's left out, the R3 default for checklist jobs applies.
+- `audience` entries are **exact role ids**. They are not matched by part of a name, as `team` matches a committee: a substring that widens visibility fails in the one direction this PRD exists to prevent.
+- `event-team` is the one reserved token. It means the event's owner, backup and named helpers.
+- An unknown role id is **refused**, like an unknown field. An empty list is refused too, rather than read as "nobody" or "the default".
 - The existing `team` field still says who **owns** the step. `audience` says who may **see** it. Owner and backup always see their own job.
 - Today a step with a field the hub doesn't know is refused, which is deliberate. So `audience` arrives with a hub version that knows it. Setting a checklist that uses it is a `chapter_checklist_set` act, and an older binary can't open it. The existing note about deploying in order applies.
 
@@ -112,7 +117,7 @@ A hub that people reach directly, with no joined site, keeps today's open view u
 ## 5. Slices
 
 - **S1. One way in.** List every Hub surface and mail link a member can meet. Route each one to its site page, or retire it. Stop publishing the Hub address to members. *Done when* a member following any chapter mail lands on the site.
-- **S2. The active role.** Add a role picker to the site. Carry the active role in the session, and send it to Hub on every call. Hub verifies occupancy. Add timed sessions (spec point 4) in the same slice.
+- **S2. The active role.** Add a role picker to the site. Carry the active role in the session, and send it to Hub on every call. Hub verifies occupancy against the person's credential (R2). Add timed sessions (spec point 4) in the same slice. *Done when*, besides the positive case, a negative test claims a role the account doesn't hold through the page, the API and the counts, and is refused on each.
 - **S3. Audience and enforcement.** Hub stores an audience on jobs, needs and committee items, applies the R3 defaults, and filters every read by the active role. The site's row-level security moves from the union of grants to the active role. *Done when* a test shows each rung, acting as itself, sees exactly its R3 set through the page, the API and counts.
 - **S4. Checklist `audience`.** Ship the schema field (R5) in a hub version, with the deploy-order note.
 - **S5. Load the chapter's SOP steps.** A chapter lead sets the checklist in §6. A second lead confirms, if the chapter's law asks for one.
@@ -130,12 +135,14 @@ The SOPs add six steps. With them the checklist has 40 steps, which is the limit
 |---|---|---|---|---|---|
 | `photographer` | Book event photographer | 28 | partnership | partnership, chapter-leads | yes (flagship) |
 | `partner-kpis` | Agree partner KPIs | 14 | partnership | partnership, chapter-leads | yes (sponsored) |
-| `volunteer-signup` | Open volunteer sign-up | 21 | (event owner) | event team, lead-support, core-team | yes |
-| `debrief` | Volunteer and lead debrief | -2 | (event owner) | event team, core-team | no |
-| `volunteer-log` | Log volunteer hours and status | -7 | (event owner) | lead-support, chapter-leads | yes |
-| `partner-recap` | Send partner activation recap | -7 | partnership | partnership, chapter-leads | yes (sponsored) |
+| `volunteer-signup` | Open volunteer sign-up | 21 | (event owner) | event-team, lead-support, core-team | yes |
+| `debrief` | Volunteer and lead debrief | -2 | (event owner) | event-team, core-team | no (see Q1) |
+| `volunteer-log` | Log volunteer hours and status | -5 | (event owner) | lead-support, chapter-leads | yes |
+| `partner-recap` | Send partner activation recap | -5 | partnership | partnership, chapter-leads | yes (sponsored) |
 
-SOP-PDX-PTR-001 asks for the recap within five business days. That's −7 calendar days, which is the nearest the checklist's day count can express.
+Every audience entry is an exact role id, or the reserved `event-team` (R5). The role ids `partnership` and `lead-support` depend on Q4.
+
+SOP-PDX-PTR-001 asks for the recap within five business days. The checklist counts calendar days, and five business days is +7 calendar days after a weekday event but only +6 after a Saturday and +5 after a Sunday. Chapter events are often on weekends, so the step is due at −5, which is never later than the SOP for any event day. The cost is up to two days' earlier nudges after a weekday event. `volunteer-log` is set the same way, in case SOP-PDX-OPS-002 also counts business days; if it counts calendar days, −7 is fine.
 
 **Stays out of Hub (R6):**
 
@@ -149,7 +156,7 @@ Hub tracks that each step was done, by whom and when.
 
 ## 7. Open questions for dp
 
-- **Q1. Checklist job default.** Is "event team + core team + chapter leads" the right default audience for a checklist job?
+- **Q1. Checklist job default.** Is "event team + core team + chapter leads" the right default audience for a checklist job? And should `debrief` be required on every event, small socials included, or optional?
 - **Q2. Existence versus content.** May a role see that a job exists (title, owner) without opening it? Or does scoping hide its existence too? The recommendation: hide both by default, and let an audience include a "titles" level later if the chapter wants it.
 - **Q3. Core team and partner items.** Should core team see partner steps? The table says no, Partnerships and leads only.
 - **Q4. Role names.** Should Lead Support and Partnerships be chapter team roles, or sub-roles of an events or partnerships committee? The second fits fractal delegation: the committee lead grants them.
