@@ -376,11 +376,14 @@ fn step_when(days_before: i64) -> String {
     }
 }
 
-/// One checklist step as a line a lead reads: label, when, which team, optional.
+/// One checklist step as a line a lead reads: label, when, which team, who may see it, optional.
 pub(crate) fn step_line(st: &chx::ChecklistStep) -> String {
     let mut line = format!("{}, {}", st.label, step_when(st.days_before));
     if let Some(team) = &st.team {
         line.push_str(&format!(", team: {team}"));
+    }
+    if let Some(audience) = &st.audience {
+        line.push_str(&format!(", seen by: {}", audience.join(", ")));
     }
     if st.optional {
         line.push_str(", optional");
