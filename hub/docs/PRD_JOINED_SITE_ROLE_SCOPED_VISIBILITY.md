@@ -107,6 +107,15 @@ The first content that needs scoping is already here. The Portland chapter's par
 - **Not visible outside the chapter's members.** A plain user sees neither the directory nor the buttons. Users get only the external contact path: the site's public contact or request form, which reaches the chapter through Intake.
 - The directory shows each committee's name and purpose, and who holds its lead seat where that's public to members. A person's contact details are never shown: the button is the way to reach them.
 
+**R9. Several email addresses per account, and later other channels.** (dp, 2026-12-29)
+
+- **One person, one account, many addresses.** An account holds a list of contact points: email addresses now, and later other channels (Slack, text, others). Each one is **verified** by a one-time link or code sent to it before it counts. Adding or removing one is the person's own act, and it's recorded.
+- **Any verified address signs in to the same account.** An email link sent to any of them, or Google sign-in with any of them, reaches the one account and its roles. It never creates a second account. An address can belong to only one account.
+- **One address is primary for sending.** The person chooses it, and per kind of message they may route elsewhere: job nudges to a work address, chapter news to a personal one. Later this extends to channels: nudges by text, news by email.
+- **Hub knows the person by every verified address.** Mail intake matches a sender against all of a person's verified addresses, so a reply from a second address is still that person. The same goes for the "Connect my membership" check and the occupancy check (R2): the credential is the person's, not one address's.
+- **Visibility follows R3 and R6.** A person's addresses and channels are theirs. Other members never see them: the Contact button (R8) is how you reach someone. Chapter leads see them only where a role's MRH needs them, such as Membership for admissions.
+- **Where it lands:** the site keeps the verified list under row-level security, and the sign-in service's link and Google identity matching map every verified address to the one account. Hub keeps the same verified set on the person's member record, so intake and notices use it.
+
 ## 3. Amendment to the chapter product, for joined sites
 
 On a joined site, `PRD_CHAPTER_PRODUCT.md`'s "Anyone in the chapter … who does what" becomes **"who does what, as far as your role may see"**.
@@ -137,6 +146,7 @@ A hub that people reach directly, with no joined site, keeps today's open view u
 - **S5. Load the chapter's SOP steps.** A chapter lead sets the checklist in §6. A second lead confirms, if the chapter's law asks for one.
 - **S7. Role assignment lists.** The R7 dropdown or checkbox list for chapter leads, then for committee leads over their sub-roles. It needs committees as roles on the site side (§4, point 3).
 - **S8. Committee directory and Contact.** The R8 list for member-and-up, the Contact button as an internal message that becomes a committee job, and the external form only for users. It depends on S2 (active role) for the member-and-up check, and on R1 (through the site).
+- **S9. Several addresses per account.** The site gains an "Email addresses" list in Account settings: add an address, verify it by link, choose the primary and per-kind routing, remove one. Sign-in by any verified address reaches the same account. Hub's member record carries the verified set, and intake matches on all of them. Other channels follow the same model later.
 - **S6. Data homes.** Give the volunteer roster, partner recap and budget fields their role-scoped tables on the site, and link them from their jobs (R6).
 
 S1 can start now. S5 waits for S3 and S4. Without them, the new steps would be visible to the whole chapter, which is what this PRD exists to prevent.
@@ -178,6 +188,7 @@ Hub tracks that each step was done, by whom and when.
 - **Q4 (role names): fractal.** "a committee is a role, within it are sub roles. chapter team members can fill whatever roles they're authorized for. it should be a dropdown or checkbox list for chapter leads (and fractally down)." Applied in R2 and R7, and in slice S7.
 - **Q5 (public front page): the chapter hub is only accessible through the chapter site.** Other hubs, such as the fleet's, are separate. Applied in R1.
 - **Q6 (debrief): optional but encouraged.** It opens on every event with a Skip button, and a skip is a recorded act. Applied in §6, with a `skippable` step flag in S4.
+- **Several addresses per account (new):** "we also need multiple emails (and later other channels) per account." Applied as R9 and slice S9.
 - **Committee directory and contact (new):** all chapter roles see the committees, with a Contact button on each, the chapter leads included as a committee of two. Hidden from plain users, who get the external contact path only. Applied as R8 and slice S8.
 
 ## 8. Not in scope
