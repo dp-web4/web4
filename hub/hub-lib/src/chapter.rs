@@ -433,6 +433,8 @@ impl ChapterEvent {
 /// step's jobs, by exact role id (never by part of a name, as `team` is: a match that widens who
 /// may see fails the wrong way). It is stored and returned; enforcing it comes with role-scoped
 /// visibility (PRD_JOINED_SITE_ROLE_SCOPED_VISIBILITY R5, S3). Absent, the default applies.
+/// `skippable` marks a step whose job may be skipped, as a recorded act, rather than done. It is
+/// stored and returned; the Skip action itself comes in a later slice.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChecklistStep {
     pub id: String,
@@ -444,6 +446,8 @@ pub struct ChecklistStep {
     pub optional: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audience: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skippable: bool,
 }
 
 /// The checklist a chapter lead set, as the ledger left it.
@@ -2210,7 +2214,7 @@ mod tests {
     }
 
     fn step(id: &str, label: &str, days_before: i64, optional: bool) -> ChecklistStep {
-        ChecklistStep { id: id.into(), label: label.into(), days_before, team: None, optional, audience: None }
+        ChecklistStep { id: id.into(), label: label.into(), days_before, team: None, optional, audience: None, skippable: false }
     }
 
     fn checklist_set(steps: Vec<ChecklistStep>) -> HubEvent {
@@ -2232,6 +2236,11 @@ mod tests {
         assert_eq!(st.audience.as_deref(), Some(&["partnership".to_string(), "chapter-leads".to_string()][..]));
         assert_eq!(serde_json::to_value(&st).unwrap()["audience"], serde_json::json!(["partnership", "chapter-leads"]));
         assert!(!serde_json::to_value(step("a", "A", 1, false)).unwrap().as_object().unwrap().contains_key("audience"));
+        // Skippable reads as written and is written only when true.
+        let st: ChecklistStep = serde_json::from_str(r#"{ "id": "photos", "label": "Book photographer", "days_before": 28, "skippable": true }"#).unwrap();
+        assert!(st.skippable && !st.optional);
+        assert_eq!(serde_json::to_value(&st).unwrap()["skippable"], serde_json::json!(true));
+        assert!(!serde_json::to_value(step("a", "A", 1, false)).unwrap().as_object().unwrap().contains_key("skippable"));
     }
 
     #[test]
@@ -2276,6 +2285,9 @@ mod tests {
             assert!(refused(vec![seen_by(&[bad])]).contains("must be 1 to 32"), "{bad:?}");
         }
         assert!(refused(vec![seen_by(&["partnership", "partnership"])]).contains("named twice"));
+        // A skippable step still counts as one every event gets; it is the job that may be skipped.
+        let skippable = ChecklistStep { skippable: true, ..step("a", "A", 1, false) };
+        assert!(check(&c, &checklist_set(vec![skippable])).is_ok());
         let unsigned = HubEvent::ChapterChecklistSet { steps: ok, by: String::new(), via: AckVia::Link, link_digest: None,
             proposal_id: None, confirmed_by: None, confirmed_via: None };
         assert!(check(&c, &unsigned).is_err());

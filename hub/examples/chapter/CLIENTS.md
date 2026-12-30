@@ -119,6 +119,7 @@ Each step:
 | `team` | optional | Part of the name of the committee that owns the step ("marketing"). Left out, or no such committee with two people: the event's owner and backup. |
 | `optional` | optional | `true`: included only when an event asks for it. Left out: `false`. |
 | `audience` | optional | Who may see the step's jobs: a list of 1 to 8 role ids, each 1 to 32 of `a-z`, `0-9`, `-`, none twice (`["partnership", "chapter-leads"]`). Exact ids, not part of a name as `team` is. `event-team` means the event's owner, backup and helpers. An empty list is refused (400), not read as "nobody". **Stored and returned now; not yet enforced.** Until role-scoped visibility lands (`hub/docs/PRD_JOINED_SITE_ROLE_SCOPED_VISIBILITY.md`, S3), every step is visible as today. Left out: the default audience for a checklist job. |
+| `skippable` | optional | `true`: the step's job may be skipped rather than done (the volunteer debrief: opened on every event, encouraged, not required). Left out: `false`. **Stored and returned now; the Skip action that closes a job as a recorded act comes later.** |
 
 A checklist has 1 to 40 steps, at least one of them not optional. A step with a field the hub doesn't know is refused, so a misspelt `optional` can't put a step on every event.
 
@@ -126,7 +127,7 @@ A checklist has 1 to 40 steps, at least one of them not optional. A step with a 
 
 Setting a new checklist changes no event already planned: their jobs stay as they are. Moving an event later re-aims each job by the step's distance in the checklist as it is *then*, so if you change a step's days, a move of an event planned earlier uses the new number. Labels must be unique (ignoring case), because a move finds each job's step by its label.
 
-**Before the first deploy of this on an existing hub:** once a `chapter_checklist_set` entry is on the record, an older hub binary can't open it. Going back means restoring the backup taken before, not swapping the binary. The same holds for `audience`: a hub older than the one that knows it refuses a step that names one, and can't open a record that holds one. Deploy the new binary before a lead sets a checklist with an audience.
+**Before the first deploy of this on an existing hub:** once a `chapter_checklist_set` entry is on the record, an older hub binary can't open it. Going back means restoring the backup taken before, not swapping the binary. The same holds for `audience` and `skippable`: a hub older than the one that knows them refuses a step that uses one, and can't open a record that holds one. Deploy the new binary before a lead sets a checklist that uses either.
 
 ## Reporting what happened on your side
 
