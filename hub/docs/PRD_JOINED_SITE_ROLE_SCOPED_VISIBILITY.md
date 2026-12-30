@@ -139,7 +139,7 @@ A hub that people reach directly, with no joined site, keeps today's open view u
 
 ## 5. Slices
 
-- **S1. One way in.** List every Hub surface and mail link a member can meet. Route each one to its site page, or retire it. Stop publishing the Hub address to members. *Done when* a member following any chapter mail lands on the site.
+- **S1. One way in.** List every Hub surface and mail link a member can meet (done: Appendix A). Route each one to its site page, or retire it. Stop publishing the Hub address to members. *Done when* a member following any chapter mail lands on the site.
 - **S2. The active role.** Add a role picker to the site. Carry the active role in the session, and send it to Hub on every call. Hub verifies occupancy against the person's credential (R2). Add timed sessions (spec point 4) in the same slice. *Done when*, besides the positive case, a negative test claims a role the account doesn't hold through the page, the API and the counts, and is refused on each.
 - **S3. Audience and enforcement.** Hub stores an audience on jobs, needs and committee items, set by each item's MRH (R3), and filters every read by the active role. Items outside a role's audience are absent, not just closed. The site's row-level security moves from the union of grants to the active role. Planning an event refuses a checklist step whose `audience` names no role of the chapter (R5). *Done when* a test shows each rung, acting as itself, sees exactly its R3 set through the page, the API and counts, and a misspelt audience id is refused at plan time.
 - **S4. Checklist `audience`.** Ship the schema field (R5) in a hub version, with the deploy-order note.
@@ -196,5 +196,70 @@ Hub tracks that each step was done, by whom and when.
 - Role-scoped visibility for hubs with no joined site (§3).
 - Cross-chapter or regional roles (`PRD_HUB_V2_FEDERATED.md` R1/R2).
 - Changing what the public, signed-out site shows.
+
+## Appendix A. Member-facing Hub surfaces (S1 inventory)
+
+Read from the source at web4 `origin/main` 0e99d9cf (2026-12-29), and from the joined site's `apps/web/src/app`. Line numbers are `hub/hub-daemon/src/`. Site pages are paths under the chapter's site.
+
+Out of scope, as R1 says: the operator plane (`/admin/*`, loopback only) and the maintainer plane (`/a/:token`, the page maintainer's packet).
+
+What the site already offers a connected member:
+
+- `/my-tasks`: their own jobs, with ack, done, stuck, hand off and take;
+- `/my-tasks/everyone`: the whole chapter, committees with their plans, milestones and needs, plus "I can help" and closing a need;
+- `/my-tasks/events/[id]`: an event's checklist, with move, close, list, recap and broadcast;
+- `/my-tasks/connect`: the one-time connect step, through Hub's `/oauth/authorize`;
+- `/events/[id]` and `/calendar`: public events;
+- `/auth`, `/subscribe/confirm` and `/unsubscribe`: the site's own sign-in and mailing list.
+
+The site renders no Hub address to members today. The Hub addresses members meet all come from Hub itself: its pages, and the mail `hub-nudge` carries.
+
+### A.1 Hub pages a member can open
+
+Each `/h/:token` and `/c/:token` page is reached with a link token, which is the credential. The POST forms on a page are its acts, listed with the page.
+
+| # | Route (`rest.rs`) | What the member sees | Site page | Gap |
+|---|---|---|---|---|
+| P1 | `/h/:token` (2612). Acts: plan, todo, agent, signout, invite, people/add and set, committees/add, roles/offer and handback, offers/:id, waiting/confirm and discard, maintainers, page/undo | Their chapter page: what needs them, upcoming events, who does what. Leads also see roster, committee, role, second-lead and front-page controls | `/my-tasks` | Leads' tools have no site page: roster, committees, role offers and handback, waiting for a second lead, maintainers, front-page proposals |
+| P2 | `/h/:token/e/:event_id` (2615). Acts: close, move, list, unlist, recap, unrecap, broadcast | An event and its checklist | `/my-tasks/events/[id]` | Unlist and unrecap; check before retiring |
+| P3 | `/h/:token/team` (2678) | The whole chapter: committees, leads, people, who owns each open job | `/my-tasks/everyone` | None for reading. Scoping it is S3 |
+| P4 | `/h/:token/k/:committee_id` (2679). Acts: plan, milestone, need, needs/:id/offer and close | One committee's plan, milestones and needs | `/my-tasks/everyone`, as committee sections | No page per committee |
+| P5 | `/c/:token` (2604). Acts: `/c/:token/:act` (ack, update, done, stuck, handoff, take), `/c/:token/pass/:committee_id` (2611), `/g/:token` (2711) | One job: its story and its answers. For an email to the chapter, the email itself and a "pass it on" | `/my-tasks` | No `update` act. No way to read or pass on an email to the chapter. No "give it to someone" |
+| P6 | `/h/:token/filtered` (2673) | Email the intake set aside, and the always and never lists (inbox leads) | none | Whole page |
+| P7 | `/h/:token/leave` (2676) | "Not for you?": take me off the chapter | none | Whole page |
+| P8 | `/h/:token/proposals/:proposal_id` (2702) | A front-page change waiting for a lead to publish | none | Whole page (leads) |
+| P9 | `/h/:token/agent/:request_id` (2710), and `/h/:token/agent` with `/mcp` (2652) | A link for the person's own AI assistant, and the page agent's answer | none | Whole page |
+| P10 | `/p/:token`, `/p/:token/leave` (2647-2648) | What a person hears about, and leave and erase | none. The site's `/unsubscribe` covers only the site's own list | Whole page |
+| P11 | `/me` (2719), with `/me/view` | The browser-key view of their own jobs | `/my-tasks` | None: superseded |
+| P12 | `/j/:token` (2714) | An invite to join, from a link the operator handed over | The site's Join, then `/my-tasks/connect` | None if the site's join replaces invites |
+| P13 | `/join`, `/join/confirm/:token` (2645-2646) | The front door's "hear from us" request and its confirmation | The site's own subscribe and `/subscribe/confirm` | Two lists; pick one |
+| P14 | `/oauth/authorize`, `/oauth/continue/:token` and consent (2691-2694) | Hub's sign-in for "Connect my membership" | Returns to the site's callback | **Allowed by R1.** It must only ever return to the site |
+| P15 | `/` (`admin.rs` 160), `/about-this-hub` (161), `/record` (163), `/recaps` (`rest.rs` 2650) | Hub's public front page, about, governance record, past recaps | The site's home page, `/calendar` and `/events/[id]`. No record view | Q5 |
+| P16 | `/discuss` (2724), `/client` (2727) | Public discussion; the citizen client | none | Not chapter-member pages. Decide under Q5 |
+
+### A.2 Links Hub puts in mail
+
+The carrier (`bin/hub-nudge.rs`) builds no links. It sends the bodies Hub lists at `/admin/api/commitments/nudges` and `/admin/api/chapter/notices`. Every link is minted in the daemon, from `HUB_PUBLIC_BASE_URL` through `link_base()` (`rest/commitments.rs` 949).
+
+| # | Where it's built | Mail | Link | Site page | Gap |
+|---|---|---|---|---|---|
+| M1 | `rest/commitments.rs` 631-638 (`due_nudges`) | Every job nudge: owner, backup, lead, escalation (`chapter_nudge_message`, `chapter.rs` 1319), handed away. "Say where it stands" | `/c/:token` (P5) | `/my-tasks` | Emails to the chapter ("Read it and answer") have no site page |
+| M2 | `rest/commitments.rs` 641 | The same nudges: "Your chapter page" | `/h/:token` (P1) | `/my-tasks` | None |
+| M3 | `rest/commitments/chapter.rs` 1800 (`due_notices`, the `home` footer) | Every chapter notice: welcome, "what's yours" for an event (the planned notice), new date, event recap, sign-in link, role offer, "you're now a chapter lead", "someone offered to help", broadcast | `/h/:token` (P1) | `/my-tasks` | Role offer (`roles.rs` 631) and seat (`chapter.rs` 1949) are answered only on P1 |
+| M4 | `rest/commitments/chapter.rs` 1827 | Welcome: "Not for you? One click takes you off" | `/h/:token/leave` (P7) | none | P7 |
+| M5 | `rest/commitments/chapter/front_door.rs` 376 (`broadcast_notices`) | Broadcast footer: "Change what you hear about, or leave" | `/p/:token` (P10) | none | P10 |
+| M6 | `rest/commitments/chapter/citizens.rs` 254 (`join_notices`) | "Confirm you want to hear from" the chapter | `/join/confirm/:token` (P13) | The site's `/subscribe/confirm` | Sent to a subscriber, not a member |
+| M7 | `rest/commitments/chapter/signin.rs` 586 (`signin_notices`) | "Your sign-in link" for the connect step | `/oauth/continue/:token` (P14) | Returns to the site | **Allowed.** It also carries M3's footer today, so the connect mail shows a Hub chapter page |
+| M8 | `rest/commitments/invites.rs` 213 | Invite link, returned to the operator to hand over | `/j/:token` (P12) | Site Join | Operator-handed, not mailed by Hub |
+| M9 | `rest/commitments/chapter.rs` 1638 (`admin_home_link`) | A person's chapter page link, returned to the operator to hand over | `/h/:token` (P1) | `/my-tasks` | Operator-handed |
+
+Wording without a link also sends members to Hub's chapter page: "close the need on your chapter page" (`plans.rs` 268), "say yes or no on your chapter page" (`roles.rs` 631), "hand it back from your chapter page" (`chapter.rs` 1949), "waiting … on your chapter page" (`front_page.rs` 959), "a second lead … on their chapter page" (`second_hand.rs` 71), "Sign out of every app on your chapter page" (`mcp_door.rs` 481). On a joined site, "your chapter page" should mean the site's My tasks page, which already has the first one.
+
+### A.3 Count, and what S1 needs
+
+- **Member pages: 16 groups** (P1 to P16). P14 is the allowed pass-through. P11 and P12 are superseded by the site. **No site page yet:** P6 filtered email, P7 leave, P8 front-page proposals, P9 AI-assistant link, P10 preferences. P1 and P5 are covered only in part: leads' tools; email to the chapter; `update` and "give it to someone". P15 and P16 wait on Q5.
+- **Mail links: 9** (M1 to M9), and two of them (M8, M9) reach the operator, not the member. M7 is allowed. **No site page yet:** M4 (leave), M5 (preferences), and the parts of M1 and M3 named above. M6 is a list question, not a member link.
+- **The mail seam is small.** M1 to M3 come from two functions, `due_nudges` and `due_notices`. An opt-in `HUB_MEMBER_SITE_URL` that points them at the site's My tasks page covers every member mail the site can already answer. The rest keep Hub's link until their site page exists: the exceptions above, and M4 and M5.
+- **Then, to finish S1:** site pages for leave and preferences (M4, M5, P7, P10); reading and passing on an email to the chapter (P5); and leads' role offers, seats and second-lead confirmations (P1). After those, Hub's `/h/` and `/c/` pages can be refused for a joined chapter, the "your chapter page" wording can say the site, and M9 can hand out the site link.
 
 — nomad-claude
