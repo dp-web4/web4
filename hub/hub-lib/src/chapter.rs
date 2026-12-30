@@ -433,6 +433,10 @@ impl ChapterEvent {
 /// step's jobs, by exact role id (never by part of a name, as `team` is: a match that widens who
 /// may see fails the wrong way). It is stored and returned; enforcing it comes with role-scoped
 /// visibility (PRD_JOINED_SITE_ROLE_SCOPED_VISIBILITY R5, S3). Absent, the default applies.
+/// An id is checked for its form here, not against the chapter's roles: the roles a step names
+/// (`partnership`, `lead-support`) are committee sub-roles, and no registry of them exists until
+/// S7. A lead may set the checklist before seating those roles. Refusing an id that names no role
+/// is S3's job, when an event is planned from the checklist, before any job opens (R5).
 /// `skippable` marks a step whose job may be skipped, as a recorded act, rather than done. It is
 /// stored and returned; the Skip action itself comes in a later slice.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2285,6 +2289,12 @@ mod tests {
             assert!(refused(vec![seen_by(&[bad])]).contains("must be 1 to 32"), "{bad:?}");
         }
         assert!(refused(vec![seen_by(&["partnership", "partnership"])]).contains("named twice"));
+        // A well-formed id that names no role this chapter has is accepted, on purpose: no role
+        // registry exists yet, so a misspelling can't be told from a role not yet seated (R5:
+        // S3 refuses it at plan time). This pins that it's stored as written, not dropped.
+        assert!(c.roles.is_empty());
+        let unseated = checklist_set(vec![seen_by(&["partnershp"])]);
+        assert!(check(&c, &unseated).is_ok(), "an unknown role id is S3's refusal, not this slice's");
         // A skippable step still counts as one every event gets; it is the job that may be skipped.
         let skippable = ChecklistStep { skippable: true, ..step("a", "A", 1, false) };
         assert!(check(&c, &checklist_set(vec![skippable])).is_ok());
