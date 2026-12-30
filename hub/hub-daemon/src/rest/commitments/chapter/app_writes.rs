@@ -596,6 +596,13 @@ pub(crate) fn write_schemas() -> serde_json::Value {
             "team": { "type": "string", "maxLength": 40, "description": "Part of the name of the committee that owns the step \
                 (\"marketing\"). Left out, or no such committee with two people: the event's owner and backup." },
             "optional": { "type": "boolean", "description": "Included only when an event asks for it by id. Left out: false." },
+            "audience": { "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true,
+                "items": { "type": "string", "pattern": "^[a-z0-9-]{1,32}$" },
+                "description": "Role ids that may see the step's jobs, exactly (not by part of a name, as team is); \
+                event-team is the event's owner, backup and helpers. Stored and returned now; enforced once \
+                role-scoped visibility lands. Left out: the default audience for a checklist job." },
+            "skippable": { "type": "boolean", "description": "The step's job may be skipped, as a recorded act, rather \
+                than done. Stored and returned now; the Skip action comes later. Left out: false." },
         } },
         "ChecklistBody": { "type": "object", "required": ["steps"], "properties": {
             "steps": { "type": "array", "minItems": 1, "maxItems": 40, "items": { "$ref": "#/components/schemas/ChecklistStep" },
@@ -941,8 +948,11 @@ mod tests {
         assert_ne!(steps_of(&pid), steps_of(&rival_pid));
         assert_eq!(steps_of(&rival_pid).iter().map(step_line).collect::<Vec<_>>(),
             vec!["Book the venue, 21 days before, team: partnership".to_string()]);
-        assert_eq!(step_line(&hub_lib::chapter::ChecklistStep { id: "x".into(), label: "Cater".into(), days_before: -1, team: None, optional: true }),
+        assert_eq!(step_line(&hub_lib::chapter::ChecklistStep { id: "x".into(), label: "Cater".into(), days_before: -1, team: None, optional: true, audience: None, skippable: false }),
             "Cater, 1 day after, optional");
+        assert_eq!(step_line(&hub_lib::chapter::ChecklistStep { id: "x".into(), label: "Recap".into(), days_before: -5,
+            team: Some("partnership".into()), optional: true, audience: Some(vec!["partnership".into(), "chapter-leads".into()]), skippable: true }),
+            "Recap, 5 days after, team: partnership, seen by: partnership, chapter-leads, optional, skippable");
         let page = waiting_section("tok", &waiting);
         assert!(page.contains("<li>Name two event leads, 56 days before</li>"), "{page}");
         assert!(page.contains("<li>Book the venue, 21 days before, team: partnership</li>"), "{page}");
@@ -961,6 +971,34 @@ mod tests {
         assert_eq!(state.chapter.checklist.as_ref().map(|c| c.steps.len()), Some(1));
         assert_eq!(state.chapter.checklist.as_ref().map(|c| c.steps[0].id.as_str()), Some("leads"));
         *s.law.write().await = None;
+
+        // A step may name its audience: stored as sent, and returned as it was set. A step without
+        // one reads exactly as before.
+        let seen = r#"{ "steps": [ { "id": "leads", "label": "Name two event leads", "days_before": 56 },
+            { "id": "partner-recap", "label": "Send partner activation recap", "days_before": -5, "team": "partnership",
+              "optional": true, "audience": ["partnership", "chapter-leads"], "skippable": true } ] }"#.to_string();
+        let (st, v) = call(Method::POST, Some(&nat), Some(seen), None).await;
+        assert_eq!((st, v["result"].as_str()), (StatusCode::OK, Some("recorded")), "{v}");
+        let (_, v) = call(Method::GET, Some(&quinn), None, None).await;
+        assert_eq!(v["steps"], serde_json::json!([{ "id": "leads", "label": "Name two event leads", "days_before": 56 },
+            { "id": "partner-recap", "label": "Send partner activation recap", "days_before": -5, "team": "partnership",
+              "optional": true, "audience": ["partnership", "chapter-leads"], "skippable": true }]));
+        // A bad audience is refused with a 400 that says why, and the checklist stays as it is.
+        for (audience, why) in [("[]", "1 to 8 roles"), (r#"["Partnership"]"#, "must be 1 to 32"),
+            (r#"["partnership", "partnership"]"#, "named twice"),
+            (r#"["a","b","c","d","e","f","g","h","i"]"#, "1 to 8 roles")] {
+            let bad = format!(r#"{{ "steps": [ {{ "id": "a", "label": "A", "days_before": 1, "audience": {audience} }} ] }}"#);
+            let (st, v) = call(Method::POST, Some(&nat), Some(bad), None).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "{audience}: {v}");
+            assert!(v.to_string().contains(why), "{audience}: {v}");
+        }
+        let not_a_bool = r#"{ "steps": [ { "id": "a", "label": "A", "days_before": 1, "skippable": "yes" } ] }"#.to_string();
+        assert!(call(Method::POST, Some(&nat), Some(not_a_bool), None).await.0.is_client_error());
+        let typo = r#"{ "steps": [ { "id": "a", "label": "A", "days_before": 1, "skipable": true } ] }"#.to_string();
+        assert!(call(Method::POST, Some(&nat), Some(typo), None).await.0.is_client_error(), "a misspelt skippable is refused");
+        let not_a_list = r#"{ "steps": [ { "id": "a", "label": "A", "days_before": 1, "audience": "partnership" } ] }"#.to_string();
+        assert!(call(Method::POST, Some(&nat), Some(not_a_list), None).await.0.is_client_error());
+        assert_eq!(checklist_steps(&state_of(&s)).len(), 2);
     }
 
     /// Through the real router: a key is held to the route and body it was first used with, and

@@ -86,7 +86,7 @@ pub(crate) const DEFAULT_CHECKLIST: [(&str, &str, i64, Option<&str>); 5] = [
 /// The built-in checklist, as steps.
 pub(crate) fn default_steps() -> Vec<ch::ChecklistStep> {
     DEFAULT_CHECKLIST.iter().map(|(id, label, days, team)| ch::ChecklistStep {
-        id: id.to_string(), label: label.to_string(), days_before: *days, team: team.map(str::to_string), optional: false,
+        id: id.to_string(), label: label.to_string(), days_before: *days, team: team.map(str::to_string), optional: false, audience: None, skippable: false,
     }).collect()
 }
 
@@ -1108,6 +1108,13 @@ pub(crate) struct StepBody {
     pub team: Option<String>,
     #[serde(default)]
     pub optional: bool,
+    /// Role ids that may see the step's jobs. Stored and returned; enforced with S3.
+    #[serde(default)]
+    pub audience: Option<Vec<String>>,
+    /// The step's job may be skipped as a recorded act. Stored and returned; the Skip action
+    /// comes later.
+    #[serde(default)]
+    pub skippable: bool,
 }
 
 /// The chapter's checklist, whole. Other top-level fields (a note on where it came from) are
@@ -1144,6 +1151,8 @@ pub(crate) async fn set_checklist(
         days_before: b.days_before,
         team: b.team.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
         optional: b.optional,
+        audience: b.audience,
+        skippable: b.skippable,
     }).collect();
     let event = HubEvent::ChapterChecklistSet { steps, by: me.to_string(), via: ev.via,
         link_digest: digest.clone(), proposal_id: None, confirmed_by: None, confirmed_via: None };
@@ -2645,7 +2654,7 @@ mod tests {
             async move {
                 let _serial = COMMITMENT_LOCK.lock().await;
                 let body = ChecklistBody { steps: steps.into_iter().map(|(id, label, d)| StepBody {
-                    id: id.into(), label: label.into(), days_before: d, team: None, optional: false }).collect() };
+                    id: id.into(), label: label.into(), days_before: d, team: None, optional: false, audience: None, skippable: false }).collect() };
                 assert!(matches!(set_checklist(&s, body, &by, AckVia::Link, None).await, Ok(ActOutcome::Recorded { .. })));
             }
         };
@@ -2920,16 +2929,16 @@ mod tests {
 
         // Setting it again replaces it; events already planned keep the items they have.
         let one = ChecklistBody { steps: vec![StepBody { id: "only".into(), label: "  The one thing  ".into(), days_before: 3,
-            team: Some("  ".into()), optional: false }] };
+            team: Some("  ".into()), optional: false, audience: None, skippable: false }] };
         set_steps(&s, &cleo, one).await.expect("set again");
         let steps = checklist_steps(&state_of(&s));
         assert_eq!(steps, vec![ch::ChecklistStep { id: "only".into(), label: "The one thing".into(), days_before: 3,
-            team: None, optional: false }], "labels trimmed, an empty team is no team");
+            team: None, optional: false, audience: None, skippable: false }], "labels trimmed, an empty team is no team");
         assert_eq!(items_of_event(&state_of(&s), all["event_id"].as_str().unwrap()).len(), 17);
 
         // A checklist the chapter can't use is refused, and the one it has stays.
         let all_optional = ChecklistBody { steps: vec![StepBody { id: "x".into(), label: "X".into(), days_before: 1,
-            team: None, optional: true }] };
+            team: None, optional: true, audience: None, skippable: false }] };
         assert_eq!(set_steps(&s, &cleo, all_optional).await.unwrap_err().status, StatusCode::BAD_REQUEST);
         assert_eq!(checklist_steps(&state_of(&s)), steps);
     }
@@ -2943,7 +2952,7 @@ mod tests {
         let label = "Confirm the venue's access and its door";
         assert_eq!(label.chars().count(), 39);
         set_steps(&s, &cleo, ChecklistBody { steps: vec![StepBody { id: "doors".into(), label: label.into(), days_before: 7,
-            team: None, optional: false }] }).await.expect("set");
+            team: None, optional: false, audience: None, skippable: false }] }).await.expect("set");
         let title = "Portland AI Collective winter showcase and community demo ni";
         assert_eq!(title.chars().count(), 60);
         let planned = plan_with(&s, &cleo, &events, &al, &sam, title, 30, None).await.expect("the item fits");
@@ -2984,7 +2993,7 @@ mod tests {
     }
 
     fn step(id: &str, label: &str, days_before: i64) -> StepBody {
-        StepBody { id: id.into(), label: label.into(), days_before, team: None, optional: false }
+        StepBody { id: id.into(), label: label.into(), days_before, team: None, optional: false, audience: None, skippable: false }
     }
 
     async fn move_to(s: &RestState, event_id: &str, days: i64, by: &PartyRef) {

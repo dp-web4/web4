@@ -42,6 +42,10 @@ pub const MAX_CHECKLIST_STEPS: usize = 40;
 pub const MAX_STEP_ID_LEN: usize = 32;
 pub const MAX_STEP_LABEL_LEN: usize = 40;
 pub const MAX_STEP_TEAM_LEN: usize = 40;
+/// A step's `audience` names 1 to this many roles.
+pub const MAX_STEP_AUDIENCE: usize = 8;
+/// The longest role id an `audience` may name.
+pub const MAX_AUDIENCE_ROLE_LEN: usize = 32;
 /// How far from its event a step may be due: up to a year before, or up to 60 days after.
 pub const STEP_DAYS_BEFORE: std::ops::RangeInclusive<i64> = -60..=365;
 /// The `leads_role` a chapter commitment carries: its committee's leads are the last step.
@@ -425,7 +429,16 @@ impl ChapterEvent {
 /// includes, due `days_before` days before the event (a negative number is after it). `team`
 /// names the committee that owns the step by part of its name ("marketing"); absent, the step
 /// stays with the event's owner and backup. An `optional` step is included only when the person
-/// planning the event asks for it.
+/// planning the event asks for it. `audience`, when present, names the roles that may see the
+/// step's jobs, by exact role id (never by part of a name, as `team` is: a match that widens who
+/// may see fails the wrong way). It is stored and returned; enforcing it comes with role-scoped
+/// visibility (PRD_JOINED_SITE_ROLE_SCOPED_VISIBILITY R5, S3). Absent, the default applies.
+/// An id is checked for its form here, not against the chapter's roles: the roles a step names
+/// (`partnership`, `lead-support`) are committee sub-roles, and no registry of them exists until
+/// S7. A lead may set the checklist before seating those roles. Refusing an id that names no role
+/// is S3's job, when an event is planned from the checklist, before any job opens (R5).
+/// `skippable` marks a step whose job may be skipped, as a recorded act, rather than done. It is
+/// stored and returned; the Skip action itself comes in a later slice.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChecklistStep {
     pub id: String,
@@ -435,6 +448,10 @@ pub struct ChecklistStep {
     pub team: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audience: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skippable: bool,
 }
 
 /// The checklist a chapter lead set, as the ledger left it.
@@ -450,6 +467,31 @@ pub struct Checklist {
 fn valid_step_id(id: &str) -> bool {
     (1..=MAX_STEP_ID_LEN).contains(&id.len())
         && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn valid_audience_role(role: &str) -> bool {
+    (1..=MAX_AUDIENCE_ROLE_LEN).contains(&role.len())
+        && role.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// A step's audience: 1 to [`MAX_STEP_AUDIENCE`] role ids, each named once. An empty list is
+/// refused rather than read as "nobody" or "the default".
+fn check_audience(step_id: &str, audience: &[String]) -> Result<(), Refusal> {
+    if audience.is_empty() || audience.len() > MAX_STEP_AUDIENCE {
+        return Err(Refusal::Invalid(format!("the audience of step {step_id} names 1 to {MAX_STEP_AUDIENCE} roles")));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for role in audience {
+        if !valid_audience_role(role) {
+            return Err(Refusal::Invalid(format!(
+                "step {step_id}: audience role \"{}\" must be 1 to {MAX_AUDIENCE_ROLE_LEN} of a-z, 0-9 and -",
+                role.chars().take(40).collect::<String>())));
+        }
+        if !seen.insert(role.as_str()) {
+            return Err(Refusal::Invalid(format!("step {step_id}: audience role \"{role}\" is named twice")));
+        }
+    }
+    Ok(())
 }
 
 /// The checks a checklist must pass, whoever sets it.
@@ -482,6 +524,9 @@ pub fn check_checklist(steps: &[ChecklistStep]) -> Result<(), Refusal> {
         }
         if let Some(team) = &st.team {
             plain(team, MAX_STEP_TEAM_LEN, &format!("the team of step {}", st.id))?;
+        }
+        if let Some(audience) = &st.audience {
+            check_audience(&st.id, audience)?;
         }
     }
     if steps.iter().all(|st| st.optional) {
@@ -2173,7 +2218,7 @@ mod tests {
     }
 
     fn step(id: &str, label: &str, days_before: i64, optional: bool) -> ChecklistStep {
-        ChecklistStep { id: id.into(), label: label.into(), days_before, team: None, optional }
+        ChecklistStep { id: id.into(), label: label.into(), days_before, team: None, optional, audience: None, skippable: false }
     }
 
     fn checklist_set(steps: Vec<ChecklistStep>) -> HubEvent {
@@ -2190,6 +2235,16 @@ mod tests {
         // What isn't there isn't written: a step with no team and not optional is three fields.
         let plain = serde_json::to_value(step("a", "A", 1, false)).unwrap();
         assert_eq!(plain, serde_json::json!({ "id": "a", "label": "A", "days_before": 1 }));
+        // An audience reads and writes as the list it is; absent, it isn't written.
+        let st: ChecklistStep = serde_json::from_str(r#"{ "id": "recap", "label": "Send recap", "days_before": -5, "team": "partnership", "audience": ["partnership", "chapter-leads"] }"#).unwrap();
+        assert_eq!(st.audience.as_deref(), Some(&["partnership".to_string(), "chapter-leads".to_string()][..]));
+        assert_eq!(serde_json::to_value(&st).unwrap()["audience"], serde_json::json!(["partnership", "chapter-leads"]));
+        assert!(!serde_json::to_value(step("a", "A", 1, false)).unwrap().as_object().unwrap().contains_key("audience"));
+        // Skippable reads as written and is written only when true.
+        let st: ChecklistStep = serde_json::from_str(r#"{ "id": "photos", "label": "Book photographer", "days_before": 28, "skippable": true }"#).unwrap();
+        assert!(st.skippable && !st.optional);
+        assert_eq!(serde_json::to_value(&st).unwrap()["skippable"], serde_json::json!(true));
+        assert!(!serde_json::to_value(step("a", "A", 1, false)).unwrap().as_object().unwrap().contains_key("skippable"));
     }
 
     #[test]
@@ -2221,6 +2276,28 @@ mod tests {
         assert!(check(&c, &checklist_set(vec![teamed(&"m".repeat(40))])).is_ok());
         assert!(refused(vec![teamed(&"m".repeat(41))]).contains("at most 40"));
         assert!(refused(vec![step("a", "A", 1, true), step("b", "B", 1, true)]).contains("isn't optional"));
+        let seen_by = |roles: &[&str]| ChecklistStep { audience: Some(roles.iter().map(|r| r.to_string()).collect()), ..step("a", "A", 1, false) };
+        assert!(check(&c, &checklist_set(vec![seen_by(&["partnership", "chapter-leads"])])).is_ok());
+        assert!(check(&c, &checklist_set(vec![seen_by(&["event-team"])])).is_ok());
+        assert!(check(&c, &checklist_set(vec![seen_by(&[&"r".repeat(32)])])).is_ok());
+        let eight: Vec<String> = (0..8).map(|i| format!("r{i}")).collect();
+        assert!(check(&c, &checklist_set(vec![seen_by(&eight.iter().map(String::as_str).collect::<Vec<_>>())])).is_ok());
+        let nine: Vec<String> = (0..9).map(|i| format!("r{i}")).collect();
+        assert!(refused(vec![seen_by(&nine.iter().map(String::as_str).collect::<Vec<_>>())]).contains("1 to 8 roles"));
+        assert!(refused(vec![seen_by(&[])]).contains("1 to 8 roles"), "an empty audience is refused, not read as nobody");
+        for bad in ["", "Partnership", "lead_support", "lead support", "é", &"r".repeat(33)] {
+            assert!(refused(vec![seen_by(&[bad])]).contains("must be 1 to 32"), "{bad:?}");
+        }
+        assert!(refused(vec![seen_by(&["partnership", "partnership"])]).contains("named twice"));
+        // A well-formed id that names no role this chapter has is accepted, on purpose: no role
+        // registry exists yet, so a misspelling can't be told from a role not yet seated (R5:
+        // S3 refuses it at plan time). This pins that it's accepted, not refused.
+        assert!(c.roles.is_empty());
+        let unseated = checklist_set(vec![seen_by(&["partnershp"])]);
+        assert!(check(&c, &unseated).is_ok(), "an unknown role id is S3's refusal, not this slice's");
+        // A skippable step still counts as one every event gets; it is the job that may be skipped.
+        let skippable = ChecklistStep { skippable: true, ..step("a", "A", 1, false) };
+        assert!(check(&c, &checklist_set(vec![skippable])).is_ok());
         let unsigned = HubEvent::ChapterChecklistSet { steps: ok, by: String::new(), via: AckVia::Link, link_digest: None,
             proposal_id: None, confirmed_by: None, confirmed_via: None };
         assert!(check(&c, &unsigned).is_err());
