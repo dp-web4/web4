@@ -702,6 +702,7 @@ pub(crate) async fn prefs_leave(State(s): State<RestState>, Path(token): Path<St
 
 /// `GET /app/v1/prefs`: the caller's own preferences.
 pub(crate) async fn app_prefs_get(State(s): State<RestState>, headers: axum::http::HeaderMap) -> Result<axum::response::Response, ApiError> {
+    not_in_a_seat(&s, &headers).await?;
     use axum::response::IntoResponse;
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
     let viewer = viewer_of(&s, &state, &headers)?;

@@ -1687,6 +1687,10 @@ impl HubState {
             | HubEvent::RoleOfferConfirmed { .. }
             | HubEvent::RoleOfferAnswered { .. }
             | HubEvent::ChapterRoleNoticeGiven { .. }
+            | HubEvent::AgentSeated { .. }
+            | HubEvent::AgentSeatConfirmed { .. }
+            | HubEvent::AgentSeatEnded { .. }
+            | HubEvent::AgentSeatActed { .. }
             | HubEvent::IntakeFiltered { .. }
             | HubEvent::IntakeReleased { .. }
             | HubEvent::IntakeListChanged { .. }

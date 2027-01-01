@@ -28,6 +28,7 @@ pub mod build_info;
 pub mod chapter;
 pub mod chapter_page;
 pub mod chapter_roles;
+pub mod agent_seats;
 pub mod intake_filter;
 pub mod charter;
 pub mod client_reports;

@@ -1618,6 +1618,54 @@ pub enum HubEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         confirmed_via: Option<crate::commitments::AckVia>,
     },
+    /// An agent was given a seat in a role (`PRD_CHAPTER_ROLES_INTAKE_MEMBERSHIP.md` §6): for a
+    /// term, with a human backup, in one act by whoever may assign the role (Q4). `pending`: a
+    /// Chapter-lead seat waiting for a second human lead (Q1). `by_seat`: an agent in a
+    /// Chapter-lead seat gave it (Q5), acting as its own backup `by`.
+    AgentSeated {
+        seat_id: String,
+        role: crate::agent_seats::SeatRole,
+        agent: crate::agent_seats::AgentRef,
+        term: crate::chapter_roles::Term,
+        backup: crate::commitments::PartyRef,
+        by: String,
+        via: crate::commitments::AckVia,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by_seat: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pending: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link_digest: Option<String>,
+    },
+    /// A second human lead confirmed an agent's Chapter-lead seat.
+    AgentSeatConfirmed {
+        seat_id: String,
+        confirmed_by: String,
+        confirmed_via: crate::commitments::AckVia,
+    },
+    /// An agent's seat ended: early, by a person or the agent itself, or by the hub's clock.
+    AgentSeatEnded {
+        seat_id: String,
+        how: crate::agent_seats::SeatEnd,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        via: Option<crate::commitments::AckVia>,
+        /// The seat that ended itself (`how: handed_back`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by_seat: Option<String>,
+    },
+    /// An agent acted in its seat: the act at `record_index` (or the one waiting as
+    /// `proposal_id`) was done by the agent holding that seat, backed by its backup. The act
+    /// itself names the backup with `via: agent_link`; this entry names the agent and the role.
+    AgentSeatActed {
+        seat_id: String,
+        operation: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        record_index: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proposal_id: Option<String>,
+    },
     /// A second lead confirmed an offer that went out while there was only one (§3a).
     RoleOfferConfirmed {
         offer_id: String,
@@ -1950,6 +1998,10 @@ impl HubEvent {
         "role_offer_confirmed",
         "role_offer_answered",
         "chapter_role_notice_given",
+        "agent_seated",
+        "agent_seat_confirmed",
+        "agent_seat_ended",
+        "agent_seat_acted",
         "intake_filtered",
         "intake_released",
         "intake_list_changed",
@@ -2096,6 +2148,10 @@ impl HubEvent {
             Self::RoleOfferConfirmed { .. } => "role_offer_confirmed",
             Self::RoleOfferAnswered { .. } => "role_offer_answered",
             Self::ChapterRoleNoticeGiven { .. } => "chapter_role_notice_given",
+            Self::AgentSeated { .. } => "agent_seated",
+            Self::AgentSeatConfirmed { .. } => "agent_seat_confirmed",
+            Self::AgentSeatEnded { .. } => "agent_seat_ended",
+            Self::AgentSeatActed { .. } => "agent_seat_acted",
             Self::IntakeFiltered { .. } => "intake_filtered",
             Self::IntakeReleased { .. } => "intake_released",
             Self::IntakeListChanged { .. } => "intake_list_changed",

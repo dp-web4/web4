@@ -73,8 +73,8 @@ pub struct Term {
     pub ends_at: DateTime<Utc>,
 }
 
-/// Who fills a place in a role. Terms and agents are in the shape from the start, so the ledger
-/// doesn't change when S5 uses them. S1 refuses both ([`check`]).
+/// Who fills a place in a role. Terms and agents are in the shape from the start. S1 refuses both
+/// in a holding ([`check`]); an agent takes a role through its own seat instead (`agent_seats`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Holder {
@@ -83,7 +83,7 @@ pub enum Holder {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         term: Option<Term>,
     },
-    Agent { agent_id: String, term: Term },
+    Agent { agent: crate::agent_seats::AgentRef, term: Term },
 }
 
 impl Holder {
@@ -105,7 +105,7 @@ impl Holder {
     fn id(&self) -> &str {
         match self {
             Holder::Party { party, .. } => &party.party_id,
-            Holder::Agent { agent_id, .. } => agent_id,
+            Holder::Agent { agent, .. } => &agent.agent_id,
         }
     }
 }
@@ -840,7 +840,8 @@ mod tests {
     fn only_a_person_with_no_way_out_is_standing() {
         let ends_at = Utc::now() + chrono::Duration::days(60);
         let termed = Holder::Party { party: p("a"), term: Some(Term { ends_at }) };
-        let agent = Holder::Agent { agent_id: "bot".into(), term: Term { ends_at } };
+        let agent = Holder::Agent { agent: crate::agent_seats::AgentRef { agent_id: "bot".into(), label: "Bot".into() },
+            term: Term { ends_at } };
         let none = BTreeMap::new();
         let only = |v: Vec<Holder>| Holders::Seats { seats: v };
         assert!(keeps_a_standing_holder(ChapterLead, &only(vec![termed.clone(), agent.clone()]), &none).is_err());

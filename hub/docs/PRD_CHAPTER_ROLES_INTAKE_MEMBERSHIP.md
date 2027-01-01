@@ -690,6 +690,32 @@ reuses it for Relations, so S1 should key the standing-lead rule to the role kin
 - **`ignore_from` is imported when the carrier first meets a hub that filters.** The carrier asks the hub
   first, so a new carrier with an old hub still skips auto-replies itself.
 
+**As built for an agent in a role (part of S5, 2026-12-31).** Where the code had to choose:
+
+- **A seat, not a holding.** An agent's place in a role is its own record (`hub_lib::agent_seats`), not a
+  `Holder::Agent` in the role's holding. Committee roles have no holding yet (S4), and an agent never counts
+  toward who holds a role, so the standing-lead rule and the inbox committee's leads are untouched by
+  construction. `Holder::Agent` now carries an `AgentRef` and stays refused in a holding.
+- **Roles:** Chapter lead, Intake, and each committee's member and lead roles. A chapter lead grants any of
+  them; a committee's lead grants that committee's two; an agent in a Chapter-lead seat grants ordinary roles
+  only, backed by its own backup (Q5).
+- **One act (Q4):** `agent_seated`, with the role, the agent (a label and an id: its own, or `hub-agent:<seat>`),
+  a term (required, at most 90 days), a human backup who holds the role or could (default: the granter), and
+  who granted it. A Chapter-lead seat is the person's own act and, with another human lead seated, is
+  `pending` until one confirms it (`agent_seat_confirmed`); it lapses after 7 days.
+- **The key:** the grant answers with a key minted from the seat (never recorded). The agent sends it as a
+  bearer to `/app/v1` or `/mcp`. It acts as its backup, weighed as `agent_link`, so every assistant rule
+  holds and the backup's power is the ceiling; each write also names what it reaches, and a seat reaches only
+  its role's (a committee seat that committee's work, a lead's acts only from a lead's seat, nothing that is
+  the backup's own). After each write the hub records `agent_seat_acted` naming the seat and the entry.
+- **Ending:** `agent_seat_ended`: by the sweep at the term (`term_ended`) or for a seat nobody confirmed
+  (`lapsed`); early by its backup, its granter or any human chapter lead alone (Q8), a Chapter-lead seat on
+  the person's own evidence; or by the agent handing back its own. No act changes a seat's backup. Every use
+  of the key reads the seat, so an ended seat or a passed term acts no more, swept or not.
+- **Not yet:** the term-end notice to the assigner, the act allowlist read from the role's law (the reach
+  table is in code), the law gate asked with actor kind `agent`, jobs assigned to a seat rather than a person,
+  and reads scoped to the role (an agent reads what a chapter member reads, minus its backup's own).
+
 ## 10. Questions for dp: Q1–Q5 ruled 2026-12-09, Q6–Q8 ruled 2026-12-15
 
 dp agreed to the recommendations on Q1, Q2, Q4 and Q5 as written here, and overruled the one on Q3.

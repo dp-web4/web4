@@ -52,6 +52,8 @@ mod messages;
 pub(crate) use messages::*;
 mod addresses;
 pub(crate) use addresses::*;
+mod agent_seats;
+pub(crate) use agent_seats::*;
 
 const HOME_LABEL: &[u8] = b"web4-hub chapter home v1\n";
 /// A chapter link minted after its person signed out everywhere: it also names their epoch.
