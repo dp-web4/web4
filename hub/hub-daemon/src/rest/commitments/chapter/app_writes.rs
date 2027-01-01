@@ -20,10 +20,12 @@ use hub_lib::chapter::NeedOutcome;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
-/// Who is acting, and what they showed.
+/// Who is acting, and what they showed. `seat`: an agent signed in with its seat's key, acting as
+/// its backup (`me`) within the seat's role (`agent_seats`).
 pub(crate) struct Acting {
     pub me: String,
     pub ev: Evidence,
+    pub seat: Option<String>,
 }
 
 /// What the hub holds for one `(person, Idempotency-Key)`.
@@ -124,9 +126,24 @@ pub(crate) fn recorded(index: u64, extra: serde_json::Value) -> serde_json::Valu
     outcome_json(&ActOutcome::Recorded { index }, extra)
 }
 
+/// Run one write that is the caller's own ([`Reach::Personal`]): no agent in a role reaches it.
+async fn write<F, Fut>(s: RestState, headers: axum::http::HeaderMap, hold_lock: bool, act: F) -> axum::response::Response
+where
+    F: FnOnce(RestState, Acting) -> Fut,
+    Fut: std::future::Future<Output = Result<serde_json::Value, ApiError>>,
+{
+    write_in(s, headers, "", Reach::Personal, hold_lock, act).await
+}
+
 /// Run one write: read the caller, honour an `Idempotency-Key`, take the lock if the act needs
 /// the caller to hold it, run the act, and say what happened.
-async fn write<F, Fut>(s: RestState, headers: axum::http::HeaderMap, hold_lock: bool, act: F) -> axum::response::Response
+///
+/// `op` and `reach` say what the write is and what it touches. An agent signed in with a seat's
+/// key may run it only if its seat reaches that ([`seat_reaches`]), checked at the act, and once it
+/// is done the hub records which agent did it, in which role ([`HubEvent::AgentSeatActed`]).
+async fn write_in<F, Fut>(
+    s: RestState, headers: axum::http::HeaderMap, op: &'static str, reach: Reach, hold_lock: bool, act: F,
+) -> axum::response::Response
 where
     F: FnOnce(RestState, Acting) -> Fut,
     Fut: std::future::Future<Output = Result<serde_json::Value, ApiError>>,
@@ -142,8 +159,11 @@ where
         let (st, body) = refusal(ApiError::unauthorized("sign in to do this"));
         return json_answer(st, &body);
     };
+    let seat = caller.seat.clone();
+    // An agent's keys are its own, not its backup's.
+    let keyed_as = seat.as_ref().map(|id| format!("seat:{id}")).unwrap_or_else(|| me.clone());
     let key = headers.get("idempotency-key").and_then(|v| v.to_str().ok()).map(str::trim)
-        .filter(|k| !k.is_empty() && k.len() <= 200).map(|k| (me.clone(), k.to_string()));
+        .filter(|k| !k.is_empty() && k.len() <= 200).map(|k| (keyed_as, k.to_string()));
     let now = Utc::now();
     let digest = headers.get(REQUEST_DIGEST).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     // Look the key up and claim it in one step, under one lock, before anything runs: of two
@@ -186,9 +206,9 @@ where
     }
     let result = if hold_lock {
         let _serial = COMMITMENT_LOCK.lock().await;
-        act(s.clone(), Acting { me, ev }).await
+        in_seat(&s, seat, op, &reach, Acting { me, ev, seat: None }, act, true).await
     } else {
-        act(s.clone(), Acting { me, ev }).await
+        in_seat(&s, seat, op, &reach, Acting { me, ev, seat: None }, act, false).await
     };
     let (status, body) = match result {
         Ok(v) => (if v["result"] == "waiting" { StatusCode::ACCEPTED } else { StatusCode::OK }, v),
@@ -205,6 +225,42 @@ where
         claim.0 = None;
     }
     json_answer(status, &body)
+}
+
+/// Run `act`, held to a seat's reach when an agent in a seat is acting, and record the agent's
+/// part afterwards. `locked`: the caller holds [`COMMITMENT_LOCK`].
+async fn in_seat<F, Fut>(
+    s: &RestState, seat: Option<String>, op: &'static str, reach: &Reach, mut a: Acting, act: F, locked: bool,
+) -> Result<serde_json::Value, ApiError>
+where
+    F: FnOnce(RestState, Acting) -> Fut,
+    Fut: std::future::Future<Output = Result<serde_json::Value, ApiError>>,
+{
+    let Some(seat_id) = seat else { return act(s.clone(), a).await };
+    {
+        let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
+        let now = Utc::now();
+        let seat = live_seat(&state, &seat_id, now)?;
+        seat_reaches(&state, seat, reach)?;
+    }
+    a.seat = Some(seat_id.clone());
+    let v = act(s.clone(), a).await?;
+    if matches!(reach, Reach::Seats) || op.is_empty() {
+        return Ok(v);
+    }
+    let event = HubEvent::AgentSeatActed { seat_id, operation: op.to_string(),
+        record_index: v["record_index"].as_u64(), proposal_id: v["proposal_id"].as_str().map(str::to_string) };
+    let attributed = if locked {
+        chapter_witness(s, event).await
+    } else {
+        let _serial = COMMITMENT_LOCK.lock().await;
+        chapter_witness(s, event).await
+    };
+    if let Err(e) = attributed {
+        // The act stands, done as the backup's assistant; only the seat's own line is missing.
+        tracing::warn!("an agent's act at {:?} wasn't attributed to its seat: {}", v["record_index"], e.message);
+    }
+    Ok(v)
 }
 
 /// What the chapter's law says about answering a job on this evidence. A job answer can't wait
@@ -249,7 +305,8 @@ pub(crate) async fn app_job_act(
     State(s): State<RestState>, Path((job_id, act)): Path<(String, String)>, headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    write(s, headers, false, |s, a| async move {
+    let op = if act == "skip" { "SkipJob" } else { "JobAnswer" };
+    write_in(s, headers, op, Reach::Job(job_id.clone()), false, |s, a| async move {
         if act == "skip" {
             let reason = if body.iter().all(u8::is_ascii_whitespace) {
                 None
@@ -306,7 +363,8 @@ pub(crate) struct SkipBody {
 pub(crate) async fn app_event_plan(
     State(s): State<RestState>, headers: axum::http::HeaderMap, Json(body): Json<PlanBody>,
 ) -> axum::response::Response {
-    write(s, headers, true, |s, a| async move {
+    let reach = Reach::Committee { id: body.committee_id.clone(), lead: true };
+    write_in(s, headers, "PlanEvent", reach, true, |s, a| async move {
         not_an_assistant_alone(a.ev.via, "plan an event")?;
         let v = plan_event(&s, body, &a.me, a.ev.via, None, false).await?;
         Ok(recorded(v["entry_index"].as_u64().unwrap_or_default(), serde_json::json!({ "event_id": v["event_id"] })))
@@ -324,7 +382,7 @@ pub(crate) fn can_close_event(state: &HubState, e: &hub_lib::chapter::ChapterEve
 pub(crate) async fn app_event_move(
     State(s): State<RestState>, Path(event_id): Path<String>, headers: axum::http::HeaderMap, Json(body): Json<EventMoveBody>,
 ) -> axum::response::Response {
-    write(s, headers, true, |s, a| async move {
+    write_in(s, headers, "MoveEvent", Reach::Event { id: event_id.clone(), lead: true }, true, |s, a| async move {
         let m = move_event(&s, &event_id, &body, &a.me, a.ev.via, None).await?;
         Ok(recorded(m.index, serde_json::json!({ "event_id": event_id, "starts_at": m.starts_at,
             "list_has_old_date": m.list_has_old_date })))
@@ -349,7 +407,7 @@ pub(crate) async fn close_event(s: &RestState, event_id: &str, me: &str, via: Ac
 pub(crate) async fn app_event_close(
     State(s): State<RestState>, Path(event_id): Path<String>, headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
-    write(s, headers, true, |s, a| async move {
+    write_in(s, headers, "CloseEvent", Reach::Event { id: event_id.clone(), lead: true }, true, |s, a| async move {
         let index = close_event(&s, &event_id, &a.me, a.ev.via, None).await?;
         Ok(recorded(index, serde_json::json!({ "event_id": event_id })))
     }).await
@@ -368,7 +426,7 @@ pub(crate) struct GoalBody {
 pub(crate) async fn app_plan_set(
     State(s): State<RestState>, Path(id): Path<String>, headers: axum::http::HeaderMap, Json(body): Json<GoalBody>,
 ) -> axum::response::Response {
-    write(s, headers, true, |s, a| async move {
+    write_in(s, headers, "SetGoal", Reach::Committee { id: id.clone(), lead: true }, true, |s, a| async move {
         let period = body.period.unwrap_or_else(|| current_period(Utc::now()));
         let out = set_plan(&s, &id, &period, &body.goal, &a.me, a.ev, None).await?;
         Ok(outcome_json(&out, serde_json::json!({ "period": period })))
@@ -379,7 +437,7 @@ pub(crate) async fn app_plan_set(
 pub(crate) async fn app_milestone_add(
     State(s): State<RestState>, Path(id): Path<String>, headers: axum::http::HeaderMap, Json(body): Json<MilestoneBody>,
 ) -> axum::response::Response {
-    write(s, headers, true, |s, a| async move {
+    write_in(s, headers, "AddMilestone", Reach::Committee { id: id.clone(), lead: true }, true, |s, a| async move {
         not_an_assistant_alone(a.ev.via, "add a milestone")?;
         let v = add_milestone(&s, &id, body, &a.me).await?;
         Ok(recorded(v["record_index"].as_u64().unwrap_or_default(),
@@ -399,7 +457,7 @@ pub(crate) struct NeedBody {
 pub(crate) async fn app_need_post(
     State(s): State<RestState>, Path(id): Path<String>, headers: axum::http::HeaderMap, Json(body): Json<NeedBody>,
 ) -> axum::response::Response {
-    write(s, headers, true, |s, a| async move {
+    write_in(s, headers, "PostNeed", Reach::Committee { id: id.clone(), lead: true }, true, |s, a| async move {
         let (need_id, out) = post_need(&s, &id, &body.text, body.public, &a.me, a.ev, None).await?;
         Ok(outcome_json(&out, serde_json::json!({ "need_id": need_id })))
     }).await
@@ -416,7 +474,7 @@ pub(crate) struct MessageBody {
 pub(crate) async fn app_committee_message(
     State(s): State<RestState>, Path(id): Path<String>, headers: axum::http::HeaderMap, Json(body): Json<MessageBody>,
 ) -> axum::response::Response {
-    write(s, headers, true, |s, a| async move {
+    write_in(s, headers, "MessageCommittee", Reach::Committee { id: id.clone(), lead: false }, true, |s, a| async move {
         let v = send_message(&s, MessageTo::Committee(&id), &body.text, &a.me, a.ev, None).await?;
         Ok(recorded(v["record_index"].as_u64().unwrap_or_default(),
             serde_json::json!({ "job_id": v["job_id"], "request_id": v["request_id"] })))
@@ -427,7 +485,7 @@ pub(crate) async fn app_committee_message(
 pub(crate) async fn app_leads_message(
     State(s): State<RestState>, headers: axum::http::HeaderMap, Json(body): Json<MessageBody>,
 ) -> axum::response::Response {
-    write(s, headers, true, |s, a| async move {
+    write_in(s, headers, "MessageLeads", Reach::Chapter, true, |s, a| async move {
         let v = send_message(&s, MessageTo::Leads, &body.text, &a.me, a.ev, None).await?;
         Ok(recorded(v["record_index"].as_u64().unwrap_or_default(),
             serde_json::json!({ "job_id": v["job_id"], "request_id": v["request_id"] })))
@@ -438,7 +496,7 @@ pub(crate) async fn app_leads_message(
 pub(crate) async fn app_need_offer(
     State(s): State<RestState>, Path(need_id): Path<String>, headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
-    write(s, headers, true, |s, a| async move {
+    write_in(s, headers, "OfferOnNeed", Reach::Need { id: need_id.clone(), lead: false }, true, |s, a| async move {
         let out = offer_need(&s, &need_id, &a.me, a.ev, None).await?;
         Ok(outcome_json(&out, serde_json::json!({ "need_id": need_id })))
     }).await
@@ -455,7 +513,7 @@ pub(crate) struct NeedCloseBody {
 pub(crate) async fn app_need_close(
     State(s): State<RestState>, Path(need_id): Path<String>, headers: axum::http::HeaderMap, Json(body): Json<NeedCloseBody>,
 ) -> axum::response::Response {
-    write(s, headers, true, |s, a| async move {
+    write_in(s, headers, "CloseNeed", Reach::Need { id: need_id.clone(), lead: true }, true, |s, a| async move {
         let out = close_need(&s, &need_id, body.outcome, &a.me, a.ev, None).await?;
         Ok(outcome_json(&out, serde_json::json!({ "need_id": need_id })))
     }).await
@@ -517,7 +575,7 @@ fn yes_by_default() -> bool {
 pub(crate) async fn app_event_list(
     State(s): State<RestState>, Path(event_id): Path<String>, headers: axum::http::HeaderMap, Json(body): Json<ListBody>,
 ) -> axum::response::Response {
-    write(s, headers, true, |s, a| async move {
+    write_in(s, headers, "ListEvent", Reach::Event { id: event_id.clone(), lead: true }, true, |s, a| async move {
         let index = if body.listed {
             let d = body.details;
             list_event(&s, &event_id, &EventDetails { summary: d.summary, place: d.place, address: d.address, url: d.url,
@@ -545,7 +603,7 @@ pub(crate) struct RecapBody {
 pub(crate) async fn app_event_recap(
     State(s): State<RestState>, Path(event_id): Path<String>, headers: axum::http::HeaderMap, Json(body): Json<RecapBody>,
 ) -> axum::response::Response {
-    write(s, headers, true, |s, a| async move {
+    write_in(s, headers, "PublishRecap", Reach::Event { id: event_id.clone(), lead: true }, true, |s, a| async move {
         let index = if body.published {
             publish_recap(&s, &event_id, &RecapContent { text: body.text, attended: body.attended }, &a.me, a.ev.via, None).await?
         } else {
@@ -569,7 +627,7 @@ pub(crate) struct BroadcastBody {
 pub(crate) async fn app_event_broadcast(
     State(s): State<RestState>, Path(event_id): Path<String>, headers: axum::http::HeaderMap, Json(body): Json<BroadcastBody>,
 ) -> axum::response::Response {
-    write(s, headers, true, |s, a| async move {
+    write_in(s, headers, "Broadcast", Reach::Event { id: event_id.clone(), lead: true }, true, |s, a| async move {
         let kind = body.kind.unwrap_or(hub_lib::chapter::BroadcastKind::Announcement);
         let (_, out) = send_broadcast(&s, &event_id, kind, &a.me, a.ev, None).await?;
         Ok(outcome_json(&out, serde_json::json!({ "event_id": event_id })))
@@ -591,7 +649,7 @@ pub(crate) async fn app_prefs_set(
 pub(crate) async fn app_checklist_set(
     State(s): State<RestState>, headers: axum::http::HeaderMap, Json(body): Json<ChecklistBody>,
 ) -> axum::response::Response {
-    write(s, headers, true, |s, a| async move {
+    write_in(s, headers, "SetChecklist", Reach::Chapter, true, |s, a| async move {
         let n = body.steps.len();
         let out = set_checklist(&s, body, &a.me, a.ev, None).await?;
         Ok(outcome_json(&out, serde_json::json!({ "steps": n })))
@@ -632,9 +690,57 @@ pub(crate) async fn app_address_remove(
     }).await
 }
 
+/// `POST /app/v1/agent-seats`: give an agent a role, for a term, with a human backup
+/// ([`grant_seat`]). The answer carries the agent's key, once.
+pub(crate) async fn app_seat_grant(
+    State(s): State<RestState>, headers: axum::http::HeaderMap, Json(body): Json<GrantSeatBody>,
+) -> axum::response::Response {
+    write_in(s, headers, "GrantAgentSeat", Reach::Seats, true, |s, a| async move {
+        let g = grant_seat(&s, body, &a.me, a.ev, a.seat.as_deref(), None).await?;
+        let mut v = recorded(g.index, key_answer(&g.key));
+        v["seat_id"] = g.seat_id.into();
+        v["waiting_for_second_lead"] = g.pending.into();
+        Ok(v)
+    }).await
+}
+
+/// `POST /app/v1/agent-seats/:seat_id/:what`: `end` the seat now, `confirm` a Chapter-lead seat
+/// (a second human lead), or `key`: a fresh key for its agent.
+pub(crate) async fn app_seat_act(
+    State(s): State<RestState>, Path((seat_id, what)): Path<(String, String)>, headers: axum::http::HeaderMap,
+) -> axum::response::Response {
+    write_in(s, headers, "AgentSeatAct", Reach::Seats, true, |s, a| async move {
+        let person = || if a.seat.is_some() {
+            Err(forbidden_seat("a person does that, not an agent"))
+        } else {
+            Ok(())
+        };
+        let mut v = match what.as_str() {
+            "end" => recorded(end_seat(&s, &seat_id, &a.me, a.ev.via, a.seat.as_deref()).await?, serde_json::json!({})),
+            "confirm" => {
+                person()?;
+                recorded(confirm_seat(&s, &seat_id, &a.me, a.ev.via).await?, serde_json::json!({}))
+            }
+            "key" => {
+                person()?;
+                let mut v = key_answer(&rekey_seat(&s, &seat_id, &a.me).await?);
+                v["result"] = "recorded".into();
+                v
+            }
+            _ => return Err(ApiError::not_found("end it, confirm it, or ask for a key")),
+        };
+        v["seat_id"] = seat_id.into();
+        Ok(v)
+    }).await
+}
+
+fn forbidden_seat(m: &str) -> ApiError {
+    ApiError { status: StatusCode::FORBIDDEN, message: m.to_string() }
+}
+
 /// The contract's writes, as OpenAPI names them: path, operation id, what it does, and the
 /// schema of its body (empty: no body).
-pub(crate) const APP_WRITES: [(&str, &str, &str, &str); 23] = [
+pub(crate) const APP_WRITES: [(&str, &str, &str, &str); 25] = [
     ("/app/v1/jobs/{job_id}/{act}", "JobAnswer", "Say where a job stands: ack, update, done, stuck, handoff or take.", ""),
     (SKIP_PATH, "SkipJob", "Skip a job opened from a checklist step the chapter marks skippable (the job's `skippable`). \
         Its owner, its backup, a lead of its committee, or a chapter lead. The job closes as skipped, not done; nobody is \
@@ -670,10 +776,24 @@ pub(crate) const APP_WRITES: [(&str, &str, &str, &str); 23] = [
         mail goes, stays.", "AddressBody"),
     ("/app/v1/join", "Join", "Ask to hear from the chapter. No session needed. Nothing is kept until the address confirms; \
         the answer is the same whether or not the address is known or waiting.", "JoinBody"),
+    (AGENT_SEATS_PATH, "GrantAgentSeat", "Give an AI agent a role: a chapter lead for any role, a committee's lead for \
+        that committee's roles, an agent in a chapter lead's seat for ordinary roles only. The term is required, at most 90 \
+        days; the backup is a person who holds the role or could (left out: the caller) and answers for the agent there. \
+        The answer carries agent_key, once: the agent sends it as Authorization: Bearer to /app/v1 or /mcp, and acts as \
+        its backup's assistant, only within the role, each act recorded as the agent's. A chapter lead's seat is the \
+        person's own act, and waits for a second human lead when there is one (waiting_for_second_lead).", "GrantSeatBody"),
+    (AGENT_SEAT_ACT_PATH, "AgentSeatAct", "end: end an agent's seat now (its backup, whoever granted it, or any human \
+        chapter lead; an agent, only its own). confirm: a second human chapter lead confirms an agent's chapter lead \
+        seat. key: a fresh agent_key, for whoever may end the seat. No body.", ""),
     (REPORTS_PATH, "Report", "Say that something happened on your side. For a registered client's server, signed with its key; \
         no person's session. The hub keeps it as the client's claim, and it changes nothing else. The same report sent again \
         answers with the first record_index and records nothing new.", "ReportBody"),
 ];
+
+/// The seat routes, as the contract names them. A site lights "Assign a role to an agent" up when
+/// these are listed.
+pub(crate) const AGENT_SEATS_PATH: &str = "/app/v1/agent-seats";
+pub(crate) const AGENT_SEAT_ACT_PATH: &str = "/app/v1/agent-seats/{seat_id}/{what}";
 
 /// The skip route, as the contract names it. A site lights its Skip button up when this is listed.
 pub(crate) const SKIP_PATH: &str = "/app/v1/jobs/{job_id}/skip";
@@ -698,7 +818,30 @@ pub(crate) fn write_schemas() -> serde_json::Value {
             "list_has_old_date": { "type": "boolean", "description": "With MoveEvent: the chapter's list was told the old date. \
                 It hears the new one only if a lead sends a correction (Broadcast)." },
             "external_id": { "type": "string", "description": "On reports: the report this answers." },
+            "seat_id": { "type": "string", "description": "With GrantAgentSeat and AgentSeatAct: the agent's seat." },
+            "agent_key": { "type": "string", "description": "With GrantAgentSeat, and AgentSeatAct key: what the agent \
+                signs in with, as Authorization: Bearer. Shown once." },
+            "mcp_url": s(), "app_url": s(), "how": s(),
+            "waiting_for_second_lead": { "type": "boolean", "description": "With GrantAgentSeat: a chapter lead's seat that \
+                a second human chapter lead has to confirm (AgentSeatAct confirm) before the agent can act." },
             "repeat": { "type": "boolean", "description": "On reports, with recorded: the hub already had it, and record_index is the first one's." },
+        } },
+        "SeatRole": { "type": "object", "required": ["kind"], "properties": {
+            "kind": { "type": "string", "enum": ["chapter_lead", "intake", "committee_member", "committee_lead"] },
+            "committee_id": { "type": "string", "description": "With committee_member and committee_lead." },
+        } },
+        "GrantSeatBody": { "type": "object", "required": ["role", "agent", "ends_at"], "additionalProperties": false, "properties": {
+            "role": { "$ref": "#/components/schemas/SeatRole" },
+            "agent": { "type": "object", "required": ["label"], "additionalProperties": false, "properties": {
+                "label": { "type": "string", "minLength": 1, "maxLength": hub_lib::agent_seats::MAX_LABEL_CHARS,
+                    "description": "The agent's name, as people read it." },
+                "agent_id": { "type": "string", "maxLength": hub_lib::agent_seats::MAX_AGENT_ID_CHARS,
+                    "description": "The agent's own identifier: the identity it carries elsewhere, or any id it is known by. \
+                    Left out: the hub gives it one." },
+            } },
+            "ends_at": { "type": "string", "description": "YYYY-MM-DD (the end of that day, chapter time) or an RFC 3339 \
+                moment. In the future, at most 90 days away." },
+            "backup": { "type": "string", "description": "A person's id: who answers for the agent. Left out: the caller." },
         } },
         "MoveEventBody": { "type": "object", "required": ["date"], "additionalProperties": false, "properties": {
             "date": { "type": "string", "format": "date", "description": "In the chapter's own time." },

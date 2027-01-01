@@ -536,6 +536,7 @@ pub(crate) async fn home_waiting_discard(
 
 /// `GET /app/v1/proposals`: what is waiting for the caller to confirm, and what they asked for.
 pub(crate) async fn app_proposals(State(s): State<RestState>, headers: axum::http::HeaderMap) -> Result<axum::response::Response, ApiError> {
+    not_in_a_seat(&s, &headers).await?;
     use axum::response::IntoResponse;
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
     let viewer = viewer_of(&s, &state, &headers)?;

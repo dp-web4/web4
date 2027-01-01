@@ -2671,6 +2671,9 @@ pub fn router(state: RestState) -> Router {
         .route("/addresses/confirm/:token", get(commitments::address_confirm_page).post(commitments::address_confirm))
         .route("/app/v1/me/addresses", get(commitments::app_addresses).post(commitments::app_address_add))
         .route("/app/v1/me/addresses/remove", post(commitments::app_address_remove))
+        .route("/app/v1/agent-seats", get(commitments::app_agent_seats).post(commitments::app_seat_grant))
+        .route("/app/v1/agent-seats/:seat_id/:what", post(commitments::app_seat_act))
+        .route("/app/v1/agent-seat", get(commitments::app_my_seat))
         .route("/h/:token/committees/add", post(commitments::home_committee_add))
         .route("/h/:token/invite", post(commitments::home_invite_all))
         // Chapter roles (PRD_CHAPTER_ROLES_INTAKE_MEMBERSHIP §3a): offer a place, answer one, hand one back.

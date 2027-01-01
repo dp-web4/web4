@@ -3556,6 +3556,9 @@ mod tests {
             // form, is driven end-to-end through ask_agent by the tests in
             // rest/commitments/chapter/front_page/page_agent.rs.
             "/a/:token/page",
+            // An agent in a role (PRD_CHAPTER_ROLES_INTAKE_MEMBERSHIP §6): a JSON body, driven
+            // end-to-end through the router by rest/commitments/chapter/agent_seats/tests.rs.
+            "/app/v1/agent-seats",
             // The client contract's writes (PRD_CHAPTER_LEADS_ASKS §4.6): JSON bodies, driven
             // end-to-end by the tests in rest/commitments/chapter/app_writes.rs.
             "/app/v1/checklist",

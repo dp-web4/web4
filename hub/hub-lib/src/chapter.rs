@@ -712,6 +712,8 @@ pub struct Chapter {
     pub roles: BTreeMap<crate::chapter_roles::ChapterRole, crate::chapter_roles::Holding>,
     /// Every place ever offered, open or answered, by offer id.
     pub role_offers: BTreeMap<String, crate::chapter_roles::RoleOffer>,
+    /// Every agent ever given a seat in a role, open or ended, by seat id (`agent_seats`).
+    pub agent_seats: BTreeMap<String, crate::agent_seats::AgentSeat>,
     /// Every email that was set aside, by its digest (`intake_filter`).
     pub filtered: BTreeMap<String, crate::intake_filter::FilteredRecord>,
     /// The chapter's own event checklist, the last one a chapter lead set. `None`: never set, and
@@ -917,6 +919,7 @@ pub fn check(chapter: &Chapter, event: &HubEvent) -> Result<(), Refusal> {
         return Err(Refusal::Invalid("a confirmation names the waiting act it confirms".into()));
     }
     crate::chapter_roles::check(chapter, event)?;
+    crate::agent_seats::check(chapter, event)?;
     crate::intake_filter::check(chapter, event)?;
     match event {
         HubEvent::ChapterEventListed { event_id, listed, sha256, by, .. } => {
@@ -1708,6 +1711,7 @@ pub fn fold(chapter: &mut Chapter, event: &HubEvent, ts: DateTime<Utc>, index: u
         _ => {}
     }
     crate::chapter_roles::fold(chapter, event, ts, index);
+    crate::agent_seats::fold(chapter, event, ts, index);
     crate::intake_filter::fold(chapter, event, index);
 }
 
@@ -1723,6 +1727,7 @@ fn close_proposals(chapter: &mut Chapter, how: ProposalEnd, at: DateTime<Utc>, i
 /// co-lead who joins keeps leading.
 pub fn rebind(chapter: &mut Chapter, party_id: &str, member: &str) {
     crate::chapter_roles::rebind(chapter, party_id, member);
+    crate::agent_seats::rebind(chapter, party_id, member);
     let swap = |p: &mut PartyRef| {
         if p.party_id == party_id {
             *p = PartyRef { party_id: member.to_string(), kind: crate::commitments::PartyKind::Member };

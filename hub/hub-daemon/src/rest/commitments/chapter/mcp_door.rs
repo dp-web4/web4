@@ -204,6 +204,15 @@ async fn tools_for(s: &RestState, state: &HubState, caller: &Caller) -> Vec<Valu
         if caller.evidence.is_some_and(|e| e.via == AckVia::AgentLink) && ASSIGNS_PEOPLE.contains(&t.name) {
             continue;
         }
+        // An agent in a seat is offered its role's tools, not its backup's: no lead's tools from a
+        // seat that doesn't lead, and nothing that is the backup's own (`agent_seats`).
+        if let Some(seat) = caller.seat.as_deref().and_then(|id| state.chapter.agent_seats.get(id)) {
+            use hub_lib::agent_seats::SeatRole;
+            let leads = matches!(seat.role, SeatRole::ChapterLead | SeatRole::CommitteeLead { .. });
+            if SEAT_NEVER.contains(&t.name) || (t.role == Role::Lead && !leads) {
+                continue;
+            }
+        }
         let mut description = format!("[{}] {}", t.role.word(), t.description);
         if let (Some(me), Some(ev)) = (caller.viewer.party(), caller.evidence) {
             match law_on(s, &t, me, ev).await {
@@ -219,6 +228,9 @@ async fn tools_for(s: &RestState, state: &HubState, caller: &Caller) -> Vec<Valu
     }
     out
 }
+
+/// Tools an agent in a seat is never offered: they are its backup's own business.
+const SEAT_NEVER: [&str; 2] = ["member_waiting", "lead_waiting_discard"];
 
 fn auth_headers(headers: &axum::http::HeaderMap) -> axum::http::HeaderMap {
     let mut h = axum::http::HeaderMap::new();
@@ -325,7 +337,8 @@ fn public_base() -> String {
 }
 
 const INSTRUCTIONS: &str = "This is a chapter's governance hub. You act for one person, with what they showed the hub. \
-    Call member_me first to see who that is and what needs them. Every tool does what that person can do from their own \
+    Call member_me first to see who that is and what needs them. If you signed in with an agent seat's key, member_me \
+    says which role you are in instead: you act there only, backed by a person, and each act is recorded as yours. Every tool does what that person can do from their own \
     chapter page, and each change is recorded as done through an agent. A write answers recorded, waiting or refused: \
     waiting means a person still has to confirm it, so tell them it isn't done. You can't send a message to other people \
     on your own, and you can't confirm something that is waiting.";

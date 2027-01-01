@@ -158,6 +158,8 @@ async fn constitute(s: &RestState) -> Result<bool, ApiError> {
 pub(crate) struct Settled {
     pub handed_back: u32,
     pub lapsed: u32,
+    /// Agent seats whose term ran out, or that nobody confirmed in time.
+    pub seats_ended: u32,
 }
 
 /// Record what has come due: offers nobody answered, and hand-backs whose notice is over. The
@@ -180,6 +182,7 @@ pub(crate) async fn settle(s: &RestState, now: DateTime<Utc>) -> Result<Settled,
         move_intake_jobs(s, &me, SWEEP_ACTOR, AckVia::Operator, None).await?;
         out.handed_back += 1;
     }
+    out.seats_ended = settle_seats(s, &state, now).await?;
     Ok(out)
 }
 
@@ -436,7 +439,7 @@ pub(crate) async fn move_intake_jobs(
 }
 
 /// A request still with the committee that answers the chapter's email.
-fn is_chapter_email(state: &HubState, c: &Commitment) -> bool {
+pub(crate) fn is_chapter_email(state: &HubState, c: &Commitment) -> bool {
     let inbox = state.chapter.inbox().map(|k| k.committee_id.as_str());
     inbox.is_some() && state.chapter.request_of_commitment(&c.commitment_id).map(|r| r.committee_id.as_str()) == inbox
 }

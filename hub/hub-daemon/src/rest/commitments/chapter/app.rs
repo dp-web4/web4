@@ -44,11 +44,14 @@ pub(crate) struct Caller {
     pub evidence: Option<Evidence>,
     /// The registered client a session was issued to.
     pub client_id: Option<String>,
+    /// An agent signed in with its seat's key (`agent_seats`): the viewer is the seat's backup,
+    /// weighed as an agent, and its writes are held to the seat's role.
+    pub seat: Option<String>,
 }
 
 impl Caller {
     fn visitor() -> Self {
-        Caller { viewer: Viewer::Visitor, evidence: None, client_id: None }
+        Caller { viewer: Viewer::Visitor, evidence: None, client_id: None, seat: None }
     }
 }
 
@@ -65,9 +68,10 @@ pub(crate) const AGENT_DOOR: &str = "x-hub-agent-door";
 /// can't accept is refused, never read as a visitor: a client that thinks it is signed in must
 /// not be shown the public view as if it were the person's.
 ///
-/// Three kinds of bearer are accepted, and each is weighed as what it is (§3.2): a person's
-/// chapter link token (`link`), a session from the sign-in tool (`session`), and a link a person
-/// gave their own agent (`agent_link`).
+/// Four kinds of bearer are accepted, and each is weighed as what it is (§3.2): a person's
+/// chapter link token (`link`), a session from the sign-in tool (`session`), a link a person
+/// gave their own agent (`agent_link`), and an agent seat's key, which acts as the seat's backup,
+/// weighed as an agent (`agent_link`), within the seat's role (`agent_seats`).
 ///
 /// **At the MCP door the caller is an agent, whatever it holds.** The door marks its in-process
 /// calls with [`AGENT_DOOR`]; evidence that arrives so is weighed as an agent's (`agent_link`),
@@ -82,8 +86,8 @@ pub(crate) fn caller_of(s: &RestState, state: &HubState, headers: &axum::http::H
     let key = read_link_key(&s.paths.root).map_err(ApiError::internal)?
         .ok_or_else(|| ApiError::unauthorized("that token isn't accepted here"))?;
     let now = Utc::now();
-    let (party_id, evidence, client_id) = match read_home_in(state, &key, token, now) {
-        Ok((party_id, _digest)) => (party_id, Evidence::from(AckVia::Link), None),
+    let (party_id, evidence, client_id, seat) = match read_home_in(state, &key, token, now) {
+        Ok((party_id, _digest)) => (party_id, Evidence::from(AckVia::Link), None, None),
         Err(LinkError::Expired) =>
             return Err(ApiError::unauthorized("that link has expired or was signed out; use the link in your latest email")),
         // Not a chapter link: a session, or nothing this hub made.
@@ -102,7 +106,7 @@ pub(crate) fn caller_of(s: &RestState, state: &HubState, headers: &axum::http::H
                 if super::signin::family_revoked(&s.paths.root, &sess.family) {
                     return Err(ApiError::unauthorized("that session was ended; sign in again"));
                 }
-                (sess.party_id.clone(), sess.evidence(), Some(sess.client_id.clone()))
+                (sess.party_id.clone(), sess.evidence(), Some(sess.client_id.clone()), None)
             }
             Err(LinkError::Expired) => return Err(ApiError::unauthorized("that session has expired; refresh it or sign in again")),
             // Not a session either: an agent link a person gave their own agent (§4.8), or nothing this hub made.
@@ -112,10 +116,18 @@ pub(crate) fn caller_of(s: &RestState, state: &HubState, headers: &axum::http::H
                     if epoch != state.chapter.epoch(&me).max(state.chapter.epoch(&party_id)) {
                         return Err(ApiError::unauthorized("that agent link was cut off; ask for a new one"));
                     }
-                    (party_id, Evidence::from(AckVia::AgentLink), None)
+                    (party_id, Evidence::from(AckVia::AgentLink), None, None)
                 }
                 Err(LinkError::Expired) => return Err(ApiError::unauthorized("that agent link has expired; ask for a new one")),
-                Err(LinkError::Invalid) => return Err(ApiError::unauthorized("that token isn't accepted here")),
+                // Not an agent link: an agent seat's key, or nothing this hub made.
+                Err(LinkError::Invalid) => match read_seat_key(&key, token, now) {
+                    Ok(seat_id) => {
+                        let seat = live_seat(state, &seat_id, now)?;
+                        (seat.backup.party_id.clone(), Evidence::from(AckVia::AgentLink), None, Some(seat_id))
+                    }
+                    Err(LinkError::Expired) => return Err(ApiError::unauthorized("that agent's seat has ended")),
+                    Err(LinkError::Invalid) => return Err(ApiError::unauthorized("that token isn't accepted here")),
+                },
             },
         },
     };
@@ -124,7 +136,10 @@ pub(crate) fn caller_of(s: &RestState, state: &HubState, headers: &axum::http::H
     // Valid evidence for someone who is no longer on any committee reads as a visitor would: it
     // proves who they were, and the chapter no longer discloses its work to them.
     if knows(state, &me) {
-        Ok(Caller { viewer: Viewer::Person { party_id: me }, evidence: Some(evidence), client_id })
+        Ok(Caller { viewer: Viewer::Person { party_id: me }, evidence: Some(evidence), client_id, seat })
+    } else if seat.is_some() {
+        // An agent acts only with a person behind it.
+        Err(ApiError::unauthorized("this agent's backup is no longer in the chapter; a chapter lead can give it a new seat"))
     } else {
         Ok(Caller::visitor())
     }
@@ -880,6 +895,17 @@ async fn asking(s: &RestState, headers: &axum::http::HeaderMap) -> Result<(HubSt
     Ok((state, load_book(s).unwrap_or_default(), viewer))
 }
 
+/// A read that is the caller's own business (their addresses, preferences, what waits for them):
+/// never an agent's in a seat, which acts for the role and not for its backup.
+pub(crate) async fn not_in_a_seat(s: &RestState, headers: &axum::http::HeaderMap) -> Result<(), ApiError> {
+    let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
+    if caller_of(s, &state, headers)?.seat.is_some() {
+        return Err(ApiError { status: StatusCode::FORBIDDEN,
+            message: "an agent in a role can't read that: it belongs to its backup, not to the role".into() });
+    }
+    Ok(())
+}
+
 /// A route only a chapter person may read. A visitor is told to sign in; nothing is disclosed.
 fn signed_in(viewer: &Viewer) -> Result<&str, ApiError> {
     viewer.party().ok_or_else(|| ApiError::unauthorized("sign in to see this"))
@@ -909,6 +935,11 @@ pub(crate) async fn app_me(State(s): State<RestState>, headers: axum::http::Head
     let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
     let caller = caller_of(&s, &state, &headers)?;
     let book = load_book(&s).unwrap_or_default();
+    // An agent in a seat is told its seat, not its backup's own business.
+    if let Some(id) = &caller.seat {
+        let now = Utc::now();
+        return Ok(app_json(&my_seat_view(&state, &book, live_seat(&state, id, now)?, now)));
+    }
     let mut me = me_view(&state, &book, &caller.viewer, Utc::now());
     me.evidence = caller.evidence.map(|e| e.via.evidence());
     me.app = caller.client_id.as_deref().and_then(|id| state.chapter.live_client(id)).map(|c| c.name.clone());
@@ -966,6 +997,7 @@ pub(crate) async fn app_people(State(s): State<RestState>, headers: axum::http::
 /// `GET /app/v1/me/addresses`: the caller's own addresses (R9). Never anyone else's: a person's
 /// addresses are theirs (R3), and chapter leads see them only in the roster admin.
 pub(crate) async fn app_addresses(State(s): State<RestState>, headers: axum::http::HeaderMap) -> Result<axum::response::Response, ApiError> {
+    not_in_a_seat(&s, &headers).await?;
     let (state, book, viewer) = asking(&s, &headers).await?;
     let me = signed_in(&viewer)?;
     Ok(app_json(&my_addresses(&state, &book, me)))
@@ -987,7 +1019,7 @@ pub(crate) async fn app_openapi() -> axum::response::Response {
 
 /// The routes of the contract, as OpenAPI names them. The router and the description are both
 /// checked against this list (see the tests), so a route can't ship undescribed.
-pub(crate) const APP_ROUTES: [(&str, &str, &str); 13] = [
+pub(crate) const APP_ROUTES: [(&str, &str, &str); 15] = [
     ("/app/v1/openapi.json", "Contract", "This description."),
     ("/app/v1/chapter", "Chapter", "The public chapter: front page content, events, committees."),
     ("/app/v1/me", "Me", "Who the hub takes the caller to be, their roles, and what needs them."),
@@ -1002,6 +1034,11 @@ pub(crate) const APP_ROUTES: [(&str, &str, &str); 13] = [
     ("/app/v1/checklist", "Checklist", "The chapter's event checklist: the one its leads set, or the built-in one. Chapter people only."),
     ("/app/v1/me/addresses", "MyAddresses", "The caller's own email addresses: the primary, where mail goes, and the extra ones \
         that also sign them in. Only ever the caller's."),
+    ("/app/v1/agent-seats", "AgentSeats", "AI agents in roles: each seat's role, agent, term, human backup and what it did, \
+        and the roles the caller may give an agent (GrantAgentSeat). Narrow with role, committee_id; all=1 for ended seats. \
+        Chapter people only."),
+    ("/app/v1/agent-seat", "MyAgentSeat", "For an agent signed in with its seat's key: what role it is in, what that \
+        reaches, and what it can never do. Anyone else: 404."),
 ];
 
 fn openapi() -> serde_json::Value {
@@ -1027,6 +1064,8 @@ fn openapi() -> serde_json::Value {
         ("/app/v1/prefs", r("Prefs")),
         ("/app/v1/checklist", r("Checklist")),
         ("/app/v1/me/addresses", r("Addresses")),
+        ("/app/v1/agent-seats", r("AgentSeats")),
+        ("/app/v1/agent-seat", r("MyAgentSeat")),
     ].into_iter().collect();
     let refusal = |what: &str| json!({ "description": what,
         "content": { "application/json": { "schema": r("Refusal") } } });
@@ -1044,6 +1083,15 @@ fn openapi() -> serde_json::Value {
                 ("to", "only jobs dated before this moment", t()),
             ] {
                 params.push(json!({ "name": p, "in": "query", "required": false, "description": what, "schema": schema }));
+            }
+        }
+        if path == "/app/v1/agent-seats" {
+            for (p, what) in [
+                ("role", "only seats in this kind of role: chapter_lead, intake, committee_member, committee_lead"),
+                ("committee_id", "only seats in this committee's roles"),
+                ("all", "1: ended seats too"),
+            ] {
+                params.push(json!({ "name": p, "in": "query", "required": false, "description": what, "schema": s() }));
             }
         }
         let mut responses = serde_json::Map::new();
@@ -1226,7 +1274,51 @@ fn openapi() -> serde_json::Value {
     for (name, schema) in write_schemas().as_object().expect("write schemas") {
         schemas.insert(name.clone(), schema.clone());
     }
+    for (name, schema) in seat_schemas().as_object().expect("seat schemas") {
+        schemas.insert(name.clone(), schema.clone());
+    }
     doc
+}
+
+/// The schemas of the seat reads (`agent_seats`).
+fn seat_schemas() -> serde_json::Value {
+    use serde_json::json;
+    let r = |name: &str| json!({ "$ref": format!("#/components/schemas/{name}") });
+    let s = || json!({ "type": "string" });
+    let b = || json!({ "type": "boolean" });
+    let t = || json!({ "type": "string", "format": "date-time" });
+    let agent = json!({ "type": "object", "required": ["agent_id", "label"], "properties": { "agent_id": s(), "label": s() } });
+    json!({
+        "AgentSeat": { "type": "object", "required": ["seat_id", "role", "role_name", "agent", "ends_at", "ends_day", "backup",
+            "granted_by", "granted_at", "state", "acts", "can_end", "can_confirm", "can_rekey"], "properties": {
+            "seat_id": s(), "role": r("SeatRole"), "role_name": s(), "agent": agent,
+            "ends_at": t(), "ends_day": { "type": "string", "description": "ends_at in the chapter's own time." },
+            "backup": r("Person"), "granted_by": r("Person"),
+            "granted_by_agent": { "type": "object", "description": "The agent that granted it, when one did.",
+                "properties": { "agent_id": s(), "label": s() } },
+            "granted_at": t(), "confirmed_by": r("Person"),
+            "state": { "type": "string", "enum": ["active", "waiting", "ended"],
+                "description": "waiting: a chapter lead's seat that a second human lead hasn't confirmed." },
+            "ended": { "type": "object", "properties": {
+                "how": { "type": "string", "enum": ["ended", "handed_back", "term_ended", "lapsed"] },
+                "at": t(), "by": r("Person") } },
+            "acts": { "type": "array", "description": "What the agent did in this seat, latest last.",
+                "items": { "type": "object", "required": ["operation", "at"], "properties": {
+                    "operation": s(), "record_index": { "type": "integer" }, "proposal_id": s(), "at": t() } } },
+            "can_end": b(), "can_confirm": b(), "can_rekey": b(),
+        } },
+        "AgentSeats": { "type": "object", "required": ["seats", "can_grant", "max_term_days", "default_term_days"], "properties": {
+            "seats": { "type": "array", "items": r("AgentSeat") },
+            "can_grant": { "type": "array", "description": "Roles the caller may give an agent, with who could back each.",
+                "items": { "type": "object", "required": ["role", "role_name", "backups"], "properties": {
+                    "role": r("SeatRole"), "role_name": s(),
+                    "backups": { "type": "array", "items": r("Person"), "description": "The caller first, when they may." } } } },
+            "max_term_days": { "type": "integer" }, "default_term_days": { "type": "integer" },
+        } },
+        "MyAgentSeat": { "type": "object", "required": ["agent_seat", "reach", "limits"], "properties": {
+            "agent_seat": r("AgentSeat"), "reach": s(), "limits": { "type": "array", "items": s() },
+        } },
+    })
 }
 
 

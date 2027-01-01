@@ -1565,6 +1565,35 @@ fn event_summary(event: &HubEvent) -> String {
                 if who.is_empty() { "nobody".to_string() } else { who.join(", ") },
                 match by { RoleActor::Party(id) => format!("<code>{}</code>", html_escape(id)), RoleActor::Sovereign => "the Sovereign".into() })
         }
+        HubEvent::AgentSeated { seat_id, role, agent, term, backup, by, by_seat, pending, .. } => format!(
+            "🤖 agent <b>{}</b> (<code>{}</code>) given a seat as <b>{}</b> until {}, backed by {}, by <code>{}</code>{}{} \
+             <span class=\"muted\">(seat <code>{}</code>)</span>",
+            html_escape(&agent.label), html_escape(&agent.agent_id), html_escape(&seat_role_words(role)),
+            term.ends_at.format("%Y-%m-%d %H:%M UTC"), party_label(backup), html_escape(by),
+            by_seat.as_deref().map(|s| format!(" through agent seat <code>{}</code>", html_escape(s))).unwrap_or_default(),
+            if *pending { ", waiting for a second lead" } else { "" }, html_escape(seat_id),
+        ),
+        HubEvent::AgentSeatConfirmed { seat_id, confirmed_by, .. } => format!(
+            "🤖 agent seat <code>{}</code> confirmed by <code>{}</code>", html_escape(seat_id), html_escape(confirmed_by),
+        ),
+        HubEvent::AgentSeatEnded { seat_id, how, by, .. } => format!(
+            "🤖 agent seat <code>{}</code> {}{}", html_escape(seat_id),
+            match how {
+                hub_lib::agent_seats::SeatEnd::Ended => "ended",
+                hub_lib::agent_seats::SeatEnd::HandedBack => "handed back by the agent",
+                hub_lib::agent_seats::SeatEnd::TermEnded => "ended: its term ran out",
+                hub_lib::agent_seats::SeatEnd::Lapsed => "lapsed: no second lead confirmed it",
+            },
+            by.as_deref().map(|b| format!(" <span class=\"muted\">(by <code>{}</code>)</span>", html_escape(b))).unwrap_or_default(),
+        ),
+        HubEvent::AgentSeatActed { seat_id, operation, record_index, proposal_id } => format!(
+            "🤖 agent seat <code>{}</code> did <b>{}</b>{}", html_escape(seat_id), html_escape(operation),
+            match (record_index, proposal_id) {
+                (Some(i), _) => format!(" <span class=\"muted\">(entry {i})</span>"),
+                (None, Some(p)) => format!(" <span class=\"muted\">(waiting: <code>{}</code>)</span>", html_escape(p)),
+                _ => String::new(),
+            },
+        ),
         HubEvent::RoleOffered { offer_id, role, to, by, confirmed_by, .. } => format!(
             "🪑 chapter role <b>{}</b> offered to {} by <code>{}</code>{} <span class=\"muted\">(offer <code>{}</code>)</span>",
             role.as_str(), to.party().map(party_label).unwrap_or_else(|| "an agent".into()), html_escape(by),
@@ -1712,6 +1741,17 @@ fn event_summary(event: &HubEvent) -> String {
 
 /// A party as the ledger names it: the opaque id and its kind. Contact names live in the
 /// operator's contact book, which a ledger render never reads (C3).
+/// A seat's role as the operator's record reads it.
+fn seat_role_words(role: &hub_lib::agent_seats::SeatRole) -> String {
+    use hub_lib::agent_seats::SeatRole;
+    match role {
+        SeatRole::ChapterLead => "chapter lead".into(),
+        SeatRole::Intake => "intake".into(),
+        SeatRole::CommitteeMember { committee_id } => format!("member of committee {committee_id}"),
+        SeatRole::CommitteeLead { committee_id } => format!("lead of committee {committee_id}"),
+    }
+}
+
 fn party_label(p: &hub_lib::commitments::PartyRef) -> String {
     format!("<code>{}</code> <span class=\"muted\">({:?})</span>", html_escape(&p.party_id), p.kind)
 }
