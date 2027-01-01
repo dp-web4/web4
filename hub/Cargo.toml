@@ -1,5 +1,5 @@
 [workspace]
-members = ["hub-lib", "hub-daemon", "hub-plugin"]
+members = ["hub-lib", "hub-daemon", "hub-plugin", "resource-fixture"]
 resolver = "2"
 
 [workspace.package]

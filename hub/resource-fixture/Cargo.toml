@@ -1,0 +1,12 @@
+[package]
+name = "web4-hub-resource-fixture"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Governed compute Stage A: synthetic conformance vectors and harness (test-only, A1 cooperative assurance, synthetic). Not linked into hub-daemon."
+# A test fixture never claims a crates.io name (HUB condition 1, web4 #861 naming).
+publish = false
+
+[dependencies]
+serde_json.workspace = true

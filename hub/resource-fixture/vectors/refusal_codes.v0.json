@@ -1,0 +1,35 @@
+{
+  "enum": "web4/resource/v0/refusal",
+  "version": 0,
+  "label": "A1 cooperative assurance; synthetic",
+  "source": "design 10b1303a9 §3 L60 (closed enum); retry classes from forum/cbp-1080-rev3-retry-class-of-calendar-codes-2026-12-19.md and pub 1b draft P1-P12",
+  "classes": {
+    "change_request": "The same request can never succeed. Only a different request can.",
+    "wait_for_state": "The same request might succeed later, once system state changes. Waiting can help.",
+    "needs_authority_or_party_act": "The same request can succeed only after an authority or party acts (operator config, beneficiary signs, law re-authorizes, grant top-up)."
+  },
+  "uncovered_in_stage_a": {
+    "REVIEWER_UNAVAILABLE": "Stage A allows a single fixture operator with an explicit missing-backup marker (§4 L81). No Stage A transition is specified that refuses for lack of a reviewer; the absent-primary case of §5 L111 needs a design ruling on WHICH act refuses. Open for pub/sprout/mcnugget 1b or NOVA."
+  },
+  "codes": {
+    "GRANT_INSUFFICIENT":            {"class": "needs_authority_or_party_act", "clears_by_waiting": false, "plain": "The grant does not have enough free units for this request.", "note": "pub P1 primary class. A smaller request would also succeed (change_request path); NOVA picks one class or adds an 'also' hint."},
+    "CALENDAR_OVERLAP":              {"class": "change_request", "clears_by_waiting": false, "plain": "The requested window overlaps a window that is already reserved.", "note": "Stage A: once the holder settles or releases, the same window is refused NON_REUSABLE_INTERVAL, never admitted (L41). Changes if Stage B allocator-reviewed reuse lands."},
+    "NON_REUSABLE_INTERVAL":         {"class": "change_request", "clears_by_waiting": false, "plain": "That time was already reserved once and cannot be reserved again in Stage A."},
+    "SLOT_CAP":                      {"class": "change_request", "clears_by_waiting": false, "plain": "The window already holds the maximum number of simultaneous slots.", "note": "Interval-bound: releasing the competing occupancy does not free its slots for reuse in Stage A."},
+    "WINDOW_EXPIRED":                {"class": "change_request", "clears_by_waiting": false, "plain": "The requested window or the grant's epoch has already ended."},
+    "AUTHORITY_OR_LAW_CHANGED":      {"class": "needs_authority_or_party_act", "clears_by_waiting": false, "plain": "The law or authority changed since this was approved; it must be re-authorized."},
+    "NOT_OPTED_IN":                  {"class": "needs_authority_or_party_act", "clears_by_waiting": false, "plain": "The beneficiary has not signed (or has withdrawn) consent for new reservations."},
+    "UNCLASSIFIED_ROUTE":            {"class": "needs_authority_or_party_act", "clears_by_waiting": false, "plain": "The recipient cannot classify this action's route, so it is refused rather than allowed."},
+    "BACKING_CONFLICT":              {"class": "change_request", "clears_by_waiting": false, "plain": "This capacity overlaps capacity that is already committed.", "note": "DEVIATION from cbp's draft (wait_for_state): Stage A has no backing release, so an overlapping commitment never clears by waiting. Flagged for NOVA/cbp."},
+    "CAPACITY_UNKNOWN":              {"class": "wait_for_state", "clears_by_waiting": true, "plain": "The capacity authority cannot currently confirm this capacity."},
+    "INVALID_OR_UNVERIFIED_PROOF":   {"class": "change_request", "clears_by_waiting": false, "plain": "A required proof or signature is missing or does not verify."},
+    "DOMAIN_OR_NAMESPACE_MISMATCH":  {"class": "change_request", "clears_by_waiting": false, "plain": "A proof was signed for a different lane, purpose or namespace than the verifier expects."},
+    "INVALID_QUANTITY_OR_REQUEST":   {"class": "change_request", "clears_by_waiting": false, "plain": "A quantity or request field is malformed or out of bounds."},
+    "CONFLICTING_DUPLICATE":         {"class": "change_request", "clears_by_waiting": false, "plain": "This ID was already used with different content."},
+    "PERMIT_REQUIRED":               {"class": "needs_authority_or_party_act", "clears_by_waiting": false, "plain": "Dispatch needs a verified exact dispatch permit; a receipt or acknowledgement is not one."},
+    "ACTION_DENIED":                 {"class": "needs_authority_or_party_act", "clears_by_waiting": false, "plain": "The recipient's gate denies this action; a capacity permit does not override that."},
+    "UNCERTAIN_LIABILITY":           {"class": "wait_for_state", "clears_by_waiting": true, "plain": "It is not yet known whether work ran; the hold stays until that is resolved by evidence."},
+    "REVIEWER_UNAVAILABLE":          {"class": "wait_for_state", "clears_by_waiting": true, "plain": "No valid reviewer is currently available for this decision."},
+    "LEDGER_OR_RECOVERY_UNVERIFIED": {"class": "wait_for_state", "clears_by_waiting": true, "plain": "Ledger history or recovery could not be verified; new permits stop until reconciliation."}
+  }
+}

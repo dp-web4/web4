@@ -1,0 +1,51 @@
+{
+  "label": "A1 cooperative assurance; synthetic",
+  "source": "design 10b1303a9 §5 L97",
+  "note": "Every identity, key, slot and route here is in the reserved synthetic namespace (prefix 'syn:'). No live system resolves them. Fields omitted from an op are taken from the fixture's 'defaults' for that op kind; an op field always overrides a default.",
+  "fixtures": {
+    "sample": {
+      "doc": "100 charged minor units, 1 slot, epoch [0,100); signed fixture grant G for 100 to one beneficiary; two delegated executors A and B.",
+      "epoch": [0, 100],
+      "slots": ["syn:slot/0"],
+      "profile": "syn:profile/test-accel-1",
+      "capacity_authority": "syn:lct/capacity-authority",
+      "meter": "syn:lct/meter",
+      "operator": "syn:lct/operator",
+      "backup_reviewer": null,
+      "uncertain_escalation_after": 10,
+      "grant": {"id": "G", "amount": 100, "beneficiary": "syn:lct/beneficiary-1", "expiry": 100, "opt_in": "syn:optin/G-1"},
+      "executors": {"A": "syn:lct/executor-a", "B": "syn:lct/executor-b"},
+      "defaults": {
+        "charge":  {"backing_id": "syn:backing/1", "authority": "syn:lct/capacity-authority", "slots": ["syn:slot/0"], "profile": "syn:profile/test-accel-1", "interval": [0, 100], "quantity": 100, "lane": "synthetic", "proof": {"signer": "syn:key/capacity-authority", "domain": "web4/resource/v0/synthetic/backing"}, "manifest": {"grant": "G", "amount": 100, "proof": {"signer": "syn:key/grantor", "domain": "web4/resource/v0/synthetic/grant"}}},
+        "reserve": {"grant": "G", "beneficiary": "syn:lct/beneficiary-1", "delegation": "valid", "opt_in": "valid", "lane": "synthetic", "slots": 1, "action": "syn:act/infer", "route": "syn:route/allocator", "proof": {"signer": "syn:key/executor", "domain": "web4/resource/v0/synthetic/petition"}},
+        "claim":   {"permit": "dispatch_claimed", "lane": "synthetic"},
+        "settle":  {"receipt": {"signer": "syn:key/meter", "domain": "web4/resource/v0/synthetic/meter", "slots": 1, "termination": "confirmed"}}
+      }
+    },
+    "grant40": {
+      "doc": "Grant-cap fixture: identical 100 slot-second calendar, one pre-issued grant for 40, pool free 60, no reservations.",
+      "extends": "sample",
+      "grant": {"id": "G", "amount": 40, "beneficiary": "syn:lct/beneficiary-1", "expiry": 100, "opt_in": "syn:optin/G-1"},
+      "defaults": {"charge": {"manifest": {"grant": "G", "amount": 40, "proof": {"signer": "syn:key/grantor", "domain": "web4/resource/v0/synthetic/grant"}}}}
+    },
+    "k2": {
+      "doc": "k=2 fixture: 200 backed slot-seconds over [0,100), two slots, one grant 200.",
+      "extends": "sample",
+      "slots": ["syn:slot/0", "syn:slot/1"],
+      "grant": {"id": "G", "amount": 200, "beneficiary": "syn:lct/beneficiary-1", "expiry": 100, "opt_in": "syn:optin/G-1"},
+      "defaults": {"charge": {"slots": ["syn:slot/0", "syn:slot/1"], "quantity": 200, "manifest": {"grant": "G", "amount": 200, "proof": {"signer": "syn:key/grantor", "domain": "web4/resource/v0/synthetic/grant"}}}}
+    },
+    "backing": {
+      "doc": "Backing-uniqueness fixture: epoch [0,200) so adjacent windows can be charged; the authority resolves the alias 'syn:slot/alias-of-0' to 'syn:slot/0'. No manifest grant.",
+      "extends": "sample",
+      "epoch": [0, 200],
+      "aliases": {"syn:slot/alias-of-0": "syn:slot/0"},
+      "unresolvable_slots": ["syn:slot/does-not-exist"],
+      "defaults": {"charge": {"manifest": null}}
+    }
+  },
+  "simulated_live": {
+    "doc": "A SIMULATED live-lane verifier for negative controls only. 'sim-live' keys are test keys that the live trust root in this harness accepts; no real live key, resource or signature is used.",
+    "keys": {"capacity-authority": "sim-live:key/capacity-authority"}
+  }
+}

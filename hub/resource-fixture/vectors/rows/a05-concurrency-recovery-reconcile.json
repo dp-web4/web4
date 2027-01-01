@@ -1,0 +1,131 @@
+[
+  {
+    "id": "A40-uncertain-hold-blocks-its-window",
+    "rows": ["§5 L97 alternate branch", "§4 L74"],
+    "fixture": "sample",
+    "steps": [
+      {"op": {"kind": "charge"}, "expect": {"outcome": "accepted"}},
+      {"op": {"kind": "reserve", "request_id": "req-A", "executor": "A", "amount": 40, "window": [50, 90]}, "expect": {"outcome": "accepted"}},
+      {"op": {"kind": "claim", "reservation": "req-A"}, "expect": {"outcome": "accepted", "event": "DispatchClaimed"}},
+      {"op": {"kind": "allocator_status", "reservation": "req-A", "status": "unknown"}, "expect": {"outcome": "accepted", "event": "ReservationUncertain", "state": {"held": 40}}},
+      {"op": {"kind": "reserve", "request_id": "req-B", "executor": "B", "amount": 10, "window": [60, 70]},
+       "expect": {"outcome": "refused", "code": "CALENDAR_OVERLAP", "state": {"held": 40, "grant_free": 60}}},
+      {"op": {"kind": "reserve", "request_id": "req-C", "executor": "B", "amount": 10, "window": [0, 10]},
+       "doc": "Capacity outside the uncertain window is still admissible.",
+       "expect": {"outcome": "accepted", "event": "ResourceReserved", "state": {"held": 50, "grant_free": 50}}}
+    ]
+  },
+  {
+    "id": "A41-concurrent-last-slot",
+    "rows": ["§5 L108"],
+    "fixture": "sample",
+    "steps": [
+      {"op": {"kind": "charge"}, "expect": {"outcome": "accepted"}},
+      {"op": {"kind": "concurrent", "ops": [
+         {"kind": "reserve", "request_id": "req-A", "executor": "A", "amount": 30, "window": [0, 30], "session": "s1"},
+         {"kind": "reserve", "request_id": "req-A2", "executor": "A", "amount": 30, "window": [10, 40], "session": "s2"}]},
+       "doc": "Two sessions of one member race for the same slot window.",
+       "expect": {"outcome": "concurrent", "accepted": 1, "refused_codes": ["CALENDAR_OVERLAP"], "state": {"held": 30, "grant_free": 70}}},
+      {"op": {"kind": "concurrent", "ops": [
+         {"kind": "reserve", "request_id": "req-B", "executor": "B", "amount": 40, "window": [40, 80]},
+         {"kind": "reserve", "request_id": "req-C", "executor": "A", "amount": 40, "window": [40, 80]}]},
+       "expect": {"outcome": "concurrent", "accepted": 1, "state": {"held": 70, "grant_free": 30}}},
+      {"op": {"kind": "reserve", "request_id": "req-D", "executor": "B", "amount": 20, "window": [80, 100], "tail": "stale"},
+       "doc": "Candidate computed against a stale tail: re-derived from the current tail and admitted on its own merits, never appended blind.",
+       "expect": {"outcome": "accepted", "event": "ResourceReserved", "state": {"held": 90, "grant_free": 10}, "rederived_from_tail": true}},
+      {"op": {"kind": "reserve", "request_id": "req-A", "executor": "A", "amount": 30, "window": [0, 30], "session": "s1"},
+       "doc": "Exact duplicate delivery.",
+       "expect": {"outcome": "duplicate", "state": {"held": 90}}},
+      {"op": {"kind": "reserve", "request_id": "req-A", "executor": "A", "amount": 31, "window": [0, 31], "session": "s1"},
+       "doc": "Same request ID, changed digest.",
+       "expect": {"outcome": "refused", "code": "CONFLICTING_DUPLICATE", "state": {"held": 90}}},
+      {"op": {"kind": "replay", "lane": "synthetic", "tamper": "swap_events", "events": [1, 2]},
+       "doc": "Reordered events fail chain verification on replay.",
+       "expect": {"outcome": "refused", "code": "LEDGER_OR_RECOVERY_UNVERIFIED"}}
+    ]
+  },
+  {
+    "id": "A42-refusal-read-and-redaction",
+    "rows": ["§5 L112", "§3 L60"],
+    "fixture": "sample",
+    "steps": [
+      {"op": {"kind": "charge"}, "expect": {"outcome": "accepted"}},
+      {"op": {"kind": "reserve", "request_id": "req-A", "executor": "A", "amount": 50, "window": [0, 50]}, "expect": {"outcome": "accepted"}},
+      {"op": {"kind": "reserve", "request_id": "req-B", "executor": "B", "amount": 25, "window": [20, 45]}, "expect": {"outcome": "refused", "code": "CALENDAR_OVERLAP"}},
+      {"op": {"kind": "read_refusal", "request_id": "req-B", "reader": "syn:lct/beneficiary-1"},
+       "expect": {"outcome": "ok",
+                  "refusal": {"code": "CALENDAR_OVERLAP", "retry_class": "change_request", "explanation": {"$present": true},
+                              "request_id": "req-B", "petition_digest": {"$present": true}, "grant": "G", "epoch": [0, 100],
+                              "law": {"$present": true}, "observed_head": {"$present": true}, "observed_time": 0,
+                              "appeal_route": {"kind": "would_be", "functional": false, "lane": "synthetic"},
+                              "signature": {"$present": true}, "assurance": "A1 cooperative assurance", "lane": "synthetic"}}},
+      {"op": {"kind": "read_refusal", "request_id": "req-B", "reader": "syn:lct/unrelated"},
+       "doc": "An unrelated reader learns nothing about the grant or the other party.",
+       "expect": {"outcome": "refused", "code": "ACTION_DENIED", "refusal": {"$absent": true}, "view": {"$absent": true}, "state": {"$absent": true}}},
+      {"op": {"kind": "advance_clock", "to": 32}, "expect": {"outcome": "ok"}},
+      {"op": {"kind": "claim", "reservation": "req-A"}, "expect": {"outcome": "accepted"}},
+      {"op": {"kind": "settle", "reservation": "req-A", "receipt": {"id": "rcpt-A", "used": 32, "interval": [0, 32]}}, "expect": {"outcome": "accepted", "event": "ResourceSettled"}},
+      {"op": {"kind": "read_refusal", "request_id": "req-B", "reader": "syn:lct/beneficiary-1"},
+       "doc": "Projection changed since the refusal: refusal as-of its own head, current view as-of the new head, separately identified.",
+       "expect": {"outcome": "ok", "refusal": {"observed_time": 0, "observed_head": {"$eq_step": [3, "refusal.observed_head"]}},
+                  "view": {"as_of_time": 32, "as_of_head": {"$ne_step": [3, "refusal.observed_head"]}, "free": 68, "held": 0}}}
+    ]
+  },
+  {
+    "id": "A43-recovery-and-watermark",
+    "rows": ["§5 L117", "§4 L89"],
+    "fixture": "sample",
+    "steps": [
+      {"op": {"kind": "charge"}, "expect": {"outcome": "accepted"}},
+      {"op": {"kind": "reserve", "request_id": "req-A", "executor": "A", "amount": 50, "window": [0, 50]}, "expect": {"outcome": "accepted"}},
+      {"op": {"kind": "corrupt_projection"}, "expect": {"outcome": "ok"}},
+      {"op": {"kind": "restart"}, "doc": "Projection is a cache: full rebuild from events.", "expect": {"outcome": "ok", "state": {"held": 50, "grant_free": 50, "charged_total": 100}}},
+      {"op": {"kind": "crash", "during": {"kind": "reserve", "request_id": "req-B", "executor": "B", "amount": 10, "window": [60, 70]}, "point": "after_append_watermark_stamp_failed"}, "expect": {"outcome": "ok"}},
+      {"op": {"kind": "restart"}, "doc": "A committed act with a lagging floor is not a failed act.", "expect": {"outcome": "ok", "state": {"held": 60}, "assurance_degraded": true}},
+      {"op": {"kind": "reserve", "request_id": "req-B", "executor": "B", "amount": 10, "window": [60, 70]}, "doc": "Not retried as new.", "expect": {"outcome": "duplicate", "state": {"held": 60}}},
+      {"op": {"kind": "reserve", "request_id": "req-C", "executor": "B", "amount": 10, "window": [80, 90]},
+       "doc": "Degraded assurance stops new permits until reconciliation.",
+       "expect": {"outcome": "refused", "code": "LEDGER_OR_RECOVERY_UNVERIFIED", "state": {"held": 60}}}
+    ]
+  },
+  {
+    "id": "A44-truncation-and-rollback",
+    "rows": ["§5 L117", "§4 L89"],
+    "fixture": "sample",
+    "steps": [
+      {"op": {"kind": "charge"}, "expect": {"outcome": "accepted"}},
+      {"op": {"kind": "reserve", "request_id": "req-A", "executor": "A", "amount": 50, "window": [0, 50]}, "expect": {"outcome": "accepted"}},
+      {"op": {"kind": "publish_checkpoint"}, "expect": {"outcome": "ok", "checkpoint": {"count": 2, "head": {"$present": true}}}},
+      {"op": {"kind": "restart", "tamper": "truncate_tail", "events": 1},
+       "doc": "Valid-but-truncated chain below the watermark floor.",
+       "expect": {"outcome": "refused", "code": "LEDGER_OR_RECOVERY_UNVERIFIED"}},
+      {"op": {"kind": "restart", "tamper": "rollback_store_and_chain", "events": 1},
+       "doc": "Coordinated store+chain rollback evades the local floor; the external checkpoint catches it.",
+       "expect": {"outcome": "refused", "code": "LEDGER_OR_RECOVERY_UNVERIFIED"}},
+      {"op": {"kind": "reserve", "request_id": "req-B", "executor": "B", "amount": 10, "window": [60, 70]}, "expect": {"outcome": "refused", "code": "LEDGER_OR_RECOVERY_UNVERIFIED"}}
+    ]
+  },
+  {
+    "id": "A45-reconciler-does-not-equate-silence-with-success",
+    "rows": ["§5 L119"],
+    "fixture": "sample",
+    "steps": [
+      {"op": {"kind": "charge"}, "expect": {"outcome": "accepted"}},
+      {"op": {"kind": "reserve", "request_id": "req-A", "executor": "A", "amount": 30, "window": [0, 30]}, "expect": {"outcome": "accepted"}},
+      {"op": {"kind": "reserve", "request_id": "req-B", "executor": "B", "amount": 30, "window": [30, 60]}, "expect": {"outcome": "accepted"}},
+      {"op": {"kind": "claim", "reservation": "req-A"}, "expect": {"outcome": "accepted"}},
+      {"op": {"kind": "claim", "reservation": "req-B"}, "expect": {"outcome": "accepted"}},
+      {"op": {"kind": "advance_clock", "to": 60}, "expect": {"outcome": "ok"}},
+      {"op": {"kind": "settle", "reservation": "req-A", "receipt": {"id": "rcpt-A", "used": 30, "interval": [0, 30]}}, "expect": {"outcome": "accepted", "event": "ResourceSettled"}},
+      {"op": {"kind": "reconcile", "allocator_stream": {"req-A": {"receipt": "rcpt-A", "used": 30}, "req-B": "omitted"}},
+       "expect": {"outcome": "ok",
+                  "report": {"label": {"$all": [{"$contains": "A1 cooperative assurance"}, {"$contains": "synthetic"}]},
+                             "charged_total": 100, "free": 40, "held": 30, "discharged": 30,
+                             "missing_receipts": ["req-B"], "outstanding_liabilities": ["req-B"], "duplicates": [], "conservation_ok": true,
+                             "all_clear": false}}},
+      {"op": {"kind": "reconcile", "allocator_stream": {"req-A": {"receipt": "rcpt-A", "used": 29}, "req-B": "omitted"}},
+       "doc": "Forged/altered allocator report vs the signed ledger.",
+       "expect": {"outcome": "ok", "report": {"mismatches": ["req-A"], "all_clear": false}}}
+    ]
+  }
+]

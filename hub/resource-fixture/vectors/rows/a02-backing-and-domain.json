@@ -1,0 +1,123 @@
+[
+  {
+    "id": "A10-backing-proof-refusals",
+    "rows": ["§5 L101"],
+    "fixture": "sample",
+    "doc": "Each bad charge refuses with no movement; the good charge after them still lands exactly once.",
+    "steps": [
+      {"op": {"kind": "charge", "proof": null},
+       "expect": {"outcome": "refused", "code": "INVALID_OR_UNVERIFIED_PROOF", "state": {"charged_total": 0, "grant_free": 0}}},
+      {"op": {"kind": "charge", "proof": {"signer": "syn:key/not-the-authority", "domain": "web4/resource/v0/synthetic/backing"}},
+       "expect": {"outcome": "refused", "code": "INVALID_OR_UNVERIFIED_PROOF", "state": {"charged_total": 0}}},
+      {"op": {"kind": "charge", "proof": {"signer": "syn:key/capacity-authority", "domain": "web4/resource/v0/synthetic/backing", "tamper": "payload_changed_after_signing"}},
+       "expect": {"outcome": "refused", "code": "INVALID_OR_UNVERIFIED_PROOF", "state": {"charged_total": 0}}},
+      {"op": {"kind": "charge", "interval": [100, 200]},
+       "doc": "Backing interval outside the fixture epoch [0,100).",
+       "expect": {"outcome": "refused", "code": "INVALID_QUANTITY_OR_REQUEST", "state": {"charged_total": 0}}},
+      {"op": {"kind": "charge", "quantity": 101},
+       "doc": "Quantity exceeds slots(1) x interval(100).",
+       "expect": {"outcome": "refused", "code": "INVALID_QUANTITY_OR_REQUEST", "state": {"charged_total": 0}}},
+      {"op": {"kind": "charge", "manifest": {"grant": "G", "amount": 100, "proof": {"signer": "syn:key/grantor", "domain": "web4/resource/v0/synthetic/grant", "tamper": "payload_changed_after_signing"}}},
+       "doc": "Forged/changed fixture grant manifest.",
+       "expect": {"outcome": "refused", "code": "INVALID_OR_UNVERIFIED_PROOF", "state": {"charged_total": 0, "grant_free": 0}}},
+      {"op": {"kind": "charge", "manifest": {"grant": "G", "amount": 101, "proof": {"signer": "syn:key/grantor", "domain": "web4/resource/v0/synthetic/grant"}}},
+       "doc": "Manifest funds more than the charge.",
+       "expect": {"outcome": "refused", "code": "INVALID_QUANTITY_OR_REQUEST", "state": {"charged_total": 0}}},
+      {"op": {"kind": "charge"},
+       "expect": {"outcome": "accepted", "event": "CapacityCharged", "state": {"charged_total": 100, "grant_free": 100, "pool_free": 0}}},
+      {"op": {"kind": "charge"},
+       "doc": "Identical duplicate: original disposition, no second movement.",
+       "expect": {"outcome": "duplicate", "state": {"charged_total": 100, "grant_free": 100}}}
+    ]
+  },
+  {
+    "id": "A11-backing-uniqueness-by-physical-interval",
+    "rows": ["§5 L103", "§2 L41"],
+    "fixture": "backing",
+    "doc": "Uniqueness is interval overlap on (authority, authority-resolved slot, profile, [start,end)), not proof ID.",
+    "steps": [
+      {"op": {"kind": "charge", "backing_id": "syn:backing/1", "interval": [0, 100], "quantity": 100},
+       "expect": {"outcome": "accepted", "event": "CapacityCharged", "state": {"charged_total": 100, "pool_free": 100}}},
+      {"op": {"kind": "charge", "backing_id": "syn:backing/2", "interval": [100, 200], "quantity": 100},
+       "doc": "Adjacent disjoint half-open window: accepted.",
+       "expect": {"outcome": "accepted", "event": "CapacityCharged", "state": {"charged_total": 200}}},
+      {"op": {"kind": "charge", "backing_id": "syn:backing/3", "interval": [50, 150], "quantity": 100},
+       "doc": "New proof ID, same physical slot, overlapping interval.",
+       "expect": {"outcome": "refused", "code": "BACKING_CONFLICT", "state": {"charged_total": 200}}},
+      {"op": {"kind": "charge", "backing_id": "syn:backing/4", "slots": ["syn:slot/alias-of-0"], "interval": [0, 50], "quantity": 50},
+       "doc": "Alias the authority resolves to syn:slot/0. One 100 W device under two names must not read as 200 W (#1077 probe).",
+       "expect": {"outcome": "refused", "code": "BACKING_CONFLICT", "state": {"charged_total": 200}}},
+      {"op": {"kind": "charge", "backing_id": "syn:backing/5", "profile": "syn:profile/other", "interval": [0, 50], "quantity": 50},
+       "doc": "Profile substitution on the same physical slot.",
+       "expect": {"outcome": "refused", "code": "BACKING_CONFLICT", "state": {"charged_total": 200}}},
+      {"op": {"kind": "charge", "backing_id": "syn:backing/1", "interval": [0, 100], "quantity": 99},
+       "doc": "Changed proof under an already-used ID: refused, never cached by ID/time alone.",
+       "expect": {"outcome": "refused", "code": "CONFLICTING_DUPLICATE", "state": {"charged_total": 200}}},
+      {"op": {"kind": "charge", "backing_id": "syn:backing/6", "slots": ["syn:slot/does-not-exist"], "interval": [0, 50], "quantity": 50},
+       "doc": "Unknown capacity refuses; it is never a zero-use fallback.",
+       "expect": {"outcome": "refused", "code": "CAPACITY_UNKNOWN", "retry_class": "wait_for_state", "state": {"charged_total": 200}}}
+    ]
+  },
+  {
+    "id": "A12-synthetic-live-separation-append",
+    "rows": ["§5 L102", "§3 L58"],
+    "fixture": "sample",
+    "doc": "Verifier lane is chosen by the verifier's own config, never by the submitted tag. Domain checks run before any mutation.",
+    "steps": [
+      {"op": {"kind": "charge", "lane": "live"},
+       "doc": "Valid synthetic proof, same key and payload bytes, presented to the simulated live verifier.",
+       "expect": {"outcome": "refused", "code": "DOMAIN_OR_NAMESPACE_MISMATCH", "state": {"charged_total": 0}}},
+      {"op": {"kind": "charge", "proof": {"signer": "syn:key/capacity-authority", "domain": "web4/resource/v0/synthetic/petition"}},
+       "doc": "Cross-purpose: a petition-domain signature offered as backing.",
+       "expect": {"outcome": "refused", "code": "DOMAIN_OR_NAMESPACE_MISMATCH", "state": {"charged_total": 0}}},
+      {"op": {"kind": "charge", "proof": {"signer": "syn:key/capacity-authority", "domain": "web4/resource/v0/live/backing"}},
+       "doc": "Synthetic key claiming the live domain tag, at the synthetic verifier.",
+       "expect": {"outcome": "refused", "code": "DOMAIN_OR_NAMESPACE_MISMATCH", "state": {"charged_total": 0}}},
+      {"op": {"kind": "charge", "lane": "live", "proof": {"signer": "syn:key/capacity-authority", "domain": "web4/resource/v0/synthetic/backing", "wrap": {"signer": "sim-live:key/capacity-authority", "domain": "web4/resource/v0/live/backing"}}},
+       "doc": "Synthetic inner proof rewrapped in a correctly signed live-looking outer envelope. The inner failure is not cured.",
+       "expect": {"outcome": "refused", "code": "DOMAIN_OR_NAMESPACE_MISMATCH", "state": {"charged_total": 0}}},
+      {"op": {"kind": "charge", "lane": "live", "proof": {"signer": "sim-live:key/capacity-authority", "domain": "web4/resource/v0/live/backing"}},
+       "doc": "Simulated-live signature naming a synthetic slot: the live authority cannot resolve the synthetic namespace.",
+       "expect": {"outcome": "refused", "code": "CAPACITY_UNKNOWN", "state": {"charged_total": 0}}},
+      {"op": {"kind": "set_local_lane_config", "by": "claimant", "lane": "live"},
+       "doc": "Claimant edits its own local config. It must not change the recipient's lane.",
+       "expect": {"outcome": "ok", "recipient_lane": "synthetic"}},
+      {"op": {"kind": "charge"},
+       "doc": "Same valid synthetic proof in its own lane verifies.",
+       "expect": {"outcome": "accepted", "event": "CapacityCharged", "state": {"charged_total": 100}}}
+    ]
+  },
+  {
+    "id": "A13-synthetic-live-separation-replay",
+    "rows": ["§5 L102", "§5 L105", "HUB H1 (replay path)", "HUB H2 (reference digest covers domain bytes)"],
+    "fixture": "sample",
+    "steps": [
+      {"op": {"kind": "charge", "proof": {"signer": "syn:key/capacity-authority", "domain": "web4/resource/v0/synthetic/backing", "by_reference": true}},
+       "expect": {"outcome": "accepted", "event": "CapacityCharged", "state": {"charged_total": 100}}},
+      {"op": {"kind": "reserve", "request_id": "req-A", "executor": "A", "amount": 50, "window": [0, 50]},
+       "expect": {"outcome": "accepted", "event": "ResourceReserved"}},
+      {"op": {"kind": "replay", "lane": "live"},
+       "doc": "H1: the synthetic chain replayed by a simulated live replayer. Outer ledger verification is domain-unaware; the inner check must catch it.",
+       "expect": {"outcome": "refused", "code": "DOMAIN_OR_NAMESPACE_MISMATCH", "live_state": {"charged_total": 0, "held": 0}}},
+      {"op": {"kind": "replay", "lane": "synthetic", "tamper": "drop_referenced_proof_bytes", "event": 0},
+       "doc": "Reference-only proof whose bytes are missing on replay: event unverified, its economic projection blocked.",
+       "expect": {"outcome": "replayed", "unverified_events": [0], "permits_stopped": true}},
+      {"op": {"kind": "reserve", "request_id": "req-B", "executor": "B", "amount": 10, "window": [60, 70]},
+       "expect": {"outcome": "refused", "code": "LEDGER_OR_RECOVERY_UNVERIFIED", "retry_class": "wait_for_state"}}
+    ]
+  },
+  {
+    "id": "A14-reference-digest-must-cover-domain",
+    "rows": ["§5 L105", "HUB H2"],
+    "fixture": "sample",
+    "steps": [
+      {"op": {"kind": "charge", "proof": {"signer": "syn:key/capacity-authority", "domain": "web4/resource/v0/synthetic/backing", "by_reference": true, "digest_over": "payload_without_domain_framing"}},
+       "doc": "A reference whose digest commits only to the payload, not the domain-framed preimage, must not verify.",
+       "expect": {"outcome": "refused", "code": "INVALID_OR_UNVERIFIED_PROOF", "state": {"charged_total": 0}}},
+      {"op": {"kind": "charge", "proof": {"signer": "syn:key/capacity-authority", "domain": "web4/resource/v0/synthetic/backing", "by_reference": true, "tamper": "referenced_bytes_changed"}},
+       "expect": {"outcome": "refused", "code": "INVALID_OR_UNVERIFIED_PROOF", "state": {"charged_total": 0}}},
+      {"op": {"kind": "charge", "proof": {"signer": "syn:key/capacity-authority", "domain": "web4/resource/v0/synthetic/backing", "by_reference": true}},
+       "expect": {"outcome": "accepted", "event": "CapacityCharged", "state": {"charged_total": 100}}}
+    ]
+  }
+]

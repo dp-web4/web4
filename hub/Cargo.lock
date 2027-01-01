@@ -3294,6 +3294,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "web4-hub-resource-fixture"
+version = "0.1.0-alpha.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "web4-policy"
 version = "0.1.0"
 dependencies = [
