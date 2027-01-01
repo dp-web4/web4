@@ -12,6 +12,14 @@ every entry below is byte-identical to what §6 carried.
 
 ---
 
+### 2026-12-27 (publisher maintenance pass): **§11 said the Hub's law is "gating actions". Some chapter acts do not ask the law yet. The sentence now says so and links the Hub's own list.**
+
+- **Source.** `hub/docs/HUB-LAW.md`, "Acts the law does not see yet" (#1096, 2026-12-26). Checked in the code: `checked_witness` and `chapter_witness` go straight to `witness_event` without evaluating a norm.
+- **Not changed.** §10 and the glossary describe what the standard asks for, not what the Hub does.
+- **Missed on 12-26.** That pass saw the same document change and logged "no paper change" without reading it against §11.
+- **Artifacts** rebuilt and committed: 24 pp, 0 U+FFFD, geometry 8 (baseline), 0 clipped. The diff is this paragraph and the date line.
+- Passes from 12-18 to 12-26 changed nothing in this paper; they are in Synchronism's run log.
+
 ### 2026-12-17 (publisher maintenance pass): **No paper change. The GitHub Pages site has not built since 2026-12-15: a template in the #1062 study breaks Jekyll. Readers still get the current paper, but no later change could have been published. Fixed by renaming the template.**
 
 - **Window `11ffea8f..714e7251`.** 0 changes under `whitepaper/`, `docs/whitepaper-web/` or `web4-standard/`; the one commit is a `hub/docs/ROLES.md` wording fix (#1067). The artifacts verified on 12-16 stand, so no rebuild is owed.
