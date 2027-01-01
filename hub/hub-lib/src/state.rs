@@ -1696,6 +1696,7 @@ impl HubState {
             | HubEvent::IntakeListChanged { .. }
             | HubEvent::ClientRegistered { .. }
             | HubEvent::ClientRevoked { .. }
+            | HubEvent::ClientRenamed { .. }
             | HubEvent::ClientKeySet { .. }
             | HubEvent::ClientActReported { .. }
             | HubEvent::PartyCredentialsVoided { .. }

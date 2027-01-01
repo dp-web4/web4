@@ -65,6 +65,8 @@ A client that wants a person's own view, or wants to act for them, sends them to
    ```
    It answers with a `client_id`. `POST …/clients/<client_id>/revoke` ends every session it holds.
 
+   The name is what people see on the hub's sign-in and consent pages ("Allow … to …"). To change it, `POST …/clients/<client_id>/name` with `{"name":"…"}`: one line, at most 60 characters. The client keeps its id, its report key and every session it holds, and the record keeps the change (`client_renamed`). **Before the first rename on an existing hub:** an older hub binary can't open a record with a `client_renamed` entry, so going back means restoring the backup taken before, not swapping the binary.
+
    **If the hub sits behind a proxy or tunnel,** tell it which header carries the visitor's address, so its per-visitor limits count real visitors: set `HUB_CLIENT_IP_HEADER` (for example `cf-connecting-ip` behind Cloudflare). Unset, the hub uses the last `X-Forwarded-For` hop, the one the nearest proxy added. It never trusts the first hop, which is whatever the visitor wrote.
 2. **The client starts sign-in** with OAuth 2.1's authorization code and PKCE (S256). There is no client secret. `GET /.well-known/oauth-authorization-server` names the two routes.
 3. **The person shows the hub it's them**, on the hub's own page: the address the chapter has for them (the hub mails a one-time link), or their chapter link.

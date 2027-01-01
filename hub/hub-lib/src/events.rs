@@ -1537,6 +1537,13 @@ pub enum HubEvent {
         client_id: String,
         revoked_by: Uuid,
     },
+    /// The operator changed the name a client is shown by, on the sign-in and consent pages and
+    /// in the record. The client keeps its id, its report key and every session it holds.
+    ClientRenamed {
+        client_id: String,
+        name: String,
+        renamed_by: Uuid,
+    },
     /// The operator set, replaced or removed the public key a client signs its reports with
     /// ([`crate::client_reports`]). With no key a client can't report.
     ClientKeySet {
@@ -2007,6 +2014,7 @@ impl HubEvent {
         "intake_list_changed",
         "client_registered",
         "client_revoked",
+        "client_renamed",
         "client_key_set",
         "client_act_reported",
         "party_credentials_voided",
@@ -2157,6 +2165,7 @@ impl HubEvent {
             Self::IntakeListChanged { .. } => "intake_list_changed",
             Self::ClientRegistered { .. } => "client_registered",
             Self::ClientRevoked { .. } => "client_revoked",
+            Self::ClientRenamed { .. } => "client_renamed",
             Self::ClientKeySet { .. } => "client_key_set",
             Self::ClientActReported { .. } => "client_act_reported",
             Self::PartyCredentialsVoided { .. } => "party_credentials_voided",
