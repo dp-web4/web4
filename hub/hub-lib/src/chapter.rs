@@ -1067,6 +1067,17 @@ pub fn check(chapter: &Chapter, event: &HubEvent) -> Result<(), Refusal> {
             Some(c) if c.revoked => Err(Refusal::Conflict("that client is already revoked".into())),
             Some(_) => Ok(()),
         },
+        HubEvent::ClientRenamed { client_id, name, .. } => {
+            let c = chapter.clients.get(client_id).ok_or_else(|| Refusal::Unknown(format!("no client {client_id}")))?;
+            if c.revoked {
+                return Err(Refusal::Conflict("that client is revoked".into()));
+            }
+            plain(name, MAX_CLIENT_NAME_LEN, "the client's name")?;
+            if c.name == name.trim() {
+                return Err(Refusal::Conflict("that is already its name".into()));
+            }
+            Ok(())
+        }
         HubEvent::ClientKeySet { client_id, public_key, .. } => {
             let c = chapter.clients.get(client_id).ok_or_else(|| Refusal::Unknown(format!("no client {client_id}")))?;
             if c.revoked {
@@ -1485,6 +1496,11 @@ pub fn fold(chapter: &mut Chapter, event: &HubEvent, ts: DateTime<Utc>, index: u
         HubEvent::ClientRevoked { client_id, .. } => {
             if let Some(c) = chapter.clients.get_mut(client_id) {
                 c.revoked = true;
+            }
+        }
+        HubEvent::ClientRenamed { client_id, name, .. } => {
+            if let Some(c) = chapter.clients.get_mut(client_id) {
+                c.name = name.trim().to_string();
             }
         }
         HubEvent::ClientKeySet { client_id, public_key, .. } => {
@@ -2104,6 +2120,28 @@ mod tests {
         fold(&mut c, &revoke, Utc::now(), 2);
         assert!(c.live_client("c1").is_none() && !c.origin_allowed("https://a.example"));
         assert!(check(&c, &revoke).is_err());
+    }
+
+    #[test]
+    fn a_client_is_renamed_in_place_and_keeps_its_id_and_key() {
+        let mut c = Chapter::default();
+        let rename = |id: &str, name: &str| HubEvent::ClientRenamed { client_id: id.into(), name: name.into(), renamed_by: Uuid::nil() };
+        assert!(matches!(check(&c, &rename("c1", "Chapter")), Err(Refusal::Unknown(_))), "no such client");
+        fold(&mut c, &HubEvent::ClientRegistered { client_id: "c1".into(), name: "Old site name".into(),
+            redirect_uris: vec!["https://a.example/cb".into()], origins: vec![], registered_by: Uuid::nil() }, Utc::now(), 1);
+        let key = web4_core::crypto::KeyPair::generate().verifying_key().to_hex();
+        fold(&mut c, &HubEvent::ClientKeySet { client_id: "c1".into(), public_key: Some(key.clone()), set_by: Uuid::nil() }, Utc::now(), 2);
+        assert!(check(&c, &rename("c1", "  ")).is_err(), "empty");
+        assert!(check(&c, &rename("c1", "two\nlines")).is_err(), "one line");
+        assert!(check(&c, &rename("c1", &"x".repeat(MAX_CLIENT_NAME_LEN + 1))).is_err(), "too long");
+        assert!(check(&c, &rename("c1", "Old site name")).is_err(), "no change");
+        assert!(check(&c, &rename("c1", " Portland chapter ")).is_ok());
+        fold(&mut c, &rename("c1", " Portland chapter "), Utc::now(), 3);
+        let live = c.live_client("c1").expect("still live");
+        assert_eq!(live.name, "Portland chapter");
+        assert_eq!((live.client_id.as_str(), live.report_key.as_deref(), live.index), ("c1", Some(key.as_str()), 1));
+        fold(&mut c, &HubEvent::ClientRevoked { client_id: "c1".into(), revoked_by: Uuid::nil() }, Utc::now(), 4);
+        assert!(check(&c, &rename("c1", "Another")).is_err(), "a revoked client isn't renamed");
     }
 
     #[test]

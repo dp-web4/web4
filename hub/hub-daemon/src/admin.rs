@@ -1519,6 +1519,9 @@ fn event_summary(event: &HubEvent) -> String {
         HubEvent::ClientRevoked { client_id, .. } => format!(
             "🔌 client <code>{}</code> revoked", html_escape(client_id),
         ),
+        HubEvent::ClientRenamed { client_id, name, .. } => format!(
+            "🔌 client <code>{}</code> renamed “{}”", html_escape(client_id), html_escape(name),
+        ),
         HubEvent::ClientKeySet { client_id, public_key, .. } => format!(
             "🔑 client <code>{}</code>: report key {}", html_escape(client_id),
             public_key.as_ref().map_or("removed".to_string(), |k| format!("set to <code>{}</code>", html_escape(k))),

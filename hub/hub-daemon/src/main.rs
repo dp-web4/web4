@@ -3040,6 +3040,10 @@ mod tests {
             // web4#869: receipt-mode enrollment is one-way — an operator act, never public.
             ("POST", "/admin/api/members/00000000-0000-0000-0000-000000000000/mailbox-receipts"),
             ("POST", "/admin/api/members/00000000-0000-0000-0000-000000000000/rename"),
+            // A client's name is what people see when they sign in: an operator act.
+            ("POST", "/admin/api/chapter/clients/c/name"),
+            ("POST", "/admin/api/chapter/clients/c/revoke"),
+            ("POST", "/admin/api/chapter/clients/c/key"),
             ("POST", "/admin/api/council/add"),
             ("POST", "/admin/api/council/00000000-0000-0000-0000-000000000000/remove"),
             ("POST", "/admin/api/council/threshold"),

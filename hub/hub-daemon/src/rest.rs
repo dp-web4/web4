@@ -8719,6 +8719,7 @@ pub fn admin_api_router(state: RestState) -> Router {
         .route("/admin/api/chapter/committees", post(commitments::admin_committee_set))
         .route("/admin/api/chapter/clients", get(commitments::admin_clients).post(commitments::admin_client_register))
         .route("/admin/api/chapter/clients/:client_id/revoke", post(commitments::admin_client_revoke))
+        .route("/admin/api/chapter/clients/:client_id/name", post(commitments::admin_client_rename))
         .route("/admin/api/chapter/clients/:client_id/key", post(commitments::admin_client_key))
         .route("/admin/api/chapter/clients/:client_id/reports", get(commitments::admin_client_reports))
         .route("/admin/api/chapter/events", post(commitments::admin_plan_event))

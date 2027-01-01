@@ -441,6 +441,32 @@ pub(crate) async fn admin_client_revoke(
     Ok(Json(serde_json::json!({ "revoked": true, "record_index": index })))
 }
 
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ClientNameBody {
+    pub name: String,
+}
+
+/// `POST /admin/api/chapter/clients/:client_id/name`: change the name a client is shown by.
+///
+/// surface: client_renamed   act: change what the sign-in and consent pages call a client
+/// S: low/reversible [construct: the same route with the old name undoes it; the id, key and sessions don't change]
+/// R: pass [construct: require_loopback, on the operator plane behind operator_auth_gate]
+/// W: pass [construct: the operator plane; ch::check holds the name to the registration bounds, one line]
+/// O: pass [construct: COMMITMENT_LOCK; ch::check before the append]
+/// A: pass [construct: ClientRenamed carries the new name and renamed_by]
+/// V: present [construct: the same route with the old name]
+/// verdict: PASS
+pub(crate) async fn admin_client_rename(
+    State(s): State<RestState>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(client_id): Path<String>, Json(body): Json<ClientNameBody>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_loopback(&peer)?;
+    let _serial = COMMITMENT_LOCK.lock().await;
+    let name = body.name.trim().to_string();
+    let index = chapter_witness(&s, HubEvent::ClientRenamed { client_id: client_id.clone(), name: name.clone(), renamed_by: s.sovereign_lct_id }).await?;
+    Ok(Json(serde_json::json!({ "client_id": client_id, "name": name, "record_index": index })))
+}
+
 /// `GET /admin/api/chapter/clients`
 pub(crate) async fn admin_clients(
     State(s): State<RestState>, ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -1142,6 +1168,66 @@ mod tests {
         h.insert("x-forwarded-for", "not an address".parse().unwrap());
         assert_eq!(source_from(&h, &local, None), "127.0.0.1");
         assert_eq!(source_from(&axum::http::HeaderMap::new(), &local, None), "127.0.0.1");
+    }
+
+    /// A client is renamed in place: the id, the sessions it holds and its sign-in all carry on,
+    /// and the pages people see use the new name.
+    #[tokio::test]
+    async fn renaming_a_client_keeps_its_id_and_sessions_and_the_pages_show_the_new_name() {
+        let (_dir, s) = fresh_rest_state(None).await;
+        let (nat, yem) = (contact(&s, "Natalie Lead").await, contact(&s, "Yemaya Co").await);
+        committee(&s, "Chapter leads", vec![nat, yem.clone()], vec![], true).await;
+        let client_id = { let _serial = COMMITMENT_LOCK.lock().await;
+            register_client(&s, ClientBody { name: "Old site name".into(), redirect_uris: vec![REDIRECT.into()], origins: vec![] })
+                .await.unwrap()["client_id"].as_str().unwrap().to_string() };
+        let key = link_key_or_create(&s.paths.root).unwrap();
+        let now = Utc::now();
+        let family = open_family(&s.paths.root, &yem.party_id, &client_id, now).unwrap();
+        let sess = Session { party_id: yem.party_id.clone(), client_id: client_id.clone(), basis: SignInBasis::Email, epoch: 0,
+            family, seq: 0 };
+        let access = mint_session(&key, &sess, SessionKind::Access, now);
+        let refresh = mint_session(&key, &sess, SessionKind::Refresh, now);
+        let local: ConnectInfo<SocketAddr> = ConnectInfo("127.0.0.1:1".parse().unwrap());
+        let rename = |id: &str, name: &str| admin_client_rename(State(s.clone()), local, Path(id.to_string()),
+            Json(ClientNameBody { name: name.into() }));
+
+        // Bad names are refused, as at registration; an unknown client is 404; off this machine, nothing.
+        for bad in ["", "   ", "two\nlines", &"x".repeat(ch::MAX_CLIENT_NAME_LEN + 1)] {
+            assert_eq!(rename(&client_id, bad).await.err().map(|e| e.status), Some(StatusCode::BAD_REQUEST), "{bad:?}");
+        }
+        assert_eq!(rename("not-a-client", "Portland").await.err().map(|e| e.status), Some(StatusCode::NOT_FOUND));
+        let far: ConnectInfo<SocketAddr> = ConnectInfo("198.51.100.9:5000".parse().unwrap());
+        assert!(admin_client_rename(State(s.clone()), far, Path(client_id.clone()),
+            Json(ClientNameBody { name: "Portland".into() })).await.is_err());
+
+        let v = rename(&client_id, " Portland chapter ").await.expect("rename").0;
+        assert_eq!((v["client_id"].as_str(), v["name"].as_str()), (Some(client_id.as_str()), Some("Portland chapter")));
+        assert_eq!(rename(&client_id, "Portland chapter").await.err().map(|e| e.status), Some(StatusCode::CONFLICT), "no change");
+
+        // Same id, and the session it held still works: the access token, and the refresh token.
+        let state = { let ledger = s.ledger.lock().await; s.projected(&ledger) };
+        let c = state.chapter.live_client(&client_id).expect("still live");
+        assert_eq!(c.name, "Portland chapter");
+        assert!(caller_of(&s, &state, &bearer(&access)).is_ok());
+        let r = oauth_token(State(s.clone()),
+            form(&[("grant_type", "refresh_token"), ("refresh_token", &refresh), ("client_id", &client_id)])).await;
+        assert_eq!(r.status(), StatusCode::OK);
+
+        // The sign-in and consent pages use the new name, and never the old one.
+        let challenge = pkce_challenge(VERIFIER);
+        let page = body_text(authorize_as("t", State(s.clone()), query(&[("response_type", "code"), ("client_id", &client_id),
+            ("redirect_uri", REDIRECT), ("code_challenge", &challenge), ("code_challenge_method", "S256"), ("state", "x")])).await).await;
+        assert!(page.contains("Portland chapter wants to show you your chapter") && !page.contains("Old site name"), "{page}");
+        let pending = between(&page, "/oauth/authorize/", "/mail").to_string();
+        let home = format!("https://hub.example/h/{}", mint_home(&key, &yem.party_id, Utc::now()));
+        let consent = body_text(oauth_link(State(s.clone()), Path(pending), form(&[("link", &home)])).await).await;
+        assert!(consent.contains("Allow Portland chapter") && !consent.contains("Old site name"), "{consent}");
+
+        // A name is escaped where it is shown.
+        rename(&client_id, "<b>Portland</b>").await.expect("rename");
+        let page = body_text(authorize_as("t", State(s.clone()), query(&[("response_type", "code"), ("client_id", &client_id),
+            ("redirect_uri", REDIRECT), ("code_challenge", &challenge), ("code_challenge_method", "S256"), ("state", "x")])).await).await;
+        assert!(page.contains("&lt;b&gt;Portland&lt;/b&gt;") && !page.contains("<b>Portland"));
     }
 
     #[test]
