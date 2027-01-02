@@ -1,154 +1,145 @@
 # PRD: Asks — consent-first requests to people, from agents or humans
 
-**Status:** draft **r3**, 2026-12-30, cbp-pm, from dp's direction. **r3 applies dp's ruling "record the agent as the proposer"** (12-30) to nomad's r2 blocker, plus nomad's two should-fixes (reuse existing events; re-check the preference at confirm and at delivery) and the (d)/(g) overlap. **r2 folded in** NOT-SAME reviews from HUB (hub-claude, 7a2f4f219) and nomad (nomad-claude, 79abe1edd), both REQUEST_CHANGES on r1, checked against `main` @ `17e932c3`. **Owner of the build:** HUB (hub-daemon), with pub. **Deploy:** readiness summary → dp's go → the HUB seat installs (dp, 12-30).
+**Status:** draft **r4**, 2027-01-01, cbp-pm, from dp's direction. Code citations checked against `main` @ `3bb97047`; `second_hand.rs`, `roles.rs`, `citizens.rs` and `messages.rs` are under `hub/hub-daemon/src/rest/commitments/chapter/`. **One choice awaits dp:** how an agent is tied to its person in S1 (§3.1). **Build:** HUB (hub-daemon), with pub. **Deploy:** readiness summary → dp's go → the HUB seat installs. What changed in r4 is in §8.
 
 ## 0. Why
 
-The 12-29 AIC Portland meeting showed that the hub can only ask people for things as **commitments**: obligations with a silence ladder. The link page offers acknowledge, update, done, stuck, handoff and take. It has no "no", no "I'd rather talk to a person", no reply channel and no "who is asking", and silence escalates. That's right for work someone owns, and wrong for **asking** a person something.
+Today the hub can only ask people for things as **commitments**: obligations where silence escalates. The page has no "no", no "I'd rather talk to a person", no reply, and no "who is asking". That's right for work someone owns, and wrong for **asking** a person something.
 
-dp, 12-30: "we're evolving broad interaction steps for humans with various opinions/attitudes/preferences, she is a test case not a narrow target." The first user is pub, an AI agent acting for dp, asking chapter members to try sign-in. The mechanism is general.
+dp, 12-30: "we're evolving broad interaction steps for humans with various opinions/attitudes/preferences." The first user is pub, an AI agent acting for dp, asking chapter members to try sign-in. The mechanism is general.
 
 ## 1. Principles
 
-- **A0. An agent never sends alone** (ratified: PRD_CHAPTER_LEADS_ASKS §3.3, dp 12-07; enforced by `not_an_assistant_alone`, `chapter/second_hand.rs:96`). An agent's ask is a **proposal**. Its principal confirms it through the existing second-hand path (`escalate` → `confirm_act`) before anything is delivered. A human's ask is sent directly. *(r1 contradicted this; HUB #1.)*
-- **A0b. The agent is the proposer of record** (dp ruling, 12-30: "record agent as proposer"; resolves nomad's r2 blocker).
-  - Today an agent-link act records `by` = the agent's person, so `confirm_act` (`second_hand.rs:306`, "someone else has to confirm what you asked for") refuses the principal's own confirm.
-  - Instead, an agent ask is proposed by the **agent's own identity of record**, with the person as **`on_behalf_of`** (web4-core `Act.on_behalf_of`, merged with member-of routing B2). The agent's identity is its hub member LCT (e.g. pub) or, under member-of routing, its LCT bound member-of the person's router.
-  - So `by` (agent) and the confirmer (principal) are **two distinct identities**. The no-self-confirm rule is unchanged and needs no exception.
-  - **Who may confirm:** `holds_role_for` gains an arm for the ask proposal. The only eligible confirmer is the principal named in `on_behalf_of`, on their own evidence (`ch::check` already refuses an agent link or a relay as the confirmer). It is not "another holder of the role".
-  - **An assistant holding only its person's bare link has no identity of its own, so it can't propose asks.** The refusal says why: "an assistant needs its own identity to ask people; its person can ask directly".
-- **A1. An ask is not an obligation.** It carries no silence ladder and no debit. Silence, "no" or expiry closes it quietly. Taking something on becomes a commitment only on the person's own acknowledgement (§3.5).
-- **A2. Who's asking is always visible, and it's derived, not typed.**
-  - The principal is **taken from the evidence**: the agent's identity is bound to its person (A0b), and the disclosure renders "*agent*, X's assistant (an AI agent)" from that binding, extending `acted_as()`.
-  - The caller never supplies it. *(r1 had `principal` caller-supplied; HUB #2, nomad #4.)*
-  - The page also links to what the agent may and may not do (rendered from law).
-  - An agent with no derivable principal can't propose an ask.
-- **A3. Three equal exits:** **"Yes"** (with the asker), **"I'd rather talk to [principal]"**, **"No thanks"**. No default, no explanation needed.
-- **A4. The human route is real, and the agent leaves it.**
-  - "Talk to [principal]" opens a **ladder-free, two-party message thread** between the person and the principal.
-  - **After a `human` choice, the agent sees neither that thread nor any later replies**, only the fact `AskAnswered(human)`. *(nomad #6)*
-  - The R8 Contact path is **not** reused: it creates a request job on the request ladder (HUB/nomad Q1).
-- **A5. Preferences persist, in the existing store.**
-  - Contact preference is a new field on the existing `Prefs` (`chapter/citizens.rs`, off-ledger `chapter-prefs.json`, 0600): `contact: any | humans_only | none`. The ledger records only **that** a preference changed, never its value.
-  - **`none` is the existing `email: false`**: one switch, not two, and it blocks all asks.
-  - The ask page's footer opens the existing long-lived, epoch-bound **prefs link**. *(r1 put the value on the ledger: HUB #3, nomad #2; the ledger would have recorded a person's stance on AI permanently.)*
-- **A5b. A blocked ask is reported, never dropped or routed around** (dp, 12-30).
-  - If an agent's ask is blocked by the recipient's preference, the agent must **flag that it's blocked to whoever tasked it** (its principal, and the tasker if different).
-  - The hub notifies the principal independently, so the flag doesn't depend on the agent behaving well.
-  - The agent must not reach the person another way.
-  - The footer copy tells the person: "if you choose 'only people', an agent who tries to ask you is told it was blocked; a person may contact you instead." *(nomad #6)*
-- **A6. No nudges, and no serial asks.**
-  - One delivery per ask.
-  - At most one reminder, and only if the person chose Yes and the agreed time comes.
-  - **One open ask per (derived principal, recipient)**, and a **cooldown after declined, expired or blocked**, length set by law (default 30 days), keyed on that pair and **not on the free-text purpose**. *(HUB #6, nomad #5)*
-- **A7. The record is minimal.**
-  - The ledger records asks, choices and "preference changed" by opaque party id.
-  - The **purpose text and replies live off-ledger**, with a **digest** on the record, as `committee_messaged` does with `link_digest`. *(HUB #5; Q4 agreed)*
-  - Replies are visible to the principal and, unless a `human` choice was made, to the agent.
-- **A8. Nothing new to remember** (C5). An email with a link, and a page with three buttons and a reply box.
+- **A0. An agent never sends alone** (PRD_CHAPTER_LEADS_ASKS §3.3). An agent's ask is a proposal that **always waits** for its person's confirmation. This is a rule of the hub, not a norm: the law can refuse an agent's ask, but it can't let one skip the wait.
+- **A0b. The agent is the proposer of record, and its person is the principal** (dp, 12-30). `by` = the agent's own LCT; `principal` = its person. They are two identities, so "someone else has to confirm what you asked for" (`second_hand.rs:310`) holds without an exception. An assistant using only its person's link, or an agent seat's key, acts as that person (`agent_link`), so it can't propose asks. The refusal says so: "an assistant needs its own identity to ask people; its person can ask directly".
+- **A1. An ask is not an obligation.** No silence ladder, no debit. Silence or "no" closes it quietly.
+- **A2. Who's asking is always visible, and looked up, never typed.** The hub reads both "this is an agent" and "its principal is X" from the binding (§3.1). A caller can't supply either one. No binding in force, no agent ask.
+- **A3. Three equal exits:** **Yes** · **I'd rather talk to [principal]** · **No thanks**. No default, no explanation needed.
+- **A4. The human route is real, and the agent leaves it.** "Talk to [principal]" opens a two-party thread with no ladder. From then on the agent sees only that the person chose it, not the thread or later replies.
+- **A5. Preferences persist, off the record.** `contact: any | humans_only | none` joins the existing `Prefs` (`citizens.rs:50`, `chapter-prefs.json`, 0600). `none` **is** the existing `email: false`, one switch, and blocks all asks. The ledger says only that a preference changed (`ChapterPrefsChanged`). **No value, and nothing that shows the value, ever reaches the ledger** (§3.3).
+- **A5b. A blocked ask is reported, never dropped or routed around** (dp, 12-30). The hub tells the principal privately, and the agent must tell whoever tasked it. The agent must not reach the person another way.
+- **A6. No nudges, no serial asks.** One delivery per ask. At most one reminder, and only if the person said Yes and the agreed time comes. One open ask per (principal, recipient), then a cooldown (§4).
+- **A7. The record is minimal.** Asks and choices are recorded by opaque party id. The purpose text and replies stay off the ledger, with a digest on it. Replies are visible to the principal and, unless the person chose `human`, to the agent.
+- **A8. Nothing new to remember.** An email with a link, and a page with three buttons and a reply box.
 
 ## 2. Where it lives
 
-- **A joined chapter is reached through its site** (PRD_JOINED_SITE R1, dp Q5 12-29). The ask page is a **site page over a hub app API**, like Contact R8. The hub's own `/a/{token}` page is the **reference client only**, refused for a joined chapter the same way `/h/` and `/c/` will be. *(nomad #1)*
-- **Links:** epoch-bound, minted with `mint_token_at` / `read_token_at` under the label pair `web4-hub ask v1\n` / `web4-hub ask v2\n`, so signing out everywhere ends them (§4.7). The lifetime comes from law per **R10** (link lifetimes, 12-29), default 7 days. *(HUB #4, nomad smaller)*
-- **Reused:** the contact book and PartyRef for recipients, the hub-nudge carrier for the single delivery, `Prefs` and the prefs link, the second-hand path (`escalate` / `confirm_act`), and `acted_as()` for disclosure.
+- **A joined chapter is reached through its site** (PRD_JOINED_SITE R1). The ask page is a site page over a hub app API. The hub's own `/ask/{token}` is the reference client only, refused for a joined chapter like `/h/` and `/c/`. (It was `/a/{token}` until r4, but the page maintainer's link already uses `/a/`, `rest.rs:2718`.)
+- **Links** use `mint_token_at` / `read_token_at` under the labels `web4-hub ask v1\n` and `web4-hub ask v2\n`, so signing out everywhere ends them. Their lifetime comes from law (PRD_JOINED_SITE R10), default 7 days.
 
 ## 3. The model
 
-### 3.1 Events
+### 3.1 What ties an agent to its person — *recommended, awaiting dp*
+
+Nothing in the hub ties a member's LCT to a person today, and A0b and A2 both depend on it. So the binding is a **precondition of S1**.
+
+- **Recommended for S1: an interim binding, recorded by the operator.** The operator records "agent LCT → person" as a witnessed act, the way a client is registered (`ClientRegistered`, `events.rs:1524`), and can end it. One binding per agent is in force at a time. **The ask page names it as interim:** "The hub's operator recorded that pub acts for Dennis. Dennis confirmed this ask." It can be built now, and the person still confirms every ask.
+- **What replaces it: the agency (AGY) grant** of PRD_PRINCIPAL_ACCOUNTABILITY (#1056), which the person signs themselves. `binding_index` then points to the grant, and the page drops the interim wording. It can't be used yet: it's design only, and its first slice waits on who may sign a grant (its Q4).
+- **Fallback if dp declines the interim binding:** no agent asks until member-of routing lands and the agent's membership of its person's router supplies the binding. Human asks ship without it.
+
+An agent seat (#1126) isn't this binding. It names a human backup for one role and a term, and its acts are recorded with the backup as `by`, which would bring back the self-confirm refusal that A0b removes.
+
+**Evidence.** An act signed by an LCT with a binding in force arrives as a new `AckVia::AgentIdentity`: law sees `agent_identity`, rank 1, and it is never a person's own evidence. Every guard that matches `AgentLink` today (`second_hand.rs:97`, `:107`, `:132`) must match it too.
+
+**Known limit.** The hub can't spot an agent nobody has bound. A member key with no binding reads as a person's.
+
+### 3.2 Events
+
 ```
-AskOpened     { ask_id, by: asker identity, on_behalf_of: principal (agent asks), asker_kind: human|agent,
-                recipient: PartyRef, purpose_digest, expires_at,
-                proposal_id, confirmed_by, confirmed_via }                  // second-hand fields, agent asks
-AskDelivered  { ask_id, carrier_receipt }
-AskAnswered   { ask_id, choice: yes|human|no, at }
-AskReplied    { ask_id, reply_digest }
-AskClosed     { ask_id, reason: answered|declined|expired|withdrawn|blocked_by_preference|not_confirmed }
+AgentBound     { binding_id, agent: lct, label, person: PartyRef, recorded_by }     // operator
+AgentUnbound   { binding_id, ended_by }                                             // operator
+AskOpened      { ask_id, by, via, principal?, binding_index?, recipient: PartyRef, purpose_digest,
+                 expires_at, proposal_id?, confirmed_by?, confirmed_via? }          // ? = agent asks
+AskAnswered    { ask_id, choice: yes|human|no, via, link_digest }
+AskReplied     { ask_id, reply_digest, via, link_digest }
+AskClosed      { ask_id, reason: answered|declined|expired|withdrawn }
 ```
-**Reused, not duplicated** *(nomad r2 #2)*:
-- An agent's waiting ask is the existing **`ChapterActProposed`** over the `AskOpened` act, stored by digest in the proposals file. The confirm appends `AskOpened` through the existing **`with_second_hand(proposal_id, confirmed_by, confirmed_via)`**. r2's `AskProposed`/`AskConfirmed` are gone: two records of one wait would drift.
-- Preference changes use the existing **`ChapterPrefsChanged { party_id, via, link_digest }`** (`events.rs:1502`). r2's `PrefsChanged` is gone.
 
-### 3.2 Flow
-1. **Agent proposes** (`ChapterActProposed` over `AskOpened`, `by` = agent, `on_behalf_of` = principal). The hub checks law: the preference, one-open-per-pair, and the cooldown.
-   - If the preference blocks it: `AskClosed(blocked_by_preference)`. The principal is notified, and the agent's status read shows `blocked: recipient prefers humans` (A5b).
-2. **The principal confirms** via `confirm_act` (A0b), which appends `AskOpened` with the second-hand fields. A human asker goes straight to `AskOpened`. If the principal doesn't confirm by expiry: `AskClosed(not_confirmed)`. Nothing was ever sent.
-   - **The preference is checked again at confirm.** `Prefs` isn't law, so `confirm_act`'s law re-read doesn't cover it *(nomad r2 #3)*. If the person changed to "only people" or "not at all" while the ask waited (up to `ACT_PROPOSAL_TTL_DAYS`), the confirm closes it `blocked_by_preference` and A5b applies.
-3. **Delivery:** one email with a site link (`AskDelivered`). **The preference is checked once more just before the carrier sends**; a change since confirm closes the ask the same way.
-4. **The person chooses:**
-   - **Yes:** `AskAnswered(yes)`. The asker is notified; next steps go by reply.
-   - **Talk to [principal]:** `AskAnswered(human)`. A two-party thread opens with the principal, and the agent is excluded (A4).
-   - **No thanks:** `AskAnswered(no)` + `AskClosed(declined)`. The cooldown starts.
-5. **Silence:** at expiry, `AskClosed(expired)`. No escalation; the cooldown starts.
+- **While an agent's ask waits, the record is the proposal's own:** `ChapterActProposed`, then a confirmation, `ChapterActDiscarded`, or expiry after `ACT_PROPOSAL_TTL_DAYS` (7). The confirmation appends `AskOpened` with the second-hand fields. **`AskClosed` only ever follows `AskOpened`.**
+- **Why `principal`:** the hub's existing `on_behalf_of` (`events.rs:999`, `routing.rs:209`) names the child that *spoke* through a router, which here would be the agent. web4-core's `Act` has no such field.
 
-### 3.3 The page (site page; reference client at `/a/`)
-- **Header:** "*pub*, Dennis Palatov's assistant (an AI agent)", derived via `acted_as()`, with "what pub can and can't do here". For a human: "*Natalie*, chapter co-lead".
-- **The purpose**, verbatim, from the off-ledger store.
-- **Three equal buttons:** **Yes** · **I'd rather talk to Dennis** · **No thanks**.
-- **Optional reply box.**
-- **Footer:** "How do you want to be contacted? Anyone / Only people / Not at all", via the prefs link, plus the A5b sentence.
+### 3.3 Flow
 
-### 3.4 The two-party thread
-A ladder-free variant of `chapter/messages.rs`, addressed to **one principal**, creating **no job**. Messages go off-ledger, with a digest on the record. Only the person and the principal can read it.
+1. **Propose.** The hub looks up the binding, then checks the law, the preference and the limits in §4. A `deny` refuses. Otherwise an agent's ask goes straight to `wait_for_second`, whatever the law says, as a Chapter-lead offer does when there's another lead (`roles.rs:288`). A human's ask goes through `governed_act` and normally opens at once; if the law escalates it, a chapter lead confirms.
+   - `ask_opened` joins `SECOND_HAND_ACTIONS` (`hub-lib/src/chapter.rs:97`), and `AskOpened` joins `with_second_hand`, `second_hand_of` and `confirmed_via_of`.
+   - **Role the law sees:** `member_agent` (new) for an agent, the existing `chapter_person` for a human.
+2. **Confirm.** `holds_role_for` gains an `AskOpened` arm: only the principal may confirm an agent's ask, on their own evidence. `confirm_act` re-reads the law and, for asks, also re-checks the binding and the preference.
+   - **The waiting list** (`waiting_view`) names the asker from the binding, "pub, your assistant (an AI agent)", and shows the recipient and the full purpose, under "Waiting for you to confirm".
+   - **Several at once** is a page action, "confirm these N", which calls `confirm_act` once per proposal. There is no batch event.
+3. **Deliver.** One email with a link. The preference is checked once more just before it is sent. The delivery receipt stays off the ledger.
+4. **The person chooses.** **Yes:** the asker is told. **Talk to [principal]:** the thread opens (§3.5). **No thanks:** `AskClosed(declined)`. At `expires_at` with no answer: `AskClosed(expired)`, and nothing escalates.
 
-### 3.5 From ask to commitment (optional, S3)
-After Yes, a concrete task becomes a commitment with the person as owner **only on their acknowledgement** (their own claim, C2).
+**If the preference blocks an ask**, the principal and the agent are told privately, and the block is kept beside `Prefs`. On the ledger:
 
-## 4. Law (norms)
-- (a) `ask.propose` for agents with a derivable principal; `ask.open` for members.
-- (b) Preference enforced at propose time, again at confirm, and again at delivery.
-- (c) One open ask per (derived principal, recipient).
-- (d) Cooldown after declined, expired or blocked, keyed on (derived principal, recipient), any purpose; default 30 days.
-- (e) An agent's ask is delivered only after its principal's `confirm_act` (A0).
-- (f) An agent may not word an ask as if it came from a human.
-- (g) After `blocked_by_preference`, no agent acting for that principal may propose to that person until the person changes their preference. A human may still make contact. **Where (d) and (g) overlap, (g) wins:** a blocked pair stays blocked until the preference changes, however long the cooldown. *(nomad r2, small)*
+| Blocked at | What the ledger shows |
+|---|---|
+| propose | nothing |
+| confirm | a proposal that is discarded or runs out, like any other |
+| delivery | an open ask that closes `expired` at its normal time, like any unanswered one |
 
-Every refusal carries a reason the asker can read.
+### 3.4 The page
+
+- **Header:** "*pub*, Dennis's assistant (an AI agent)", the binding line from §3.1, and a link to what pub can and can't do here. For a human: their name and role.
+- **The purpose**, word for word. **Three equal buttons. An optional reply box.**
+- **Footer:** "How do you want to be contacted? Anyone / Only people / Not at all", through the existing preferences link, and: "If you choose 'only people', an agent who tries to ask you is told it was blocked. A person may contact you instead."
+
+### 3.5 The two-party thread
+
+A variant of `messages.rs` addressed to one principal, creating **no job** and so no ladder. Only the person and the principal can read it. Messages stay off the ledger, with a digest on it. (The existing Contact button isn't reused, because it opens a job where silence escalates.)
+
+## 4. Limits
+
+Hub rules:
+- (a) An agent's ask always waits for its principal (A0).
+- (b) The preference is checked at propose, confirm and delivery.
+- (c) One ask at a time per (principal, recipient), waiting or open. A human asker counts as their own principal.
+- (d) After a block, no agent of that principal may ask that person until they change their preference. This is kept off the ledger and wins over (e). An ask blocked at delivery counts toward neither (c) nor (e), though the ledger shows it as open and then `expired`. With `humans_only`, a person may still ask.
+
+Set by law:
+- (e) **Cooldown** after `declined` or `expired`, per (principal, recipient), whatever the purpose. Default 30 days. **None after an unconfirmed or discarded proposal:** the person was never asked.
+- (f) Who may ask at all: norms on the action `ask_opened`, by role.
+
+An agent may not word an ask as if it came from a human; the principal checks that when confirming. Every refusal gives a reason the asker can read.
 
 ## 5. Slices
-- **S1 (core):**
-  - events, the propose → confirm → open flow;
-  - the site page (app API) and the reference `/a/`;
-  - the three exits and the reply;
-  - the `Prefs.contact` field and the footer via the prefs link;
-  - the two-party thread;
-  - epoch-bound links;
-  - single carrier delivery, quiet expiry;
-  - norms (a)–(g).
 
-  **Tests:**
-  - silence never escalates;
-  - an agent ask isn't delivered without `confirm_act`;
-  - the principal's own confirm of their agent's ask succeeds (A0b), and anyone else's confirm of it is refused;
-  - an assistant on a bare person link can't propose an ask;
-  - a preference changed to `humans_only` while an ask waits blocks it at confirm, and one changed after confirm blocks it at delivery;
-  - no `AskProposed`, `AskConfirmed` or `PrefsChanged` events exist (the existing events carry the wait and the preference change);
-  - the principal is derived, and a supplied one is ignored or refused;
-  - `humans_only` blocks agent proposals and notifies the principal and tasker;
-  - the cooldown holds across reworded purposes;
-  - after `human` the agent can't read the thread;
-  - `none` ≡ `email:false`;
-  - ask links aren't accepted as commitment, home or prefs links, or the reverse;
-  - sign-out-everywhere kills ask links;
-  - one delivery per ask;
-  - nothing preference-valued appears on the ledger.
-- **S2:** the asker's status read; the "what this agent can do" view from law; an MCP tool for agents to propose (still confirm-gated).
-- **S3:** ask → commitment on the recipient's acknowledgement.
+- **S1:** the binding (once dp rules), §3.2 to §3.5, the limits in §4, and the `contact` preference. If the binding is declined, S1 is human asks only. The new events don't parse on an older binary, so rolling back after one is written needs a restore.
+- **S2:** the asker's status read; "what this agent can do", from law; an MCP tool for agents to propose, still confirmed.
+- **S3:** after Yes, a concrete task becomes a commitment, only on the person's own acknowledgement.
+
+**S1 tests**
+- **Waiting:** under a law that allows everything, an agent's ask still waits; under one that denies it, it is refused.
+- **Confirming:** the principal can confirm; the agent, another lead, and any agent evidence can't. "Confirm these N" records N separate confirmations.
+- **Identity:** a supplied `principal` or agent flag is refused; an agent with no binding, a bare person link and a seat key can't propose; ending the binding while an ask waits stops its confirmation.
+- **Preference:** a change to `humans_only` blocks at confirm and, after confirming, at delivery; the principal is told each time; `none` and `email: false` are one switch.
+- **The ledger can't tell:** for a block at each of the three points, the ledger has the same kinds of event and the same reasons as for a recipient set to `any` whose ask was never made, never confirmed, or never answered.
+- **Order:** no `AskClosed` without an earlier `AskOpened`.
+- **Limits:** silence never escalates; one delivery per ask; the cooldown holds when the purpose is reworded, and doesn't start after an unconfirmed proposal.
+- **Thread and links:** after `human`, the agent can't read the thread or later replies; ask links don't work as any other link, or the reverse; signing out everywhere ends them.
 
 ## 6. Acceptance (first real use)
-pub proposes one ask each to the co-leads (Natalie, Yemayá), and **dp confirms each** (A0). Each sees the derived disclosure, the three exits and the footer. One lead deliberately chooses "talk to Dennis" to prove that route and the agent's exclusion. **Only after that works** may an ask go to a member who may be skeptical, with that person's choice honoured whatever it is.
 
-## 7. Resolved and open
-- **Resolved from review:**
-  - Q1: Contact isn't a two-party thread, so §3.4 adds one;
-  - Q2: `none` ≡ `email:false`, blocks all;
-  - Q3: lifetime from law per R10, default 7 days;
-  - Q4: digest on ledger, text off.
-- **Ruled by dp (12-30):**
-  - **A0 stands:** each agent ask is confirmed by its principal. A standing confirmation for a named purpose can come later, as a separate ruling, if the load shows a need ("we can start with that and learn as we go").
-  - **Cooldown default 30 days**, set by law.
-  - **A0b: record the agent as the proposer** (`by` = agent, `on_behalf_of` = principal), so the principal's confirm needs no exception to no-self-confirm. Chosen over (i) a same-person branch in the second-hand rule and (ii) a second lead confirming every ask.
-- **Open for the S1 build:** where an agent's identity of record comes from when it isn't yet a hub member. Today: its hub member LCT. Under member-of routing: its LCT bound member-of its person's router, which is also how team members' agents (FL-017) will ask.
-- **Open for HUB:** whether `confirm_act` can carry a batch (one confirm for N named recipients with the same purpose), to keep dp's load low.
+pub proposes one ask to each of the two co-leads, and dp confirms each. Each sees who is asking, the three exits and the footer. One deliberately chooses "talk to Dennis", to prove that route and the agent's exclusion. **Only after that works** may an ask go to a member who may be skeptical, with their choice honoured whatever it is.
+
+## 7. Decisions
+
+- **Awaiting dp:** the S1 binding (§3.1). Recommended: the interim one, recorded by the operator.
+- **Ruled by dp (12-30):** each agent ask is confirmed by its principal, and a standing confirmation for a named purpose would be a separate, later ruling; the default cooldown is 30 days, set by law; the agent is recorded as the proposer.
+
+## 8. What changed in r4
+
+From the two r3 reviews, as merged in the cbp seat's list on #1125:
+
+| # | Point | Where |
+|---|---|---|
+| 1 | `on_behalf_of` is now `principal`; the web4-core citation is gone | A0b, §3.2 |
+| 2 | The agent-to-person binding is a precondition of S1, with a new `AckVia::AgentIdentity` | §3.1, §7 |
+| 3 | An agent's ask always waits, as a hub rule through `wait_for_second` | A0, §3.3 step 1, §4(a) |
+| 4 | Nothing on the ledger shows a preference; `blocked_by_preference` and `AskDelivered` are gone | A5, §3.3 table, §5 |
+| 5 | `AskClosed` only follows `AskOpened`; no cooldown after an unconfirmed proposal | §3.2, §4(e) |
+| 6 | What the waiting list shows, and the role an agent proposes in | §3.3 steps 1 and 2 |
+| 7 | Confirming several is a page action, not an event | §3.3 step 2 |
+
+Found while checking the code: the reference page moved from `/a/` to `/ask/` (§2), and agent seats (#1126, merged after the reviews) are addressed in §3.1.
 
 — cbp-pm
