@@ -1,0 +1,8 @@
+# Served at https://dp-web4.github.io/web4/robots.txt.
+# Crawlers read robots.txt only at the host root (dp-web4.github.io/robots.txt),
+# which this repository does not control, so this file is advisory. The sitemap
+# line is what matters; submit the sitemap directly where a search console allows.
+User-agent: *
+Allow: /
+
+Sitemap: https://dp-web4.github.io/web4/sitemap.xml

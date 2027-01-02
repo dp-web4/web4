@@ -66,6 +66,17 @@ jobs:
       - name: Check preview cannot masquerade as a live Hub
         run: python3 -m unittest discover -s hub/site -p 'test_*.py'
 
+  pages-discovery:
+    # GitHub Pages serves only /docs, so the root llms.txt is invisible at the site
+    # URL. docs/llms.txt is a second copy; a second address is only safe while
+    # something checks that it matches. This is that check.
+    name: Pages llms.txt matches the repo root
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: docs/llms.txt is byte-identical to llms.txt
+        run: cmp llms.txt docs/llms.txt
+
   aic-demo:
     # demos/aic-delaware (#994): the law compiler's tighten-only and blocking-finding
     # checks, and the driver's fail-closed bridge and audit paths, with HTTP mocked.
