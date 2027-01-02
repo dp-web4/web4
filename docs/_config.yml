@@ -1,0 +1,11 @@
+# GitHub Pages serves this directory (legacy build, main:/docs).
+# jekyll-sitemap derives /web4/sitemap.xml from the built site on every build,
+# so the sitemap cannot drift from the pages that are actually published.
+# It also emits /web4/robots.txt, which crawlers ignore: robots.txt is read only
+# at the host root (RFC 9309 2.3), and dp-web4.github.io has no user-site repo.
+# Submit https://dp-web4.github.io/web4/sitemap.xml directly instead.
+#
+# Pages' default plugins (optional-front-matter, relative-links, ...) stay on;
+# this list only adds to them.
+plugins:
+  - jekyll-sitemap
