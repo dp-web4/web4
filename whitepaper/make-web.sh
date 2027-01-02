@@ -799,6 +799,7 @@ cat > "$OUTPUT_DIR/index.html" << 'HTML'
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>WEB4: A Technical Introduction</title>
     <meta name="description" content="WEB4 Whitepaper - a technical introduction to the trust-native internet, explained through its canonical equation">
+    <link rel="canonical" href="https://dp-web4.github.io/web4/whitepaper-web/">
     <link rel="stylesheet" href="assets/style.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github.min.css">
 </head>
